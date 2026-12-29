@@ -118,7 +118,9 @@ def command_collapse(probe_name):
 	runs = load_runs("ibl-spheres")
 	edges = np.linspace(-1, 1, 11)
 	for key in ["R.up", "N.up", "n.v"]:
-		print(f"== {probe_name} by {key} (bins {', '.join(f'{e:.1f}' for e in (edges[:-1] + edges[1:]) / 2)})")
+		# (n.v runs from 0 to 1, spread over the same bins below)
+		shown = (edges + 1) / 2 if key == "n.v" else edges
+		print(f"== {probe_name} by {key} (bins {', '.join(f'{e:.2f}' for e in (shown[:-1] + shown[1:]) / 2)})")
 		for label in ["split-horizon", "split-above", "split-top"]:
 			run = runs[label]
 			studio = load_image("ibl-spheres", label, "studio").mean(-1)

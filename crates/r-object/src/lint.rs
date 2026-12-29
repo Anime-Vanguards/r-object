@@ -69,11 +69,11 @@ pub struct WeightlessEmitter {
 /// that path (the legacy effects' systems aside).
 #[derive(Default)]
 pub struct Motion {
-	seen: HashMap<(String, usize), Seen>,
+	pub(crate) seen: HashMap<(String, usize), Seen>,
 }
 
 #[derive(Default)]
-struct Seen {
+pub(crate) struct Seen {
 	flying: bool,
 	weightless: bool,
 	speed: f32,
@@ -346,13 +346,13 @@ impl EffectRoots {
 
 	/// The effect an instance is in, from its lineage (its path last): the child of its holder it is
 	/// at or under (outside every holder, the second of its lineage, its first two names).
-	pub fn root_of(&self, lineage: &[String]) -> String {
+	pub fn root_of(&self, lineage: &[impl AsRef<str>]) -> String {
 		for holder in &self.holders {
-			if lineage.len() > holder.len() && lineage.starts_with(holder) {
-				return lineage[holder.len()].clone();
+			if lineage.len() > holder.len() && lineage.iter().zip(holder).all(|(step, path)| step.as_ref() == path) {
+				return lineage[holder.len()].as_ref().to_owned();
 			}
 		}
-		lineage.get(1).or(lineage.first()).cloned().unwrap_or_default()
+		lineage.get(1).or(lineage.first()).map(|step| step.as_ref().to_owned()).unwrap_or_default()
 	}
 
 	/// The effect `path` is in, reading the path back (for a path whose lineage is not known).
@@ -364,10 +364,10 @@ impl EffectRoots {
 	}
 }
 
-/// A path's lineage read back from the path ([`crate::scene::load::split_path`]): what `Document::lineage`
+/// A path's lineage read back from the path ([`crate::scene::load::path_steps`]): what `Document::lineage`
 /// gives for the instance at it, when its paths are written alike.
 fn path_lineage(path: &str) -> Option<Vec<String>> {
-	let segments = crate::scene::load::split_path(path).ok()?;
+	let segments = crate::scene::load::path_steps(path).ok()?;
 	let mut joined = String::new();
 	Some(segments.iter().map(|name| crate::scene::load::push_segment(&mut joined, name).clone()).collect())
 }
@@ -387,7 +387,7 @@ pub struct Effects {
 	trails: HashMap<String, Vec<TrailSeen>>,
 	images: HashMap<String, BTreeSet<String>>,
 	/// Each path's lineage as the scenes give it (`Scene::lineage`): what holds it, by the instances.
-	lineage: HashMap<String, Vec<String>>,
+	lineage: HashMap<String, crate::scene::Lineage>,
 }
 
 #[derive(Clone, Default)]
@@ -524,7 +524,9 @@ impl Effects {
 				seen.width |= linear_sequence(&trail.width_scale);
 			}
 		}
-		for part in &scene.parts {
+		// (what a ViewportFrame shows only for its images: its world's parts are no effects)
+		let shown = scene.guis.iter().flat_map(|gui| &gui.viewports).filter(|viewport| viewport.has_world()).flat_map(|viewport| &viewport.scene.parts);
+		for part in scene.parts.iter().chain(shown) {
 			let appearance = part.surface_appearance.iter().flat_map(|appearance| [&appearance.color_map, &appearance.normal_map, &appearance.metalness_map, &appearance.roughness_map, &appearance.emissive_mask]);
 			for uri in part.texture.iter().chain(appearance.flatten()).chain(part.decals.iter().map(|decal| &decal.texture).filter(|texture| !texture.is_empty())) {
 				note(&mut self.images, uri, &part.path);
@@ -532,19 +534,12 @@ impl Effects {
 		}
 	}
 
-	/// The lineage of `path`: as the scenes gave it, else read back from the path.
-	fn lineage_of(&self, path: &str) -> Vec<String> {
-		match self.lineage.get(path) {
-			Some(lineage) => lineage.clone(),
-			None => path_lineage(path).unwrap_or_default(),
-		}
-	}
-
-	/// The path of what holds `path` ("" at the top).
+	/// The path of what holds the instance ("" at the top).
 	fn parent_of(&self, path: &str) -> String {
-		let mut lineage = self.lineage_of(path);
-		lineage.pop();
-		lineage.pop().unwrap_or_default()
+		match self.lineage.get(path) {
+			Some(lineage) => lineage.iter().rev().nth(1).map(|step| step.to_string()).unwrap_or_default(),
+			None => path_lineage(path).unwrap_or_default().into_iter().rev().nth(1).unwrap_or_default(),
+		}
 	}
 
 	/// The effect `path` is in.
@@ -747,7 +742,7 @@ pub fn tween_fades(document: &Document, playback: &Playback) -> Vec<Fade> {
 		};
 		let instances: Vec<Ref> = match &tween.class {
 			None => targets,
-			Some(class) => targets.into_iter().flat_map(|target| descendants(document, target)).filter(|&referent| document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, class))).collect(),
+			Some(class) => targets.into_iter().flat_map(|target| crate::scene::playback::descendants(document, target)).filter(|&referent| document.dom.get_by_ref(referent).is_some_and(|instance| props::is_a(instance, class))).collect(),
 		};
 		for referent in instances {
 			if document.dom.get_by_ref(referent).is_some_and(|instance| fades_by(instance, &tween.property)) {
@@ -756,18 +751,6 @@ pub fn tween_fades(document: &Document, playback: &Playback) -> Vec<Fade> {
 		}
 	}
 	fades.into_iter().collect()
-}
-
-fn descendants(document: &Document, referent: Ref) -> Vec<Ref> {
-	let mut list = Vec::new();
-	let mut stack = vec![referent];
-	while let Some(current) = stack.pop() {
-		list.push(current);
-		if let Some(instance) = document.dom.get_by_ref(current) {
-			stack.extend(instance.children().iter().copied());
-		}
-	}
-	list
 }
 
 /// Whether a tween fades linearly ([`tween_fades`]), whatever it tweens.
@@ -1309,6 +1292,32 @@ mod tests {
 		}
 	}
 
+	/// A part in a ViewportFrame is named with the refused images it draws, as one of the Workspace is
+	#[test]
+	fn refused_images_in_a_viewport_frame() {
+		use r_object_assets::{AssetError, RefusalReason};
+		let mut model = ModelBuilder::new("Effect");
+		let player = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let gui = model.child(player, InstanceBuilder::new("ScreenGui"));
+		let whole = rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(1.0, 0), rbx_dom_weak::types::UDim::new(1.0, 0));
+		let frame = model.child(gui, InstanceBuilder::new("ViewportFrame").with_property("Size", whole).with_property("CameraCFrame", crate::scene::build::cframe(glam::Affine3A::from_translation(glam::Vec3::Z * 12.0))));
+		let mut card = |name: &str| {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.child(part, InstanceBuilder::new("Decal").with_property("Texture", content("rbxassetid://22")));
+			part
+		};
+		let (_, shown) = (card("Standing"), card("Shown"));
+		model.dom.transfer_within(shown, frame);
+		let mut effects = Effects::default();
+		effects.add(&drawn(model, None));
+		let error = AssetError::Http { uri: "rbxassetid://22".into(), status: 403, reason: Some(RefusalReason::Archived) };
+		let lint = effects.lint(&[], &[format!("Shown: {error} (its decal is not drawn)")]);
+		assert_eq!(lint.refused.len(), 1);
+		let names: Vec<&str> = lint.refused[0].paths.iter().filter_map(|path| path.rsplit('.').next()).collect();
+		assert_eq!(names.len(), 2, "{:?}", lint.refused[0].paths);
+		assert!(names.contains(&"Standing") && names.contains(&"Shown"), "{:?}", lint.refused[0].paths);
+	}
+
 	/// Each child of the loaded root is an effect, and so is each child of a sim's World; emitters
 	/// count as the census counts them (each present once, copies apart), textures once each
 	#[test]
@@ -1335,6 +1344,35 @@ mod tests {
 		assert_eq!(counts.line().unwrap(), "effects: Sim.Floor (1 emitter, 1 texture), Sim.World.Burst (4 emitters, 3 textures), Sim.World.Ring (0 emitters, 0 textures, 1 beam)");
 	}
 
+	#[test]
+	fn explosion_emitters_share_their_lineage_and_siblings_share_ancestor_paths() {
+		use std::sync::Arc;
+
+		let mut model = ModelBuilder::new("Sim");
+		let mut parent = model.model;
+		for _ in 0..8 {
+			parent = model.child(parent, InstanceBuilder::new("Folder").with_name("Nested"));
+		}
+		for name in ["First", "Second", "Third"] {
+			model.child(parent, InstanceBuilder::new("Explosion").with_name(name));
+		}
+		let document = crate::scene::load::read_bytes(&model.to_rbxm().unwrap()).unwrap();
+		let scene = extract::extract(&document);
+		assert_eq!(scene.lineage.len(), 15);
+		let mut instances = HashMap::new();
+		let mut paths = HashMap::new();
+		for lineage in scene.lineage.values() {
+			let first = instances.entry(lineage.last().unwrap().as_ref()).or_insert(lineage);
+			assert!(Arc::ptr_eq(first, lineage));
+			for path in lineage.iter() {
+				let first = paths.entry(path.as_ref()).or_insert(path);
+				assert!(Arc::ptr_eq(first, path));
+			}
+		}
+		assert_eq!(instances.len(), 3);
+		assert_eq!(paths.len(), 1 + 8 + 3);
+	}
+
 	/// Names a dot, a bracket or an edge space would split (an effect's `Exp4 [5]`, which recordings
 	/// carry) are quoted steps of a path that read back to the same names; forms and effects group by
 	/// the instances holding each emitter, so siblings named alike under other parents stay apart
@@ -1358,7 +1396,7 @@ mod tests {
 		paths.sort();
 		assert_eq!(paths, [r#"Sim.World.Impact.FX03["Dots [40]"]"#, r#"Sim.World.Impact.FX03["Exp4 [5]"]"#, r#"Sim.World.Impact.FX03["Exp9 [24]"]"#, r#"Sim.World.Impact["Main.FX"].Glow"#, r#"Sim.World.Impact["Main.FX"]["Exp4 [5]"]"#, r#"Sim.World["Ring [2]"].Spin"#]);
 		assert_eq!(split_path(r#"Sim.World.Impact["Main.FX"]["Exp4 [5]"]"#).unwrap(), ["Sim", "World", "Impact", "Main.FX", "Exp4 [5]"]);
-		assert_eq!(scene.lineage[r#"Sim.World["Ring [2]"].Spin"#], ["Sim", "Sim.World", r#"Sim.World["Ring [2]"]"#, r#"Sim.World["Ring [2]"].Spin"#]);
+		assert_eq!(scene.lineage[r#"Sim.World["Ring [2]"].Spin"#].iter().map(AsRef::as_ref).collect::<Vec<&str>>(), ["Sim", "Sim.World", r#"Sim.World["Ring [2]"]"#, r#"Sim.World["Ring [2]"].Spin"#]);
 
 		let mut effects = Effects::default();
 		effects.add(&scene);

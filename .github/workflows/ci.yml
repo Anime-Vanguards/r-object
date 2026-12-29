@@ -1,9 +1,10 @@
 # Runs on the public repository only: the private one has no free Actions minutes to spare.
 # Third-party actions are pinned to full commit SHAs; Dependabot (private repo) keeps them current.
 #
-# Eight jobs run side by side: one builds the whole workspace, tests the decoding crates and runs Clippy;
-# one runs r-object's binary, integration and documentation tests and builds the examples; six share r-object's
-# library tests, which are the slow part. Each of those six builds only the library's test binary. After them,
+# Nine jobs run side by side: one builds the whole workspace, tests the decoding crates and runs Clippy;
+# one runs r-object's binary, integration and documentation tests and builds the examples; one builds the viewer for
+# web pages, a workspace of its own, and tests it; six share r-object's library tests, which are the slow part.
+# Each of those six builds only the library's test binary. After them,
 # one builds the parity page from their logs, and on main one more publishes it to GitHub Pages.
 name: CI
 
@@ -56,12 +57,31 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build
         run: cargo build --release --locked --workspace --all-targets
-      - name: Test the decoding and asset crates
-        run: cargo test --release --locked -p r-object-image -p r-object-mesh -p r-object-assets
+      - name: Test the decoding, archive and asset crates
+        run: cargo test --release --locked -p r-object-image -p r-object-mesh -p r-object-archive -p r-object-assets
       - name: Test material rules without the renderer
         run: cargo test --release --locked --manifest-path tests/materials/Cargo.toml --lib
+      # A [patch] counts only in the workspace that is built, so a program that depends on r-object gets the crates.io versions of
+      # what is in vendor/, which nothing else here compiles with.
+      - name: Test r-object in a program that depends on it, at the workspace's versions
+        shell: bash
+        run: |
+          node tools/ci/host-lock.mjs
+          cargo test --locked --manifest-path tests/host/Cargo.toml --lib
+      # What a new program gets, which has no lock file yet
+      - name: Test it with the newest rbx-dom crates its requirements allow
+        shell: bash
+        run: |
+          cargo update --manifest-path tests/host/Cargo.toml rbx_dom_weak rbx_binary rbx_xml rbx_types rbx_reflection rbx_reflection_database
+          cargo test --manifest-path tests/host/Cargo.toml --lib
       - name: Clippy
         run: cargo clippy --release --locked --workspace --all-targets
+      # Node's version is pinned in every job that starts it: 22, the image's default, ends a test whose promise nothing else waits
+      # for, and 24 on doesn't.
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "26"
       # The board's Python tests need numpy and Pillow wheels (tools/board/requirements.txt), which exist for a known Python
       # only: the interpreter is pinned rather than left to the runner image's default.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -82,6 +102,58 @@ jobs:
           python -m pip install --disable-pip-version-check --quiet -r tools/board/requirements.txt
           python tools/board/test_board.py
           python tools/board/board.py check
+
+  # The viewer for web pages (docs/web.md): its build for a browser, Clippy over that build, and its tests, which run on this
+  # machine's own GPU or software adapter. The crates it draws with are the ones above; what a browser cannot do in them
+  # (clocks, threads) is looked for by the CI tool tests.
+  web:
+    if: ${{ !github.event.repository.private }}
+    name: Build and test the viewer for web pages (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable branch, 2026-10-16
+        with:
+          toolchain: "1.90.0"
+          components: clippy
+          targets: wasm32-unknown-unknown
+      # (as in the job above)
+      - name: Remove the runner image's other Rust toolchains
+        shell: bash
+        run: |
+          set -euo pipefail
+          for toolchain in $(rustup toolchain list --quiet | cut -d' ' -f1); do
+            case "$toolchain" in
+              1.90.0-*) ;;
+              *) rustup toolchain uninstall "$toolchain" ;;
+            esac
+          done
+          rustup toolchain list
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          workspaces: crates/r-object-web
+          shared-key: web
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build for a browser
+        working-directory: crates/r-object-web
+        run: cargo build --lib --release --locked --target wasm32-unknown-unknown
+      - name: Clippy
+        working-directory: crates/r-object-web
+        run: cargo clippy --lib --release --locked --target wasm32-unknown-unknown
+      - name: Test the viewer and the decoders it is built with
+        working-directory: crates/r-object-web
+        # (one at a time: its tests draw)
+        run: cargo test --release --locked -p zstd -p r-object-image-tests -p r-object-web --lib -- --test-threads=1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "26"
+      - name: Test the page
+        if: ${{ !cancelled() }}
+        run: node --test crates/r-object-web/tests/page.test.mjs
 
   # Everything of r-object's but its library's unit tests: the binary's tests, the integration tests, the
   # documentation tests and the examples (which a plain cargo test builds as ordinary programs). The
@@ -127,6 +199,10 @@ jobs:
       - name: Test r-object documentation
         if: ${{ !cancelled() }}
         run: cargo test --release --locked -p r-object --doc -- --test-threads=1
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "26"
       # Resource budgets (tools/resources; AGENTS.md "Resource budgets"): the ci suite's renders run through the render
       # service with the r-object the first build step made, and what each one wrote to disk, kept on it, left behind and
       # held in memory is checked against tools/resources/baseline.json. A figure over its budget fails the job; the
@@ -156,17 +232,17 @@ jobs:
           retention-days: 90
           if-no-files-found: ignore
 
-  # r-object's library tests, split over six runners. They build only the library's test binary, with the
-  # same dependency features as the shipped binary (-p r-object): a workspace test run would also switch on
-  # r-object-mesh's Draco encoder.
+  # r-object's library tests, split over six runners. They build only the library's test binaries, one per crate
+  # of the library (the workspace's default members), with the same dependency features as the shipped binary: a
+  # --workspace test run would also switch on r-object-mesh's Draco encoder.
   #
   # GitHub's runners have no GPU, so the render tests use the software adapter (WARP), which runs faster
   # with a runner's CPUs to itself. They have no Studio install either, so the
   # tests needing one skip. The render budgets, the GPU state and the environment are shared by every
   # test in a process, so each runner runs its tests one at a time (--test-threads=1), as before the split.
   #
-  # Cargo starts the test binary through tools/ci/test-entry.mjs. Its runner (tools/ci/test-shard.mjs)
-  # lists the tests and runs this job's share: the tests that draw on the software adapter take nearly
+  # Cargo starts each test binary through tools/ci/test-entry.mjs. Its runner (tools/ci/test-shard.mjs)
+  # lists the binary's tests and runs this job's share: the tests that draw on the software adapter take nearly
   # all of the time, so the shares are cut by the times in tools/ci/test-weights.json, longest first,
   # each to the job with the least so far (a test without a time counts as the mean of those with one;
   # tools/ci/refresh-weights.mjs rewrites them from a run's logs). Together the six shares hold every
@@ -213,7 +289,7 @@ jobs:
           R_OBJECT_TEST_LOG_DIR: ${{ runner.temp }}/test-logs
         run: |
           $entry = (Resolve-Path tools/ci/test-entry.mjs).Path.Replace('\', '/')
-          cargo test --release --locked --no-fail-fast -p r-object --lib --config "target.x86_64-pc-windows-msvc.runner=['node','$entry','${{ strategy.job-index }}','${{ strategy.job-total }}']" -- --test-threads=1
+          cargo test --release --locked --no-fail-fast --lib --config "target.x86_64-pc-windows-msvc.runner=['node','$entry','${{ strategy.job-index }}','${{ strategy.job-total }}']" -- --test-threads=1
       - name: Keep the test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -243,6 +319,9 @@ jobs:
           pattern: test-logs-*
           path: ${{ runner.temp }}/test-logs
           merge-multiple: true
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: "26"
       - name: Build the parity page
         run: |
           node --test tools/parity-page/test.mjs tools/parity-page/collect.test.mjs tools/parity-page/installed.test.mjs

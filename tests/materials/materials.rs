@@ -5,4 +5,5 @@
 #[path = "../../crates/r-object/src/render"]
 pub mod render {
 	pub mod materials;
+	pub mod scene_scale;
 }

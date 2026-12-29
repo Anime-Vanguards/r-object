@@ -6,23 +6,28 @@
 //   node tools/parity-page/collect.mjs --logs <dir> --out <parity.json> [--board <board.json> --results <results.json>]
 //     [--repo <owner/name>] [--commit <sha>] [--scored <dir>]
 //
-// Three categories. Documented: what Roblox's API reference documents about the classes r-object draws
-// (documented.json, from documented.py), each property, enum item and method a case, and the Studio recordings still to
-// be made (probes.json); the tests of DOC_TESTS and the doc-tests markers, whose expected values come from the docs or from a recording of an
-// unmodified Studio through its public API or one maintainers made with our own automation tool, match the members they quote when they pass. Scenes: the scene board's
-// (tools/board/README.md), from --board. Measured rules: the render tests of MODULES and the measured-rules markers, held to a Roblox client's frames;
-// a module counts as measured only when its frames are a Studio recording (its header names studio-harness, or
+// Every case ends in one of the page's states, and one that isn't measured or doesn't apply gives a reason from states.mjs's list
+// (FORMAT.md). The categories:
+//
+// Documented behaviour: what Roblox's API reference documents about the classes r-object draws (documented.json, from documented.py),
+// each property, enum item and method a case, and the Studio recordings still to be made (probes.json); the tests of DOC_TESTS and the
+// doc-tests markers, whose expected values come from the docs or from a recording of an unmodified Studio through its public API or one
+// maintainers made with our own automation tool, match the members they quote when they pass. Scenes and Night skies: the scene board's
+// (tools/board/README.md), from --board. Rendering rules: the render tests of MODULES and the measured-rules markers, held to a Roblox
+// client's frames; a module counts as measured only when its frames are a Studio recording (its header names studio-harness, or
 // studio-automation for our own automation tool's).
 // --repo and --commit default to CI's GITHUB_REPOSITORY and GITHUB_SHA.
 // A test of a scene lit by Roblox's default sky compares nothing on a machine without a Roblox install (CI): its case is counted
 // from data/parity/installed.json, the record of a run on a PC that has one (installed.mjs, check-installed.mjs). --scored names the
 // folder such a run wrote its comparisons to (R_OBJECT_INSTALLED_RECORD), for check-installed.mjs.
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, posix, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AUTOMATION_TOOL, boardCategory } from '../board/page.mjs';
+import { boardCategory } from '../board/page.mjs';
 import { NEEDS, loadInstalled, withInstalled } from './installed.mjs';
-import { exportedText, groupId, sourcesOf } from './installed-sources.mjs';
+import { exportedText, groupId, ruleGroupId, sourcesOf } from './installed-sources.mjs';
+import { SCHEMA } from './render.mjs';
+import { NOT_APPLICABLE, automationNote, notApplicable, notMeasured, parseNotMeasured, reasonText } from './states.mjs';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SRC = 'crates/r-object/src';
@@ -62,7 +67,7 @@ export const DOC_TESTS = [
 	['render::docs_lighting_tests', 'render/docs_lighting_tests.rs', 'lighting'],
 	['render::docs_post_tests', 'render/docs_post_tests.rs', 'post'],
 	['render::docs_sky_tests', 'render/docs_sky_tests.rs', 'sky'],
-	['scene::terrain::tests', 'scene/terrain_tests.rs', 'terrain'],
+	['scene::terrain::tests', 'scene/terrain/tests.rs', 'terrain'],
 	['render::gaps_tests', 'render/gaps_tests.rs', 'world-gui'],
 	['render::local_light_tests', 'render/local_light_tests.rs', 'lights'],
 	['render::vfx_docs_tests', 'render/vfx_docs_tests.rs', 'vfx'],
@@ -168,8 +173,6 @@ export function union(listed, found, what) {
 // The documented test modules, DOC_TESTS's and the markers', and the measured-rule ones, MODULES's and the markers'
 export const docTests = (root = ROOT) => union(DOC_TESTS, registered(root).docs, 'DOC_TESTS');
 export const measuredModules = (root = ROOT) => union(MODULES, registered(root).measured, 'MODULES');
-
-const NOT_MEASURED = 'not measured: its expected values were read from frames of a capture setup r-object no longer accepts as a source; a miss until its scene is recorded again from a source CONTRIBUTING.md allows';
 
 // `ok`, `failed` or `ignored` per test name, from every log in `dir`
 // (libtest's --logfile puts an #[ignore] reason or a should_panic message between the result and the name:
@@ -294,11 +297,7 @@ let asked = { text: null, runs: null };
 // Marks the rules whose words another member's page has too ("Reflections on smooth surfaces are sharp and concentrated", of a
 // MaterialVariant's, a TerrainDetail's and a SurfaceAppearance's RoughnessMap): quoting one does not tell whose it is
 export function markShared(rules) {
-	const runs = (quote) => {
-		const w = quote.split(' ');
-		const n = Math.min(QUOTED_WORDS, w.length);
-		return Array.from({ length: w.length - n + 1 }, (_, i) => w.slice(i, i + n).join(' '));
-	};
+	const runs = (quote) => wordRuns(quote.split(' '), Math.min(QUOTED_WORDS, quote.split(' ').length));
 	const members = new Map();
 	for (const { member, quote } of rules) if (member) for (const run of runs(quote)) members.set(run, (members.get(run) ?? new Set()).add(member));
 	for (const rule of rules) rule.shared = Boolean(rule.member) && runs(rule.quote).some((run) => members.get(run).size > 1);
@@ -328,8 +327,11 @@ export const FITTED_ON = [
 	'3d-surface/decal-shine-late-2022-mirror/2026-12-19-213901-1c9e13',
 	'3d-surface/decal-shine-late-2022-off/2026-12-19-220738-559145',
 	'3d-surface/audit-mesh-csg-uvs/2026-12-20-124331-21e256',
-	// (every take of these two families: LightingStyle Soft's occlusion was fitted on the greys, and what it acts on was found on the block and floor)
+	// (every take of these four families: the form of LightingStyle Soft's occlusion was chosen on the greys, the slots and the strips, and what it acts on
+	// was found on the block and floor)
 	'3d-surface/ao-greys-',
+	'3d-light/lane-deep-shade',
+	'3d-light/lane-fog-shade',
 	'3d-surface/ao-foot-',
 ];
 
@@ -350,6 +352,29 @@ export function decides(doc, probes) {
 	return named[0];
 }
 
+// The cases of probes.json that a scene of the scene board decides (a probe's `board`: { "<case>": "<group>/<name>" }): scenes that show
+// just what the case names, recorded and scored there, so they are not recorded again. `scenes`: boardCategory's result. Returns the
+// case's entry in the page's form, with `ok`, or with a `reason` where the board has not measured the scene. A scene whose texture Roblox
+// places anew each time (tools/board/README.md "Textures that move") decides a material by the texture's own check, not by the floor round it.
+// Null where the board has no such scene (a test's own small board): the case then has no recording. collect.test.mjs holds that the scene
+// board itself has every scene named here.
+export function decidedByBoard(name, scene, board, scenes) {
+	const at = scene.indexOf('/'), id = scene.slice(0, at), title = board.groups.find((g) => g.id === id)?.title;
+	const group = scenes.category.groups[board.groups.filter((g) => board.cases.some((c) => c.group === g.id)).findIndex((g) => g.id === id)];
+	const entry = group && [...group.failing, ...group.passing, ...(group.notMeasured ?? [])].find((c) => c.name === scene.slice(at + 1));
+	if (!entry) return null;
+	if (entry.reason) return { ...entry, name };
+	const client = board.cases.find((c) => c.group === id && c.name === entry.name).client;
+	const by = (board.otherClients ?? []).find((o) => o.id === client)?.source ?? board.client.source;
+	const { lines, differ } = scenes.results[title][entry.name];
+	const texture = lines.findIndex((line) => line.startsWith("On its textured parts, the material's texture"));
+	if (texture >= 0) {
+		const off = differ.find(([line]) => line === texture);
+		return { by, name, path: entry.path, ok: !off, ...(off?.[1] ? { note: `${off[1]}.` } : {}) };
+	}
+	return { by, name, path: entry.path, ok: differ.length === 0, ...(differ.length ? { match: lines.length - differ.length, total: lines.length } : {}) };
+}
+
 // What r-object draws with art of its own where no Roblox install is read, as these tests' renderers never do (render/own_art.rs):
 // the members of these classes and these enum items. A test that quotes one holds the documented statement (a stud is square, a
 // colour tints a flame) on r-object's own art; Roblox's art for it is not compared there. A Studio recording of the same thing is
@@ -360,23 +385,33 @@ export const OWN_ART = {
 };
 export const drawsOwnArt = (keys) => keys.some((key) => OWN_ART.keys.includes(key) || OWN_ART.classes.includes(key.split(/[.:]/)[0]));
 
-// What the page says of the passing tests that draw r-object's own art: how many, by group. `groups`: [{ name, own }]. Null without any.
-export function ownArtNote(groups) {
-	const with_ = groups.filter((g) => g.own > 0);
-	if (with_.length === 0) return null;
-	const total = with_.reduce((n, g) => n + g.own, 0);
-	return `${total} of the matching tests (${with_.map((g) => `${g.name}: ${g.own}`).join('; ')}) are of things r-object draws with art of its own in these tests: studs and the other surface marks, flames, smoke, sparkles and explosions, classic clothing and character meshes, the Organic pattern's noise, an image handle's default image. Each holds the sentence of the docs it quotes (a stud is square, a colour tints a flame) and nothing more: Roblox's own art for it is not compared there. Where a Studio recording of the same thing exists, it is a case of its own in the same group, and it alone says whether the picture matches.`;
+// What the page says of the matching tests that draw r-object's own art: how many (`own`). Null without any.
+export function ownArtNote(own) {
+	if (!own) return null;
+	return `In ${own.toLocaleString('en-US')} of the matching cases r-object draws a picture of its own where Roblox has one: studs and other surface marks, fire, smoke, sparkles, explosions, classic clothing and character meshes. Those cases check the documented rule, not how Roblox's own picture looks.`;
+}
+
+// Whether a test compares with a Studio recording, by its comment and its module's header, and whether our own automation tool made it
+const NAMES_RECORDING = /\b\d{4}-\d\d-\d\d-\d{6}-[0-9a-f]{6}\b|\bstudio-(?:harness|automation)\b/;
+export function recordedBy(doc, header) {
+	const automated = /\bstudio-automation\b/, plain = /\bstudio-harness\b/;
+	if (!NAMES_RECORDING.test(doc)) return null;
+	if (automated.test(doc) || /\bautomation\/\S+\/\d{4}-/.test(doc)) return 'automation';
+	return automated.test(header) && !plain.test(header) ? 'automation' : 'studio';
 }
 
 // What a test whose scene is lit by Roblox's default sky says in its comment
 export const NEEDS_SKY = "Needs Roblox's default sky from an install.";
 
 // Whether a test needs a Roblox install: it reads a scene made with `Shot::installed` (render/recorded_scenes.rs), which compares
-// nothing without one, and its comment says so. A test whose comment and scene disagree is refused: one that skipped its comparison
-// unannounced would count as a match.
+// nothing without one, and its comment says so. A scene of many pictures (`Drawn`, render/recorded_cells.rs) is as the function that
+// makes its shots. A test whose comment and scene disagree is refused: one that skipped its comparison unannounced would count as a
+// match. Every comparison of a scene has a name that begins with `shows` or `judged`.
 export function needsInstall(test, source) {
-	const kinds = new Map([...source.matchAll(/\bstatic\s+(\w+)\s*:\s*Shot\s*=\s*Shot::(new|installed)(?:_through_its_camera|_at_gui_scale|_at)?\(/g)].map((m) => [m[1], m[2]]));
-	const read = [...test.body.matchAll(/\b([A-Z][A-Z0-9_]*)\s*\.\s*(?:shows|judged)\(|\bshows_faces\(\s*&\s*([A-Z][A-Z0-9_]*)/g)].map((m) => m[1] ?? m[2]);
+	const kinds = new Map([...source.matchAll(/\bstatic\s+(\w+)\s*:\s*Shot\s*=\s*Shot::(new|installed)(?:_through_its_camera|_at)?\(/g)].map((m) => [m[1], m[2]]));
+	const makers = new Map([...source.matchAll(/\bconst fn (\w+)\([^)]*\)\s*->\s*Shot\s*\{\s*Shot::(new|installed)(?:_through_its_camera|_at)?\(/g)].map((m) => [m[1], m[2]]));
+	for (const [, name, maker] of source.matchAll(/\bstatic\s+(\w+)\s*:\s*Drawn\s*=\s*Drawn::new\(\s*draws!\(\s*(\w+)\s*\)/g)) if (makers.has(maker)) kinds.set(name, makers.get(maker));
+	const read = [...test.body.matchAll(/\b([A-Z][A-Z0-9_]*)\s*\.\s*(?:shows|judged)\w*\(|\bshows_faces(?:_of)?\(\s*&\s*([A-Z][A-Z0-9_]*)/g)].map((m) => m[1] ?? m[2]);
 	const unknown = read.filter((name) => !kinds.has(name));
 	if (unknown.length) throw new Error(`collect: ${test.fn} reads ${unknown.join(', ')}, which its file makes with neither Shot::new nor Shot::installed`);
 	const installed = read.some((name) => kinds.get(name) === 'installed');
@@ -384,6 +419,15 @@ export function needsInstall(test, source) {
 	if (installed && !says) throw new Error(`collect: ${test.fn} reads a scene made with Shot::installed, and its comment does not say "${NEEDS_SKY}"`);
 	if (says && !installed) throw new Error(`collect: ${test.fn} says "${NEEDS_SKY}" and reads no scene made with Shot::installed`);
 	return installed;
+}
+
+// Whether a test only holds a known difference where it is (`shows_but_one`, render/recorded_scenes.rs: every point matches but one, which
+// may get no worse). It passes with that point off, so it is no case: the test ignored as known to differ is, and shows as open. Refused
+// where no such test of its file names it, as the point would then be off without the page saying so.
+export function holdsOpenPoint(test, tests) {
+	if (!/\.\s*shows_but_one\(/.test(test.body)) return false;
+	if (!tests.some((t) => /^known failing:/.test(t.ignore ?? '') && new RegExp(`\\b${test.fn}\\b`).test(t.ignore))) throw new Error(`collect: ${test.fn} holds a point that is known to differ, and no test ignored as "known failing: ..." names it`);
+	return true;
 }
 
 // The comparisons a run on a PC with an install made (--scored: the lines render/recorded_scenes.rs writes, `<file>\t<line>\t
@@ -394,7 +438,8 @@ export function readScored(dir) {
 		for (const line of readFileSync(join(dir, file), 'utf8').split(/\r?\n/).filter(Boolean)) {
 			const [path, at, result, worst] = line.split('\t');
 			if (!['pass', 'fail'].includes(result) || !Number.isFinite(Number(at)) || !Number.isFinite(Number(worst))) throw new Error(`collect: ${file}: not a comparison: ${line}`);
-			scored.push({ path: path.replaceAll('\\', '/'), line: Number(at), pass: result === 'pass', worst: Number(worst) });
+			// A test crate reaches its source through crates/r-object-tests-*/../r-object/src.
+			scored.push({ path: posix.normalize(path.replaceAll('\\', '/')), line: Number(at), pass: result === 'pass', worst: Number(worst) });
 		}
 	}
 	return scored;
@@ -405,71 +450,125 @@ export function readScored(dir) {
 export function installCase(named, test, result, scored) {
 	const made = (scored ?? []).filter((c) => c.path.endsWith(named.path) && c.line >= test.line && c.line <= test.end);
 	const numbers = made.length ? { largest_difference: Math.max(...made.map((c) => c.worst)) } : undefined;
-	if (result === 'failed' || made.some((c) => !c.pass)) return { ...named, ok: false, needs: NEEDS, note: numbers ? `fails: ${numbers.largest_difference} of 255 from Studio at most` : 'fails', ...(numbers ? { numbers } : {}) };
-	if (result !== 'ok') return { ...named, ok: false, needs: NEEDS, note: 'no result in the test logs' };
+	if (result === 'failed' || made.some((c) => !c.pass)) return { ...named, ok: false, needs: NEEDS, ...(numbers ? { note: `Some of its pixels are up to ${numbers.largest_difference} of 255 from Roblox's.`, numbers } : {}) };
+	if (result !== 'ok') return { ...named, ok: false, needs: NEEDS, note: 'The test gave no result.' };
 	if (made.length) return { ...named, ok: true, needs: NEEDS, numbers };
-	return { ...named, ok: false, needs: NEEDS, not_run: true, note: 'not run here: its scene is lit by Roblox\'s default sky, which only a machine with Roblox installed has' };
+	return { ...named, ok: false, needs: NEEDS, not_run: true, note: reasonText('notMeasured', 'needs-roblox') };
 }
 
-// An ignored test's note: one whose engine value no accepted source backs yet ("pending Studio ...") is not known to differ, nor is
-// one whose recordings can't tell ("undecided: ...": Studio draws it differently each time)
-export const ignoredNote = (reason) => (reason.startsWith('pending Studio') ? `not measured: ${reason}` : reason.startsWith('undecided: ') ? `not decided: ${reason.slice('undecided: '.length)}` : `known to differ: ${reason}`);
+// Why a test isn't measured, which its source says with a reason of states.mjs's list, by its key:
+//
+//   /// Not measured (<reason>)[: one sentence that explains it to a reader of the page].
+//   #[ignore = "not measured (<reason>)[: ...]"]
+//
+// (The test may still run, as a guard against regressions.) The rows here are the texts from before the keys, each with its reason and,
+// where it helps a reader, an explanation. Don't add rows: write the key in the test. Any other text stops the run.
+const FRAME_TIMES = "It doesn't say how long each frame took.";
+const OLDER_MARKERS = [
+	[/^undecided: Studio's own takes differ/, 'recordings-disagree'],
+	[/^undecided: can't be told from /, 'recording-unclear', "They don't tell this material from a plain one."],
+	[/^pending Studio recording /, 'no-recording'],
+	[/^Not measured: .*\black(s)? measured (client )?frame times\b/, 'recording-incomplete', FRAME_TIMES],
+	[/^Not measured: (its views?|its card|the slabs)\b.* not recorded yet\b/, 'no-recording'],
+	[/^Not measured: no allowed source makes a texture whose mip levels we choose\b/, 'not-recordable', "A script can't give a texture chosen smaller versions of itself."],
+	[/^Not measured: it needs a sky of one colour\b/, 'not-recordable', "A script can't give Roblox a sky of a single colour."],
+	[/^Not measured: a SpecialMesh can't be given an image of ours\b/, 'not-recordable', "A script can't give a SpecialMesh a picture of its own."],
+	[/^Not measured: .*\bvertex alpha has no allowed stand-in\b/, 'not-recordable', "A script can't give a mesh with see-through corners a shadow."],
+	[/^Not measured: the client's opaque Glass floor\b/, 'recordings-disagree'],
+	[/^Not measured: .*\bsaved variant maps were (un)?verified\b/, 'textures-unconfirmed'],
+	[/^Not measured: the white slabs\b.*\bstill need matching views\b/, 'no-recording'],
+];
 
-// A regression test may keep its original assertions while it waits for an independent recording.
-const unmeasuredReason = (doc) => /\bNot measured: ([^.]+)/.exec(doc)?.[1];
+// The reason and explanation of a text that says a test isn't measured (`#[ignore]`'s, or a comment's from its "Not measured" on), or null
+export function markerReason(text, where) {
+	if (/^not measured\s*\(/i.test(text)) {
+		// (the explanation is one sentence: a comment goes on with other things)
+		const [, state, colon, rest] = /^(not measured\s*\([^)]*\))\s*(:\s*)?(.*)$/is.exec(text) ?? [null, text, '', ''];
+		return parseNotMeasured(colon ? `${state}: ${/^.*?[.!?](?=\s|$)/s.exec(rest)?.[0] ?? rest}` : state, where);
+	}
+	const row = OLDER_MARKERS.find(([shape]) => shape.test(text));
+	if (row) return { reason: row[1], ...(row[2] ? { note: row[2] } : {}) };
+	if (/^(not measured|undecided|pending)\b/i.test(text)) throw new Error(`collect: ${where}: "${text.slice(0, 80)}" must read "not measured (<reason>)", with a reason from ${HERE}/states.mjs`);
+	return null;
+}
+
+// Why a test of a module's source isn't measured, by its comment or its #[ignore], or null
+function unmeasured(test, path) {
+	const at = /\bNot measured(?=\s*[:(])/.exec(test.doc)?.index;
+	return (at === undefined ? null : markerReason(test.doc.slice(at), `${path}:${test.line}`)) ?? (test.ignore ? markerReason(test.ignore, `${path}:${test.line}`) : null);
+}
+
+// What the page says of a test ignored because it is known to differ ("known failing: ..."). The text in the source is for whoever fixes
+// it. The page draws "3 of its 6 points differ" as the share that match, and says the rest in a sentence where one of these shapes has it.
+const DIFFER_SHAPES = [
+	[/^its (\w+)'s mean is [\d.]+ too (low|high)/, (m) => `Its ${m[1]} is too ${m[2] === 'low' ? 'dark' : 'bright'} on average.`],
+	[/^its (\w+)'s (?:steps|contrast)\b/, (m) => `The pattern on its ${m[1]} is different.`],
+	[/^docs vs older measurement\b/, () => 'r-object follows an older measurement here, and the documentation says otherwise.'],
+	[/^Studio draws \w+ without the 2022 materials otherwise than with them\b/, () => 'Roblox has an older version of this material for places without the 2022 materials. r-object draws the 2022 one in both.'],
+	[/^r-object draws the clouds of every moment in one place/, () => 'The clouds stand still in r-object.'],
+];
+export function knownToDiffer(ignore) {
+	const text = ignore.replace(/^known failing:\s*/, '');
+	const points = /^(\d+) of (?:its )?(\d+)(?: points?)? differs?\b/.exec(text);
+	if (points && Number(points[1]) > 0 && Number(points[1]) <= Number(points[2])) return { match: Number(points[2]) - Number(points[1]), total: Number(points[2]), unit: 'points' };
+	for (const [shape, say] of DIFFER_SHAPES) {
+		const m = shape.exec(text);
+		if (m) return { note: say(m) };
+	}
+	return {};
+}
 
 // What the page says of the blocks whose texture Studio places differently each time a part is built (render/recorded_faces.rs):
 // `tests`, the documented tests with their comments. Null without any.
 export function facesNote(tests) {
-	const judged = tests.filter((t) => /\bJudged by its faces\b/.test(t.doc));
+	const judged = tests.filter((t) => /\bCompares the statistics of its faces\b/.test(t.doc));
 	if (judged.length === 0) return null;
-	const undecided = judged.filter((t) => t.ignore?.startsWith('undecided: ')).length;
-	const decided = judged.length - undecided;
-	const matching = judged.filter((t) => t.ok).length;
-	return `Studio places many textures differently each time a part is built, so no two of its pictures of such a block are alike. For ${judged.length} recorded blocks the average colour, contrast and pattern size of their faces are compared instead of exact pixels, with five pictures from Studio; a block counts only if its own pictures agree by that measure and it tells the material from every other one in the scene, from a plain face and from noise. ${decided} of the ${judged.length} can be decided that way, and ${matching} match. The other ${undecided} stay misses because Studio's pictures can't decide them, not because r-object is known to draw them wrong.`;
+	const away = judged.filter((t) => t.away).length;
+	return `Roblox places many textures differently each time a part is built, so no two recordings of such a block look alike. For ${judged.length} recorded blocks we compare the average colour, the contrast and the size of the pattern on each face instead of single pixels. ${away ? `Roblox's own recordings settle ${judged.length - away} of them that way; the other ${away} are not measured.` : "Roblox's own recordings settle all of them that way."}`;
 }
 
-// What a documented sentence may be about for r-object not to score it (not-rendered.json): what no renderer can show, or
-// what r-interface counts. `input`: what decides only who gets input, such as whether a GUI's buttons take clicks; `script
-// value`: a value scripts read that changes nothing drawn, such as BillboardGui.CurrentDistance; `drawn by r-interface`: what
-// r-interface's drawing of a GUI decides alone, such as a GuiObject wholly outside a BillboardGui's canvas not being drawn
-// (r-object's tests draw GUIs with a stand-in, render/plain_frames.rs, so a test of it here would test the stand-in). r-interface
-// counts all three, each such case naming r-interface's own. A member may be of the first two too (SurfaceGuiBase.Active changes
-// nothing in a picture); a member of any other kind may not.
-export const NOT_RENDERED = ['networking', 'physics', 'performance advice', 'page text', 'Studio editor behaviour', 'localization', 'input', 'script value', 'drawn by r-interface'];
-export const INPUT = 'input';
-export const SCRIPT_VALUE = 'script value';
-export const DRAWN_BY_R_INTERFACE = 'drawn by r-interface';
-// What the page says the kinds r-interface counts are, ahead of each one's reason
-const COUNTED_IN_R_INTERFACE = { [INPUT]: 'input only', [SCRIPT_VALUE]: 'read by scripts', [DRAWN_BY_R_INTERFACE]: 'drawn by r-interface' };
-// The kinds a member (not only a sentence) may be of
-const MEMBER_KINDS = [INPUT, SCRIPT_VALUE];
+// The members and sentences of the docs that don't apply to r-object (not-rendered.json), each with a reason of states.mjs's list by its
+// key and, where it helps a reader, a sentence that explains it (`note`). They are the only cases outside the total. `input`: what
+// decides only who gets input, such as whether a GUI's buttons take clicks; `script-value`: a value scripts read that changes nothing
+// drawn, such as BillboardGui.CurrentDistance; `interface`: what r-interface's drawing of a GUI decides alone, such as a GuiObject wholly
+// outside a BillboardGui's canvas not being drawn (r-object's tests draw GUIs with a stand-in, render/plain_frames.rs, so a test of it here
+// would test the stand-in). A member may be of the first two (SurfaceGuiBase.Active changes nothing in a picture), and of no other.
+export const NOT_RENDERED = Object.keys(NOT_APPLICABLE).filter((key) => NOT_APPLICABLE[key].engine === 'r-object');
+const MEMBER_REASONS = ['input', 'script-value'];
 
-// The cases of not-rendered.json by name, each named as documented.json names it and of one of NOT_RENDERED's kinds
+// The cases of not-rendered.json by name, each named as documented.json names it, with one of NOT_RENDERED's reasons
 export function notRendered(list, areas) {
 	const sentences = new Set(areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => c.name)));
 	const members = new Set(areas.flatMap((a) => a.cases.filter((c) => !c.quote).map((c) => c.name)));
 	const byName = new Map();
 	for (const c of list.cases) {
-		if (!sentences.has(c.name) && !(MEMBER_KINDS.includes(c.kind) && members.has(c.name))) throw new Error(`collect: not-rendered.json names "${c.name}", which is no sentence of documented.json${members.has(c.name) ? ` (a member may be only of kind ${MEMBER_KINDS.join(' or ')})` : ''}`);
-		if (!NOT_RENDERED.includes(c.kind)) throw new Error(`collect: not-rendered.json: "${c.name}" is of kind "${c.kind}", not one of ${NOT_RENDERED.join(', ')}`);
-		if (!c.reason) throw new Error(`collect: not-rendered.json: "${c.name}" gives no reason`);
+		if (!sentences.has(c.name) && !(MEMBER_REASONS.includes(c.reason) && members.has(c.name))) throw new Error(`collect: not-rendered.json names "${c.name}", which is no sentence of documented.json${members.has(c.name) ? ` (a member's reason may be only ${MEMBER_REASONS.join(' or ')})` : ''}`);
+		if (!NOT_RENDERED.includes(c.reason)) throw new Error(`collect: not-rendered.json: "${c.name}" has the reason "${c.reason}", not one of ${NOT_RENDERED.join(', ')}`);
+		if (c.note !== undefined && !/^(?:[A-Z]|r-(?:object|interface|engine)\b).*\.$/s.test(c.note)) throw new Error(`collect: not-rendered.json: the note of "${c.name}" is no sentence`);
 		if (byName.has(c.name)) throw new Error(`collect: not-rendered.json names "${c.name}" twice`);
 		byName.set(c.name, c);
 	}
 	return byName;
 }
 
+// What a category says of its cases that need a Roblox install, however our own PC found them
+function onPcNote(groups) {
+	const onPc = groups.flatMap((g) => [...g.failing, ...g.passing, ...(g.notMeasured ?? [])]).filter((c) => c.installed || c.reason === 'needs-roblox').length;
+	if (!onPc) return [];
+	const [cases, those] = onPc === 1 ? ['1 case is', 'it'] : [`${onPc.toLocaleString('en-US')} cases are`, 'those'];
+	return [`${cases} lit by Roblox's default sky, which r-object reads from an installed Roblox. We check ${those} on our own PC, which has Roblox Studio.`];
+}
+
 // check-installed runs only the modules that need an install and records their raw regression results.
 // The page decides which of those results count towards parity.
-export function documentedCategory(results, documented, probes, apart = { cases: [] }, { scored = null, installed = null, installRun = false, partial = installRun, root = ROOT, tests = docTests(root) } = {}) {
+export function documentedCategory(results, documented, probes, apart = { cases: [] }, { scored = null, installed = null, installRun = false, partial = installRun, root = ROOT, tests = docTests(root), board = null, scenes = null } = {}) {
 	const shownByNone = notRendered(apart, documented.areas);
-	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], probes: [] }]));
+	const areas = new Map(documented.areas.map((a) => [a.id, { ...a, tests: [], notMeasured: [] }]));
 	const { known, covers, isCovered } = coverage(documented.areas);
 	const covered = new Set();
 	const decided = new Set();
 	const rules = markShared(documented.areas.flatMap((a) => a.cases.filter((c) => c.quote).map((c) => ({ key: caseKey(c), quote: c.quote, area: a.id, member: /^[A-Z]\w*[.:]\w+(?:\(\))?(?=: )/.exec(c.name)?.[0] }))));
-	let doctests = 0;
+	let own = 0, recorded = 0, automation = 0, onBoard = 0;
 	const all = [];
 	for (const [module, file, fallback] of tests) {
 		const path = `${SRC}/${file}`;
@@ -479,10 +578,13 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 		if (ran.length === 0 && partial) continue;
 		if (ran.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
 		const source = readFileSync(join(root, path), 'utf8');
-		for (const t of sourceTests(source)) {
+		const header = source.split('\n').filter((line) => line.startsWith('//!')).join(' ');
+		const found = sourceTests(source);
+		for (const t of found) {
+			if (holdsOpenPoint(t, found) && !installRun) continue;
 			const text = lowerWords(t.doc);
-			const recorded = decides(t.doc, probes.probes);
-			if (recorded) decided.add(recorded);
+			const settled = decides(t.doc, probes.probes);
+			if (settled) decided.add(settled);
 			const keys = [...quoted(t.doc, known)];
 			const stands = covers(keys, t.doc);
 			for (const rule of rules) if (!covered.has(rule.key) && coversRule(keys, text, rule)) covered.add(rule.key);
@@ -491,118 +593,127 @@ export function documentedCategory(results, documented, probes, apart = { cases:
 			const result = results.get(`${prefix}${t.fn}`);
 			const named = { name: t.fn.replaceAll('_', ' '), path, line: t.line };
 			const needs = needsInstall(t, source);
-			const why = installRun && needs ? null : unmeasuredReason(t.doc);
-			const eligible = !why && !t.ignore;
-			const ok = eligible && !needs && result === 'ok';
-			if (ok && drawsOwnArt(keys)) area.own = (area.own ?? 0) + 1;
-			all.push({ doc: t.doc, ignore: t.ignore, ok, needs: needs && eligible, name: named.name });
-			if (why) area.tests.push({ ...named, ok: false, note: `not measured: ${why}` });
-			else if (t.ignore) area.tests.push({ ...named, ok: false, note: ignoredNote(t.ignore) });
+			const why = installRun && needs ? null : unmeasured(t, path);
+			if (!why && !t.ignore && !needs && result === 'ok' && drawsOwnArt(keys)) own++;
+			all.push({ doc: t.doc, away: Boolean(why) });
+			const by = why ? null : recordedBy(t.doc, header);
+			if (by) recorded++;
+			if (by === 'automation') automation++;
+			if (why) area.notMeasured.push(notMeasured(named, why.reason, why.note));
+			else if (t.ignore) area.tests.push({ ...named, ok: false, ...knownToDiffer(t.ignore) });
 			else if (needs) area.tests.push(installCase(named, t, result, scored));
 			else if (result === 'ok') area.tests.push({ ...named, ok: true });
-			else area.tests.push({ ...named, ok: false, note: result === 'failed' ? 'fails' : 'no result in the test logs' });
-			doctests++;
+			else area.tests.push({ ...named, ok: false, ...(result === 'failed' ? {} : { note: 'The test gave no result.' }) });
 		}
 	}
-	let probeCases = 0;
 	for (const p of probes.probes) {
 		const area = areas.get(p.page);
 		if (!area) throw new Error(`collect: probe ${p.probe} goes to area ${p.page}, which documented.json does not have`);
-		for (const c of p.cases) if (!decided.has(c)) area.probes.push({ name: `${c} (Studio)`, path: `${HERE}/probes.json`, note: `not measured: Studio recording ${p.probe} queued` });
-		probeCases += p.cases.filter((c) => !decided.has(c)).length;
+		for (const [c, scene] of Object.entries(p.board ?? {})) {
+			if (!p.cases.includes(c)) throw new Error(`collect: probe ${p.probe} gives "${c}" a scene of the board and does not have that case`);
+			if (decided.has(c)) throw new Error(`collect: "${c}" is decided by a test and by the scene ${scene}: keep one`);
+			if (!scenes) continue;
+			const result = decidedByBoard(c, scene, board, scenes);
+			if (!result) continue;
+			const { by, ...found } = result;
+			decided.add(c);
+			if (found.reason) area.notMeasured.push(found);
+			else {
+				area.tests.push(found);
+				recorded++;
+				onBoard++;
+				if (by === 'studio-automation') automation++;
+			}
+		}
+		for (const c of p.cases) if (!decided.has(c)) area.notMeasured.push(notMeasured({ name: `${c} (Studio)`, path: `${HERE}/probes.json` }, 'no-recording'));
 	}
-	let members = 0, uncovered = 0, aside = 0, asideMembers = 0;
+	let members = 0;
 	const groups = [...areas.values()].map((area) => {
 		const left = area.cases.filter((c) => !isCovered(c, covered));
-		const misses = left.filter((c) => !shownByNone.has(c.name));
 		// (one a test covers after all is scored by that test)
-		const unscored = left.filter((c) => shownByNone.has(c.name)).map((c) => {
-			const { kind, reason } = shownByNone.get(c.name);
-			const why = COUNTED_IN_R_INTERFACE[kind] ? `${COUNTED_IN_R_INTERFACE[kind]}, r-interface's to count: ${reason}` : `not something a renderer can show (${kind}): ${reason}`;
-			return { name: c.name, path: `${HERE}/not-rendered.json`, reason: `${why} (${c.url})` };
+		const outside = left.filter((c) => shownByNone.has(c.name)).map((c) => {
+			const { reason, note } = shownByNone.get(c.name);
+			return notApplicable({ name: c.name, path: `${HERE}/not-rendered.json`, url: c.url }, reason, note);
 		});
-		aside += unscored.length;
-		asideMembers += left.filter((c) => shownByNone.has(c.name) && !c.quote).length;
-		members += area.cases.length;
-		uncovered += misses.length;
-		const failing = [
-			...area.tests.filter((t) => !t.ok).map(({ ok, ...t }) => t),
-			...misses.map((c) => ({ name: c.name, path: `${HERE}/documented.json`, note: `no parity case: nothing measures this ${c.kind} against the docs (${c.url}) or a Studio recording` })),
-			...area.probes,
-		];
+		members += area.cases.length - outside.length;
+		const away = [...area.notMeasured, ...left.filter((c) => !shownByNone.has(c.name)).map((c) => notMeasured({ name: c.name, path: `${HERE}/documented.json`, url: c.url }, 'no-test'))];
+		const failing = area.tests.filter((t) => !t.ok).map(({ ok, ...t }) => t);
 		const passing = area.tests.filter((t) => t.ok).map(({ ok, ...t }) => t);
 		const names = new Set();
-		for (const c of [...failing, ...passing]) {
+		for (const c of [...failing, ...passing, ...away, ...outside]) {
 			if (names.has(c.name)) throw new Error(`collect: two cases named "${c.name}" in ${area.name}`);
 			names.add(c.name);
 		}
-		// (a case CI could not run counts as the maintainers' run found it; with no current record of that run it is not run here, with
-		// the reason: listed apart from the misses, and not matching in the share)
-		return withInstalled({ name: area.name, total: failing.length + passing.length, match: passing.length, failing, passing, ...(unscored.length ? { unscored } : {}) }, groupId(area.id), installed);
+		// (a case CI could not run counts as our own PC found it; with no current record of that run it isn't measured)
+		return withInstalled({ name: area.name, total: failing.length + passing.length + away.length, match: passing.length, failing, passing, ...(away.length ? { notMeasured: away } : {}), ...(outside.length ? { notApplicable: outside } : {}) }, groupId(area.id), installed);
 	});
-	for (const t of all) if (t.needs) t.ok = groups.some((g) => g.passing.some((c) => c.name === t.name && c.needs === NEEDS));
-	const away = groups.flatMap((g) => g.notRun ?? []);
-	const onPc = [...groups.flatMap((g) => [...g.failing, ...g.passing]).filter((c) => c.needs === NEEDS), ...away.map((c) => ({ ...c, not_run: true }))];
 	const src = documented.source;
 	const faces = facesNote(all);
-	const ownArt = ownArtNote([...areas.values()].map((area) => ({ name: area.name, own: area.own ?? 0 })));
+	const ownArt = ownArtNote(own);
 	return {
 		id: 'documented',
 		name: 'Documented behaviour',
-		match: 'What Roblox documents about the 3D objects r-object draws, checked against the docs or a Studio recording.',
-		roblox: `Roblox's API reference (${src.repo} ${src.commit.slice(0, 8)}, Studio ${src.studio})`,
+		match: "What Roblox's documentation says about 3D objects that r-object draws that way.",
+		roblox: `Roblox's documentation and Roblox Studio ${/^\d+\.\d+/.exec(src.studio)?.[0] ?? src.studio}`,
 		how: [
-			`The cases are every property, enum item and method of the classes r-object draws that changes the picture, and every sentence of their reference pages and guides that states a rule of the picture (a limit, a default, what shows), ${members} in all (${rules.length} of them sentences), and ${probeCases} scenes queued for recording in Studio (each listed with "(Studio)").`,
-			`A test that quotes the docs, or reads a Studio recording made through the public API or by maintainers with ${AUTOMATION_TOOL}, is a case of its own. It stands in for the members it names and the sentences it quotes (${QUOTED_WORDS} words in a row or more), ${doctests} such tests. A passing test counts as a match unless marked "not measured" while it awaits a new recording. A member or sentence no test covers is a miss (${uncovered} of ${members}), as is a scene not yet recorded. A test known to differ is ignored in the suite and listed as a miss with its reason.`,
-			...(away.length ? [`A default-sky case with no current result from the maintainers' run (${away.length} now) is "not run here": listed apart from the misses with its reason, and counted as not matching in every share.`] : []),
+			`Roblox's documentation has ${members.toLocaleString('en-US')} properties, enum items, methods and rules that say how the 3D objects r-object draws look.`,
+			"Each test quotes the ones it checks and is a case in their place. It compares r-object's picture with what the documentation says, or with a Roblox Studio recording of the same scene, and matches when the picture agrees.",
+			...(onBoard ? [`${onBoard.toLocaleString('en-US')} cases have no test of their own: a scene in the Scenes part shows just what they name, and its result is theirs.`] : []),
+			...(automation ? [automationNote(automation, recorded, 'cases that compare with a recording')] : []),
 			...(faces ? [faces] : []),
 			...(ownArt ? [ownArt] : []),
-			...(onPc.length ? [`${onPc.length} cases are of scenes lit by Roblox's default sky, which r-object reads from an installed Roblox and holds no copy of. CI has no install: it draws those scenes, so that a crash still fails, and compares nothing. They are scored on a PC with Roblox Studio installed, and that run's results are committed (data/parity/installed.json: per case the verdict and the largest difference from Studio, with Studio's version and the date). Each such case is marked and counts in the totals as that run found it; ${onPc.filter((c) => c.not_run).length} have no current result and count as misses. A result is out of date, and its cases unmeasured again, as soon as the renderer's code or a recorded scene changes.`] : []),
-			...(aside ? [`${aside} of those ${asideMembers ? `members and sentences (${asideMembers} members, all of them input or read by scripts)` : 'sentences'} are listed apart: about something no renderer can show (${NOT_RENDERED.filter((kind) => !COUNTED_IN_R_INTERFACE[kind]).join(', ')}), or r-interface's to count (${Object.values(COUNTED_IN_R_INTERFACE).join(', ')}), each of those naming r-interface's case. Each is listed on its area's page as not scored, with its reason, and is in no total.`] : []),
-			'Nothing here is measured against r-object\'s own earlier output: those comparisons guard against regressions and are not parity.',
+			...onPcNote(groups),
 		],
 		groups,
 	};
 }
 
 // A measured-rule module's group. Its tests count only when its header names a Studio recording through the public API
-// (studio-harness) or our own automation tool's (studio-automation); a module without one counts every test as a miss, not
-// measured, so a missing recording can never raise the row's share. In a recorded module a test ignored as known to differ is
-// a miss with its reason (it no longer drops out of the total), and so is one whose doc comment says "Not measured: <why>."
-// (Roblox behaviour no allowed source can show today, a texture of chosen mip levels say): it still runs as a regression
-// guard. Checks of r-object's own internals are no parity case and live in other modules (render/internal_tests.rs).
-export function measuredGroup(module, name, path, source, results) {
+// (studio-public-api, or studio-harness) or our own automation tool's (studio-automation); in a module without one no test is
+// measured, so a missing recording can never raise the row's share. In a recorded module a test ignored as known to differ differs, and one whose comment
+// says "Not measured (<reason>)" (Roblox behaviour no accepted source can show today, say) isn't measured, in the total all the same: it
+// still runs as a regression guard. One whose scene needs a Roblox install (`needsInstall`) counts as our own PC found it, like a
+// documented case. Checks of r-object's own internals are no parity case and live in other modules (render/internal_tests.rs).
+export function measuredGroup(module, name, path, source, results, { scored = null, installed = null, installRun = false } = {}) {
 	const header = source.split('\n').filter((line) => line.startsWith('//!')).join(' ');
-	if (!/Roblox (\d+\.\d+) client|a Roblox client|studio-harness|studio-automation/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against`);
-	const recorded = /studio-harness|studio-automation/.test(header);
+	const recorded = /studio-public-api|studio-harness|studio-automation/.test(header);
+	if (!recorded && !/Roblox (\d+\.\d+) client|a Roblox client/.test(header)) throw new Error(`collect: ${path} does not say at its top what it is measured against (studio-public-api <capture file>, say)`);
 	const prefix = `render::${module}::`;
 	const parsed = sourceTests(source);
 	const ignored = new Map(parsed.filter((t) => t.ignore).map((t) => [t.fn, t.ignore]));
-	const unmeasured = new Map(parsed.map((t) => [t.fn, unmeasuredReason(t.doc)]).filter(([, why]) => why));
+	const needing = new Map(recorded ? parsed.filter((t) => needsInstall(t, source)).map((t) => [t.fn, t]) : []);
+	const why = new Map(parsed.map((t) => [t.fn, installRun && needing.has(t.fn) ? null : unmeasured(t, path)]).filter(([, reason]) => reason));
+	const held = new Set(parsed.filter((t) => holdsOpenPoint(t, parsed) && !installRun).map((t) => t.fn)); // (our own PC's run records both)
 	const fnOf = (test) => test.slice(prefix.length);
-	const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && (result !== 'ignored' || ignored.has(fnOf(test))));
+	const tests = [...results].filter(([test, result]) => test.startsWith(prefix) && !held.has(fnOf(test)) && (result !== 'ignored' || ignored.has(fnOf(test))));
 	if (tests.length === 0) throw new Error(`collect: no results for ${prefix}*: did every library test job write its log?`);
 	const named = ([test]) => {
 		const fn = fnOf(test);
 		const line = source.split('\n').findIndex((text) => new RegExp(`\\bfn ${fn}\\(`).test(text));
 		return { name: fn.replaceAll('_', ' '), path, ...(line >= 0 ? { line: line + 1 } : {}) };
 	};
-	if (!recorded) return { automated: false, group: { name, total: tests.length, match: 0, failing: tests.map((t) => ({ ...named(t), note: NOT_MEASURED })), passing: [] } };
-	const note = ([test, result]) => (unmeasured.has(fnOf(test)) ? { note: `not measured: ${unmeasured.get(fnOf(test))}` } : result === 'ignored' ? { note: ignoredNote(ignored.get(fnOf(test))) } : {});
-	const counts = ([test, result]) => result === 'ok' && !unmeasured.has(fnOf(test));
-	const failing = tests.filter((t) => !counts(t)).map((t) => ({ ...named(t), ...note(t) }));
-	const passing = tests.filter(counts).map(named);
-	return { automated: /studio-automation/.test(header), group: { name, total: tests.length, match: passing.length, failing, passing } };
+	const away = tests.filter((t) => !recorded || why.has(fnOf(t[0])));
+	const rest = tests.filter((t) => !away.includes(t));
+	const cases = rest.map((t) => {
+		const [fn, result] = [fnOf(t[0]), t[1]];
+		if (result === 'ignored') return { ...named(t), ok: false, ...knownToDiffer(ignored.get(fn)) };
+		return needing.has(fn) ? installCase(named(t), needing.get(fn), result, scored) : { ...named(t), ok: result === 'ok' };
+	});
+	const failing = cases.filter((c) => !c.ok).map(({ ok, ...c }) => c);
+	const passing = cases.filter((c) => c.ok).map(({ ok, ...c }) => c);
+	const reasons = away.map((t) => (recorded ? notMeasured(named(t), why.get(fnOf(t[0])).reason, why.get(fnOf(t[0])).note) : notMeasured(named(t), 'old-source')));
+	const group = withInstalled({ name, total: tests.length, match: passing.length, failing, passing, ...(reasons.length ? { notMeasured: reasons } : {}) }, ruleGroupId(module), installed);
+	return { automated: recorded && /studio-automation/.test(header), group };
 }
 
 export function collect(results, { repo, commit, measured = new Date().toISOString(), board = null, scored = null, installed = null, root = ROOT, modules = measuredModules(root), tests = docTests(root) }) {
 	const version = /^version\s*=\s*"([^"]+)"/m.exec(readFileSync(join(root, 'Cargo.toml'), 'utf8'))?.[1] ?? null;
 	const groups = [];
-	const automated = [];
+	let automated = 0;
 	for (const [module, name] of modules) {
 		const path = `${SRC}/render/${module}.rs`;
-		const group = measuredGroup(module, name, path, readFileSync(join(root, path), 'utf8'), results);
-		if (group.automated) automated.push(name);
+		const group = measuredGroup(module, name, path, readFileSync(join(root, path), 'utf8'), results, { scored, installed });
+		if (group.automated) automated += group.group.failing.length + group.group.match;
 		groups.push(group.group);
 	}
 	const documented = JSON.parse(readFileSync(join(root, HERE, 'documented.json'), 'utf8'));
@@ -610,26 +721,25 @@ export function collect(results, { repo, commit, measured = new Date().toISOStri
 	const apart = JSON.parse(readFileSync(join(root, HERE, 'not-rendered.json'), 'utf8'));
 	const scenes = board ? boardCategory(board) : null;
 	const data = {
-		schema: 1,
+		schema: SCHEMA,
 		engine: 'r-object',
 		repo,
 		commit,
 		version,
 		measured,
-		categories: [documentedCategory(results, documented, probes, apart, { scored, installed, root, tests }), ...(scenes ? [scenes.category, ...(scenes.extra ?? [])] : []), {
+		categories: [documentedCategory(results, documented, probes, apart, { scored, installed, root, tests, board, scenes }), ...(scenes ? [scenes.category, ...(scenes.extra ?? [])] : []), {
 			id: 'rendering',
-			name: 'Measured rules',
-			match: 'Rules measured on Roblox that r-object follows.',
+			name: 'Rendering rules',
+			match: 'Single rules of how Roblox draws that r-object follows.',
 			how: [
-				'A test matches when its pixels are within tolerance of a Roblox Studio recording of the same scene, made through the public API unless said otherwise here.',
-				...(automated.length ? [`Maintainers recorded the scenes of ${automated.join(', ')} with ${AUTOMATION_TOOL}.`] : []),
-				'A test whose module has no recording from a source CONTRIBUTING.md allows (its expected values came from frames of a capture setup r-object no longer accepts) is a miss, marked not measured, until its scene is recorded again; it still guards r-object\'s pixels against regressions.',
-				'A test known to differ from its recording is a miss, with the recorded and r-object\'s values. A test of Roblox behaviour no allowed source can show today (a texture whose mip levels we choose, say) is a miss marked not measured, with the reason; it still runs. Checks of r-object\'s own internals are no parity case and are not counted here.',
+				"Each case draws a small scene that shows one rule, such as how fog fades with distance. It matches when r-object's pixels agree with a Roblox Studio recording of the same scene, within the limits the case sets.",
+				...(automated ? [automationNote(automated, groups.reduce((n, g) => n + g.failing.length + g.match, 0), 'compared cases')] : []),
+				...onPcNote(groups),
 			],
 			groups,
 		}],
 	};
-	return { data, results: scenes ? { schema: 1, engine: 'r-object', commit, categories: { scenes: scenes.results } } : null };
+	return { data, results: scenes ? { schema: SCHEMA, engine: 'r-object', commit, categories: { scenes: scenes.results } } : null };
 }
 
 const USAGE = 'usage: collect.mjs --logs <dir> --out <parity.json> [--board <board.json> --results <results.json>] [--repo <owner/name>] [--commit <sha>] [--scored <dir>]';
@@ -640,7 +750,7 @@ async function main(argv) {
 	if (!opts.logs || !opts.out || !opts.repo || !opts.commit || !opts.board !== !opts.results) throw new Error(USAGE);
 	const board = opts.board ? JSON.parse(readFileSync(opts.board, 'utf8')) : null;
 	const installed = loadInstalled({ root: ROOT, pins: {}, sources: sourcesOf(), publicText: await exportedText(ROOT).catch((error) => (console.error(`collect: ${error.message}: the records are checked against this checkout's files as they are`), null)) });
-	for (const s of installed?.stale ?? []) console.error(`collect: the record of ${s.group} is out of date (${s.why}): its ${s.cases.length} cases count as unmeasured until check-installed.mjs runs again`);
+	for (const s of installed?.stale ?? []) console.error(`collect: the record of ${s.group} is out of date (${s.why}): its ${s.cases.length} cases aren't measured until check-installed.mjs runs again`);
 	const { data, results } = collect(readLogs(opts.logs), { repo: opts.repo, commit: opts.commit, board, scored: opts.scored ? readScored(opts.scored) : null, installed });
 	writeFileSync(opts.out, `${JSON.stringify(data, null, '\t')}\n`);
 	if (results) writeFileSync(opts.results, `${JSON.stringify(results)}\n`);

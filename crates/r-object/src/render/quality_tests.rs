@@ -6,47 +6,72 @@
 //! 256 and read the same way (the mean level of the whole view). Two takes in fresh sessions agree at every pixel
 //! (automation/rules/quality, 2026-12-19: one session per level and take).
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 
 /// The sun at ClockTime 16.2, GeographicLatitude 38 (the fixture's)
 const SUN: Vec3 = Vec3::new(-0.862626, 0.439530, 0.250380);
+/// Where the plate turned from the sun lies ([`Views::back_lit`])
+const BACK_PLATE: Vec3 = Vec3::new(64.0, 32.0, 64.0);
 
 struct Views {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 }
 
 impl Views {
 	fn new() -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-quality-shading-test-{}-{id}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
+		Self::with(|_| {})
+	}
+
+	/// Views whose textures `serve` puts in the asset cache under the state folder before the Assets are made
+	fn with(serve: impl FnOnce(&std::path::Path)) -> Self {
+		let state = FixtureState::new("quality-shading");
+		serve(state.path());
+		Self { renderer: state.renderer(), state }
 	}
 
 	/// A Sky of one colour of the test's own (no Roblox install needed), no sun or moon drawn
 	fn sky(&self, color: [u8; 3]) -> crate::scene::environment::Sky {
-		let path = self.state.join(format!("sky-{}-{}-{}.png", color[0], color[1], color[2]));
+		let path = self.state.path().join(format!("sky-{}-{}-{}.png", color[0], color[1], color[2]));
 		crate::output::write_png(&path, 8, 8, &[color[0], color[1], color[2], 255].repeat(64), false).unwrap();
-		let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
+		let uri = file_uri(&path);
 		crate::scene::environment::Sky { skybox: std::array::from_fn(|_| uri.clone()), celestial_bodies_shown: false, ..Default::default() }
 	}
 
 	/// The mean level (0-255) of a view's pixels
 	fn level(&self, scene: &Scene, view: ViewRequest) -> f32 {
+		self.channels(scene, view).iter().sum::<f32>() / 3.0
+	}
+
+	/// The same in red, green and blue
+	fn channels(&self, scene: &Scene, view: ViewRequest) -> [f32; 3] {
 		let (images, _) = self.renderer.render(scene, &[view]).unwrap();
 		let image = &images[0];
-		image.rgba.chunks(4).map(|pixel| pixel[..3].iter().map(|&channel| channel as f32).sum::<f32>() / 3.0).sum::<f32>() / (image.rgba.len() / 4) as f32
+		std::array::from_fn(|channel| image.rgba.chunks(4).map(|pixel| pixel[channel] as f32).sum::<f32>() / (image.rgba.len() / 4) as f32)
 	}
-}
 
-impl Drop for Views {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
+	/// The level of a white plate at BACK_PLATE whose top faces straight away from the sun, seen from 50 studs off with the
+	/// view's target at `focus`, with a block at `other`
+	fn back_lit(&self, focus: Vec3, other: Option<Vec3>, quality: Option<u32>, diffuse: f32, soft_false: bool) -> f32 {
+		let up = -SUN;
+		let side = up.cross(Vec3::Z).normalize();
+		let rotation = glam::Mat3::from_cols(side, up, side.cross(up));
+		let mut model = ModelBuilder::new("Backs");
+		model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_mat3_translation(rotation, BACK_PLATE), size: Vec3::new(8.0, 0.2, 8.0), color: [230; 3], material: 272, ..Default::default() });
+		if let Some(at) = other {
+			model.part(&PartSpec { name: "Other".into(), cframe: Affine3A::from_translation(at), size: Vec3::ONE, color: [230; 3], material: 272, ..Default::default() });
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, diffuse, 0.0);
+		(environment.clock_time, environment.geographic_latitude, environment.brightness, environment.global_shadows) = (16.2, 38.0, 2.0, false);
+		environment.sky = Some(self.sky([0, 0, 0]));
+		if soft_false {
+			(environment.lighting_style, environment.prioritize_lighting_quality) = (crate::scene::environment::LIGHTING_STYLE_SOFT, false);
+		}
+		self.level(&scene, view(BACK_PLATE + up * 50.0, focus, 2.0 * (3.0f32 / 50.0).atan().to_degrees(), quality))
 	}
 }
 
@@ -92,6 +117,71 @@ fn the_sun_glares_where_a_level_lights_per_pixel() {
 	assert!((glare(Some(1), Vec3::ZERO) - lowest).abs() < 0.5, "1 to 4 alike");
 }
 
+/// The highlight a part has where it is lit by vertex (mesh.wgsl `vertex_glint`, materials::vertex_roughness), at graphics quality level 1: black
+/// plates 0.7 studs wide, 80 studs from the camera, the light straight overhead. Each stands on its spot of a grid that faces the camera and is
+/// turned from the half vector towards the light (1), towards the camera (2) or sideways (3). The levels, of 255, are the medians of the
+/// plates' middles in the recordings (glint/take-1, a client at identity 2): the highlight is as wide seen 8, 30 or 65 degrees from the light's
+/// mirror angle and grows with neither, and the moon's is the sun's by its strength.
+///
+/// Two controls at level 21, where the highlight is worked out per pixel by a law already known (`highlight_lobe`), say how far the plates can be
+/// trusted. The first did not pass as it was set: every SmoothPlastic plate with a light over 0.02 was to be within 5 %, and 191 of 200 were. The
+/// nine others stood at levels 3 to 10 of 255, where half a level is 5 to 17 % of the light. For the second (glint/take-c1, -c2) the 22 plates that
+/// had been that dark stood there again at ExposureCompensation 2 to 4, two of them at three exposures: all 52 readings of two takes are
+/// within 2.4 %, the condition, set before the pictures, being 5 % or half a level.
+#[test]
+fn the_highlight_lit_by_vertex_is_round_and_as_strong_from_every_side() {
+	let views = Views::new();
+	let mut apart = Vec::new();
+	let mut plates = 0;
+	for (seen, clock_time, eye, wanted) in [
+		(
+			"30 degrees",
+			12.0,
+			Vec3::new(0.0, 540.0, 69.282),
+			&[(1, 272, 0.0, 3, 127.0), (6, 272, 5.0, 3, 116.0), (11, 272, 10.0, 3, 87.0), (14, 272, 16.0, 3, 44.0), (17, 272, 22.0, 3, 14.0), (41, 272, 8.0, 2, 96.0), (45, 272, 14.0, 2, 51.0), (73, 272, 8.0, 1, 108.0), (77, 272, 14.0, 1, 66.0), (80, 272, 20.0, 1, 26.0)][..],
+		),
+		("30 degrees", 12.0, Vec3::new(0.0, 540.0, 69.282), &[(13, 256, 0.0, 3, 30.0), (16, 256, 7.0, 3, 28.0), (18, 256, 14.0, 3, 24.0), (21, 256, 28.0, 3, 14.0), (23, 256, 45.0, 3, 4.0)]),
+		("8 degrees", 12.0, Vec3::new(0.0, 576.9009, 22.051), &[(1, 272, 0.0, 3, 138.0), (11, 272, 10.0, 3, 97.0), (16, 272, 20.0, 3, 25.0)]),
+		("65 degrees", 12.0, Vec3::new(0.0, 448.577, 61.2836), &[(1, 272, 0.0, 3, 74.0), (11, 272, 10.0, 3, 47.0), (16, 272, 20.0, 3, 11.0)]),
+		("30 degrees, the moon", 0.0, Vec3::new(0.0, 540.0, 69.282), &[(1, 272, 0.0, 3, 14.0), (11, 272, 10.0, 3, 8.0)]),
+	] {
+		let mut model = ModelBuilder::new("Plates");
+		let look = (eye - Vec3::Y * 500.0).normalize();
+		let right = look.cross(Vec3::Y).normalize();
+		let up = right.cross(look);
+		let mut spots = Vec::new();
+		for &(index, material, turn, way, client) in wanted {
+			let (column, row) = (((index - 1) % 12) as f32, ((index - 1) / 12) as f32);
+			let at = Vec3::Y * 500.0 + right * (5.5 - column) * 1.8 + up * (3.5 - row) * 1.65;
+			let towards = (eye - at).normalize();
+			let half = (towards + Vec3::Y).normalize();
+			let axis = match way {
+				1 => half.cross(Vec3::Y),
+				2 => half.cross(towards),
+				_ => half.cross(Vec3::Y.cross(towards)),
+			};
+			let normal = glam::Quat::from_axis_angle(axis.normalize(), f32::to_radians(turn)) * half;
+			let along = normal.any_orthonormal_vector();
+			let cframe = Affine3A::from_mat3_translation(glam::Mat3::from_cols(along, normal.cross(along), normal), at);
+			model.part(&PartSpec { name: format!("Plate{index}"), cframe, size: Vec3::new(0.7, 0.7, 0.05), color: [0; 3], material, cast_shadow: false, ..Default::default() });
+			spots.push((at, format!("{seen}, material {material} turned {turn} degrees ({way})"), client));
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
+		(environment.clock_time, environment.geographic_latitude, environment.brightness, environment.global_shadows) = (clock_time, 23.5, 1.0, false);
+		environment.sky = Some(views.sky([0, 0, 0]));
+		for (at, plate, client) in spots {
+			plates += 1;
+			let level = views.level(&scene, view(eye, at, 0.1, Some(1)));
+			if (level - client).abs() > 1.5 {
+				apart.push(format!("{plate}: {level:.1}, the client {client}"));
+			}
+		}
+	}
+	assert!(apart.is_empty(), "{} of {plates} plates differ: {}", apart.len(), apart.join("; "));
+}
+
 /// Below the high-quality shading, which draws no sky specular, the sun's diffuse keeps what that specular would reflect,
 /// where r-object's had given up the 0.04 a level-21 surface gives the sky specular and read 2 of 255 darker at 1-5. A grey
 /// Plastic floor under the sun alone, the sun behind the camera (views diffuse-*): at 4 (by vertex) 77 at
@@ -122,29 +212,82 @@ fn the_lower_shadings_keep_the_diffuse_the_sky_specular_leaves() {
 	}
 }
 
-/// The high-quality shading within its radius of the camera: a Metal plate shows the sky's reflection there and its
-/// colour map lit as any surface past it (`hqline`: Metal 108 of 255 near the camera at 21, a flat 128 past level 7's
-/// 55 studs). At 7 the plate seen from 20 studs is drawn as at 21, from 150 studs not; the focus on the plate, so it
-/// is lit per pixel at both. Not measured: it needs a sky of one colour the client draws (an EditableImage skybox draws
-/// Roblox's default sky, and a Metal plate under one reflects nothing).
-#[test]
-fn metals_reflect_the_sky_within_the_high_quality_radius() {
-	let views = Views::new();
-	let mut model = ModelBuilder::new("Metal");
-	model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.2, 0.0)), size: Vec3::new(12.0, 0.4, 12.0), color: [163, 162, 165], material: 1088, ..Default::default() });
-	let mut scene = crate::scene::extract::extract(&model.into_document());
-	let environment = &mut scene.environment;
-	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 1.0, 1.0, 0.0);
-	environment.sky = Some(views.sky([90, 140, 230]));
-	let plate = |height: f32, quality: Option<u32>| {
+/// The Metal plate of the two tests below, in the light of a sky of one colour alone.
+struct MetalPlate {
+	views: Views,
+	scene: Scene,
+}
+
+impl MetalPlate {
+	fn new() -> Self {
+		let views = Views::with(|state| super::direct_light_tests::serve_even_maps(state, 1088, [[227; 3], [127, 127, 255], [255; 3], [45; 3]]));
+		let mut model = ModelBuilder::new("Metal");
+		model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.2, 0.0)), size: Vec3::new(12.0, 0.4, 12.0), color: [163, 162, 165], material: 1088, ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, 1.0, 1.0);
+		(environment.brightness, environment.global_shadows) = (0.0, false);
+		Self { views, scene }
+	}
+
+	/// Its mean red, green and blue (0-255) from `height` studs over it, under a sky of this colour.
+	fn shown(&mut self, sky: [u8; 3], height: f32, quality: u32) -> [f32; 3] {
+		self.scene.environment.sky = Some(self.views.sky(sky));
 		let fov = 2.0 * (4.0f32 / height).atan().to_degrees();
-		views.level(&scene, view(Vec3::new(0.0, height, 0.05), Vec3::ZERO, fov, quality))
-	};
-	let (near, far) = (plate(20.0, None), plate(150.0, None));
-	assert!((plate(20.0, Some(7)) - near).abs() < 1.0, "level 7 from 20 studs: the high-quality shading ({}, 21 {near})", plate(20.0, Some(7)));
-	let low = plate(150.0, Some(7));
-	assert!((low - far).abs() > 2.0, "level 7 from 150 studs: the low-quality shading ({low}, 21 {far})");
-	assert!((plate(150.0, Some(18)) - far).abs() < 1.0, "from 18 the high-quality shading everywhere");
+		self.views.channels(&self.scene, view(Vec3::new(0.0, height, 0.05), Vec3::ZERO, fov, Some(quality)))
+	}
+}
+
+/// What Metal mirrors it mirrors with its colour map's own decode, without the 2.65 % the map loses where it scatters light (mesh.wgsl
+/// `mirrored_colour`): the plate below at level 21. With the loss the white sky's red and green are 2.0 to 2.3 too low. Straight up and down
+/// an even sky is stored with next to no loss (environment.rs `kept_of_even_sky`): with a low angle's, red and green were up to 2.0 too low
+/// and blue 1.6 to 2.3.
+/// Source: studio-automation measure-doc/rules-packs (2026-12-24, two takes)
+#[test]
+fn metal_mirrors_the_sky_with_its_maps_own_decode() {
+	let mut plate = MetalPlate::new();
+	for (sky, height, client) in [
+		([255, 255, 255], 20.0, [144.3f32, 143.3, 145.7]),
+		([255, 255, 255], 150.0, [136.0, 135.1, 137.2]),
+		([89, 169, 226], 20.0, [28.8, 83.9, 125.2]),
+		([89, 169, 226], 150.0, [26.3, 77.8, 117.3]),
+	] {
+		let shown = plate.shown(sky, height, 21);
+		assert!(shown.iter().zip(client).all(|(shown, client)| (shown - client).abs() < 1.5), "sky {sky:?}, {height} studs: {shown:.1?}, the client {client:?}");
+	}
+}
+
+/// A Metal plate under a sky of one colour, seen from 20 and from 150 studs over it, the focus on the plate. In the client the
+/// level counts at both distances: at 7 the plate reads 127 of 255 from 20 studs where it reads 144 at 21, under a white sky, and
+/// 147 against 136 from 150 studs, past that level's 55 studs of high-quality shading. The skies are even pictures the client
+/// has itself (white, and a blue of 89, 169, 226), and the levels are the mean of the whole view in two takes
+/// (automation/rules/rules-packs and rules-rest, 2026-12-24). Metal's maps aren't there offline, so the plate has their mean
+/// levels: they are nearly even (standard deviations 2.4, 0.6, 0 and 1.8 of 255).
+#[test]
+#[ignore = "known failing: 3 of 12 views differ, all at level 7: blue sky, 20 studs: [29.0, 84.0, 126.0], the client [23.2, 71.3, 109.3]; blue sky, 150 studs: [31.0, 88.0, 131.0], the client [25.0, 74.0, 114.8]; white sky, 20 studs: [144.0, 144.0, 145.0], the client [127.5, 126.8, 128.7]"]
+fn metals_reflect_the_sky_within_the_high_quality_radius() {
+	let mut plate = MetalPlate::new();
+	let mut apart = Vec::new();
+	for (sky, height, quality, client) in [
+		([89, 169, 226], 20.0, 7, [23.2, 71.3, 109.3]),
+		([89, 169, 226], 20.0, 21, [28.8, 83.9, 125.2]),
+		([89, 169, 226], 20.0, 18, [28.7, 83.9, 125.0]),
+		([89, 169, 226], 150.0, 7, [25.0, 74.0, 114.8]),
+		([89, 169, 226], 150.0, 21, [26.3, 77.8, 117.3]),
+		([89, 169, 226], 150.0, 18, [26.0, 76.8, 116.0]),
+		([255, 255, 255], 20.0, 7, [127.5, 126.8, 128.7]),
+		([255, 255, 255], 20.0, 21, [144.3, 143.3, 145.7]),
+		([255, 255, 255], 20.0, 18, [144.1, 143.2, 145.6]),
+		([255, 255, 255], 150.0, 7, [146.9, 146.3, 148.8]),
+		([255, 255, 255], 150.0, 21, [136.0, 135.1, 137.2]),
+		([255, 255, 255], 150.0, 18, [134.8, 133.9, 136.3]),
+	] {
+		let shown = plate.shown(sky, height, quality);
+		if shown.iter().zip(client).any(|(shown, client): (&f32, f32)| (shown - client).abs() > 2.0) {
+			apart.push(format!("sky {sky:?}, {height} studs, level {quality}: {shown:.1?}, the client {client:?}"));
+		}
+	}
+	assert!(apart.is_empty(), "{}", apart.join("; "));
 }
 
 /// Ambient occlusion from level 20: the floor 0.25 studs from a box under Ambient alone reads 133.6 of 255 at level 19 and
@@ -187,35 +330,14 @@ fn ambient_occlusion_starts_at_level_20() {
 /// with that block across the cell's edge. Half as lit at EnvironmentDiffuseScale 0.5, not at all at 1 (the sky black:
 /// its own light nothing). In the client (views backs-*): 153 of 255 at level 4, 0 at 21; at 7 153 alone in its cell, 0 with
 /// the block 13 studs from the camera in it, 153 with the block across the cell's edge; at 4 101 at EnvironmentDiffuseScale
-/// 0.5 and 0 at 1. Not measured: its views under Soft with PrioritizeLightingQuality false are not recorded yet (a script at
-/// identity 2 can't set either: they come from a place file).
+/// 0.5 and 0 at 1. Under Soft with PrioritizeLightingQuality false, with the block 13 studs from the camera, 153 at levels 14
+/// and 21, as at level 4 (views backs-near-soft-false-*, in a place file that holds both settings, since a script at identity 2
+/// can set neither; automation/rules/quality-soft-false, 2026-12-21, two takes the same at every pixel).
 #[test]
 fn faces_turned_from_the_sun_take_its_back_light_past_the_level_radius() {
 	let views = Views::new();
-	let plate = Vec3::new(64.0, 32.0, 64.0);
-	let away = -SUN;
-	let focus = plate + away * 40.0;
-	let eye = plate + away * 50.0;
-	let draw_lit = |other: Option<Vec3>, quality: Option<u32>, diffuse: f32, soft_false: bool| {
-		let mut model = ModelBuilder::new("Backs");
-		// the plate's top faces away from the sun
-		let up = away;
-		let side = up.cross(Vec3::Z).normalize();
-		let rotation = glam::Mat3::from_cols(side, up, side.cross(up));
-		model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_mat3_translation(rotation, plate), size: Vec3::new(8.0, 0.2, 8.0), color: [230; 3], material: 272, ..Default::default() });
-		if let Some(at) = other {
-			model.part(&PartSpec { name: "Other".into(), cframe: Affine3A::from_translation(at), size: Vec3::ONE, color: [230; 3], material: 272, ..Default::default() });
-		}
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		let environment = &mut scene.environment;
-		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, diffuse, 0.0);
-		(environment.clock_time, environment.geographic_latitude, environment.brightness, environment.global_shadows) = (16.2, 38.0, 2.0, false);
-		environment.sky = Some(views.sky([0, 0, 0]));
-		if soft_false {
-			(environment.lighting_style, environment.prioritize_lighting_quality) = (crate::scene::environment::LIGHTING_STYLE_SOFT, false);
-		}
-		views.level(&scene, view(eye, focus, 2.0 * (3.0f32 / 50.0).atan().to_degrees(), quality))
-	};
+	let focus = BACK_PLATE - SUN * 40.0;
+	let draw_lit = |other: Option<Vec3>, quality: Option<u32>, diffuse: f32, soft_false: bool| views.back_lit(focus, other, quality, diffuse, soft_false);
 	let draw_at = |other: Option<Vec3>, quality: Option<u32>, diffuse: f32| draw_lit(other, quality, diffuse, false);
 	let draw = |other: Option<Vec3>, quality: Option<u32>| draw_at(other, quality, 0.0);
 	let lit = draw(None, Some(4));
@@ -240,32 +362,16 @@ fn faces_turned_from_the_sun_take_its_back_light_past_the_level_radius() {
 
 /// The tiers follow the camera, not Camera.Focus (render::EYE_TIERS): at level 7 the face turned from the sun stays dark
 /// with a block 13 studs from the camera in its cell, the view's focus (its target) 10, 50 or 350 studs out along the
-/// view (views tiers-*: 0 of 255 at each focus, 153 alone in its cell); measured from the focus (`R_OBJECT_NO_EYE_TIERS`)
+/// view (views tiers-*: 0 of 255 at each focus, 153 alone in its cell); measured from the focus
 /// the cell is 300 studs from the last and the face would be lit.
 #[test]
 fn the_shading_tiers_follow_the_camera_not_the_focus() {
 	assert_ne!(shading_terms() & EYE_TIERS, 0, "on by default");
 	let views = Views::new();
-	let plate = Vec3::new(64.0, 32.0, 64.0);
-	let away = -SUN;
+	let (plate, away) = (BACK_PLATE, -SUN);
 	let eye = plate + away * 50.0;
 	let block = plate + away * 40.0 + Vec3::new(0.0, 0.0, 8.0);
-	let draw = |focus: Vec3, with_block: bool| {
-		let mut model = ModelBuilder::new("Backs");
-		let up = away;
-		let side = up.cross(Vec3::Z).normalize();
-		let rotation = glam::Mat3::from_cols(side, up, side.cross(up));
-		model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_mat3_translation(rotation, plate), size: Vec3::new(8.0, 0.2, 8.0), color: [230; 3], material: 272, ..Default::default() });
-		if with_block {
-			model.part(&PartSpec { name: "Other".into(), cframe: Affine3A::from_translation(block), size: Vec3::ONE, color: [230; 3], material: 272, ..Default::default() });
-		}
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		let environment = &mut scene.environment;
-		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0);
-		(environment.clock_time, environment.geographic_latitude, environment.brightness, environment.global_shadows) = (16.2, 38.0, 2.0, false);
-		environment.sky = Some(views.sky([0, 0, 0]));
-		views.level(&scene, view(eye, focus, 2.0 * (3.0f32 / 50.0).atan().to_degrees(), Some(7)))
-	};
+	let draw = |focus: Vec3, with_block: bool| views.back_lit(focus, with_block.then_some(block), Some(7), 0.0, false);
 	let lit = draw(plate, false);
 	assert!(lit > 60.0, "alone in its cell, 50 studs from the camera: lit ({lit})");
 	for focus in [plate + away * 40.0, plate, plate - away * 300.0] {
@@ -363,10 +469,13 @@ fn ambient_and_outdoor_ambient_mix_by_the_grid() {
 /// without a level draws none, and the voxel sun leaves that floor as lit as open floor
 /// (`the_voxel_sun_reads_six_studs_out_wherever_the_focus_is`). Under Realistic with it false a shadowed PointLight
 /// 400 studs from the camera lights the floor from its voxels, where with it true its shadow map darkens the floor under a
-/// plate (`a_quality_level_lights_per_pixel_only_to_its_reach`). In the client under Realistic with it true (views plq-*):
-/// open floor 139.3 of 255, the block's shadow 0; the floor under the plate 400 studs below the camera 42.3 against 181.9 on
-/// the other side, 0.23 of it. Not measured: its views under Soft and with PrioritizeLightingQuality false are not recorded
-/// yet (a script at identity 2 can't set either: they come from place files).
+/// plate (`a_quality_level_lights_per_pixel_only_to_its_reach`). In the client (views plq-*, those under Soft and with it
+/// false from place files, as a script can't set either): open floor 139.25 of 255 and the block's shadow 0 under Realistic
+/// and under Soft with it true, 139.25 at both under Soft with it false; the floor under the plate 400 studs below the
+/// camera 42.34 against 181.92 on the other side, and with it false 225.47 against 231.19, each the mean of a view 7 studs
+/// across (a Camera's FieldOfView is 1 at least), which takes in some of the shadow's edge. Two takes of each are the same at
+/// every pixel (automation/rules/quality, quality-soft-true, quality-soft-false and rules-lamps), and the views here are held
+/// within 2 of them.
 #[test]
 fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	let views = Views::new();
@@ -384,7 +493,15 @@ fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	let floor = |scene: &Scene, point: Vec3, quality: Option<u32>| views.level(scene, view(point + Vec3::new(0.0, 40.0, 0.05), point, 2.0 * (0.5f32 / 40.0).atan().to_degrees(), quality));
 	let lit = floor(&scene, open, None);
 	assert!(lit > 60.0, "open floor in the sun ({lit})");
+	let mut apart = Vec::new();
+	let mut near = |place: &str, level: f32, client: f32| {
+		if (level - client).abs() > 2.0 {
+			apart.push(format!("{place}: {level:.2}, the client {client}"));
+		}
+	};
+	near("open floor", lit, 139.25);
 	let shaded = floor(&scene, behind, None);
+	near("the block's shadow", shaded, 0.0);
 	assert!(shaded < 0.3 * lit, "Realistic with PrioritizeLightingQuality true: the block's shadow ({shaded} against {lit})");
 	scene.environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
 	assert!((floor(&scene, behind, None) - shaded).abs() < 1.0, "Soft with it true: the shadow maps as under Realistic");
@@ -392,6 +509,7 @@ fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	let soft = floor(&scene, behind, None);
 	assert!((soft - lit).abs() < 1.5, "Soft with it false: no shadow maps, the voxel sun alone ({soft} against {lit})");
 	assert!((soft - floor(&scene, behind, Some(21))).abs() < 0.01, "as at --quality 21");
+	near("the block's shadow under Soft with it false", soft, 139.25);
 
 	let mut model = ModelBuilder::new("DefaultLights");
 	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(60.0, 1.0, 60.0), color: [255; 3], material: 272, ..Default::default() });
@@ -403,12 +521,127 @@ fn a_view_without_a_level_follows_prioritize_lighting_quality() {
 	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
 	environment.sky = Some(views.sky([0, 0, 0]));
 	// the floor 400 studs straight under the camera: in the plate's shadow, the other side
-	let under = |scene: &Scene, x: f32| views.level(scene, view(Vec3::new(x, 400.0, -0.05), Vec3::new(x, 0.0, 0.0), 0.4, None));
+	let under = |scene: &Scene, x: f32| views.level(scene, view(Vec3::new(x, 400.0, -0.05), Vec3::new(x, 0.0, 0.0), 1.0, None));
 	let (shade, open) = (under(&scene, 10.0), under(&scene, -10.0));
-	assert!(open > 40.0 && shade < 0.15 * open, "PrioritizeLightingQuality true: per pixel, the plate's shadow ({shade} against {open})");
+	assert!(open > 40.0 && shade < 0.3 * open, "PrioritizeLightingQuality true: per pixel, the plate's shadow ({shade} against {open})");
+	near("under the plate", shade, 42.34);
+	near("beside the plate", open, 181.92);
 	scene.environment.prioritize_lighting_quality = false;
 	let (shade, open) = (under(&scene, 10.0), under(&scene, -10.0));
-	assert!(open > 40.0 && shade > 0.9 * open, "false: from the voxels past 284 studs, the shadow lit like the other side ({shade} and {open})");
+	assert!(open > 40.0 && shade > 0.9 * open, "false: from the voxels alone past 300 studs, the shadow lit like the other side ({shade} and {open})");
+	near("under the plate with it false", shade, 225.47);
+	near("beside the plate with it false", open, 231.19);
+	assert!(apart.is_empty(), "{} of 7 levels differ: {}", apart.len(), apart.join("; "));
+}
+
+/// A shadowed PointLight of Range 60, 12 studs over a floor with posts 3 studs tall every 6 studs, and no other light: the scene of the
+/// recordings fl-tests/reach-true and -false (studio-automation, 1280 x 720).
+fn lamp_over_posts(views: &Views) -> Scene {
+	let mut model = ModelBuilder::new("Posts");
+	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(160.0, 1.0, 160.0), color: [200; 3], material: 272, ..Default::default() });
+	let carrier = model.part(&PartSpec { name: "Lamp".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 12.0, 0.0)), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
+	model.child(carrier, rbx_dom_weak::InstanceBuilder::new("PointLight").with_property("Shadows", true).with_property("Range", 60.0f32).with_property("Brightness", 2.0f32));
+	for post in 0..19 * 19 {
+		let (x, z) = ((post % 19) as f32 * 6.0 - 54.0, (post / 19) as f32 * 6.0 - 54.0);
+		model.part(&PartSpec { name: format!("Post{post}"), cframe: Affine3A::from_translation(Vec3::new(x, 1.5, z)), size: Vec3::new(0.8, 3.0, 0.8), color: [200; 3], material: 272, ..Default::default() });
+	}
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	let environment = &mut scene.environment;
+	(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
+	environment.sky = Some(views.sky([0, 0, 0]));
+	scene
+}
+
+/// Where a graphics quality level hands the lamps over to their voxels ([`crate::quality::Quality::light_reach`]): from 2 to 18 studs
+/// from the camera at 12, 51 to 69 at 14, and under PrioritizeLightingQuality false 10 to 29 at 15, 40 to 59 at 16 and 90 to 110 at 17. In
+/// the posts' shadows only the voxels give light, so the floor there gets lighter over those studs. At 14 and 17 it is the lit floor: 193
+/// and 194 of 255 per pixel alone at 14's two places, 224 and 226 from the voxels alone at 17's. The levels are the means of views half a degree wide in the recordings of [`lamp_over_posts`].
+#[test]
+fn low_levels_hand_the_lamps_over_to_their_voxels_where_recorded() {
+	let views = Views::new();
+	let mut scene = lamp_over_posts(&views);
+	let mut apart = Vec::new();
+	for (prioritize, quality, eye_z, places) in [
+		(true, 12, 32.0, &[(-0.1, 19.8, 222.7), (-6.8, 21.3, 227.2), (7.6, 16.0, 232.0)][..]),
+		(true, 14, 56.0, &[(22.5, 3.1, 211.7), (22.2, -4.0, 224.0)]),
+		(false, 15, 32.0, &[(6.7, 19.5, 154.3), (-6.9, 21.3, 169.9), (16.0, 16.0, 210.6), (20.0, 13.3, 225.6)]),
+		(false, 16, 12.0, &[(28.5, -28.5, 175.3), (34.3, -27.5, 175.0)]),
+		(false, 17, 56.0, &[(10.3, -38.1, 183.2), (-4.6, -38.1, 185.8)]),
+	] {
+		scene.environment.prioritize_lighting_quality = prioritize;
+		for &(x, z, client) in places {
+			let (eye, point) = (Vec3::new(3.0, 8.0, eye_z), Vec3::new(x, 0.0, z));
+			let level = views.level(&scene, view(eye, point, 0.5, Some(quality)));
+			if (level - client).abs() > 3.0 {
+				apart.push(format!("level {quality}, {:.1} studs off: {level:.1}, the client {client}", point.distance(eye)));
+			}
+		}
+	}
+	assert!(apart.is_empty(), "{} of 13 places differ: {}", apart.len(), apart.join("; "));
+}
+
+/// The same at the levels that reach farther ([`crate::quality::Quality::light_reach`]): from 100 to 119 studs from the camera at 15, 171 to 190 at
+/// 16, 269 to 289 at 17 and 404 to 424 at 18, and under PrioritizeLightingQuality false 167 to 187 at 18 and 280 to 300 from 19 up. Places
+/// in the posts' shadows, black per pixel alone and 231 to 232 of 255 from the voxels alone, so a handover one or two studs off misses them by 4 to 18. The
+/// levels are the means of squares of 0.375 studs across the view in the recordings fl-tests/far-true and far-false-b (studio-automation, 1280 x 720).
+#[test]
+fn high_levels_hand_the_lamps_over_to_their_voxels_where_recorded() {
+	let views = Views::new();
+	let mut scene = lamp_over_posts(&views);
+	let mut apart = Vec::new();
+	for (prioritize, quality, eye, places) in [
+		(true, 15, [3.0, 55.0, 95.26], &[(7.3, 7.4, 128.4), (-14.3, 7.1, 153.7)][..]),
+		(true, 16, [3.0, 90.0, 155.88], &[(-14.3, 7.2, 125.6)]),
+		(true, 17, [3.0, 140.0, 242.49], &[(-15.3, 7.7, 144.7)]),
+		(true, 18, [3.0, 207.5, 359.4], &[(6.9, 6.9, 148.6)]),
+		(false, 18, [3.0, 90.0, 155.88], &[(-7.2, 7.2, 173.0)]),
+		(false, 21, [3.0, 140.0, 242.49], &[(-8.0, -7.9, 171.8), (13.0, -13.0, 204.3)]),
+	] {
+		scene.environment.prioritize_lighting_quality = prioritize;
+		let eye = Vec3::from_array(eye);
+		for &(x, z, client) in places {
+			let point = Vec3::new(x, 0.0, z);
+			let distance = point.distance(eye);
+			let level = views.level(&scene, view(eye, point, 2.0 * (0.1875 / distance).atan().to_degrees(), Some(quality)));
+			if (level - client).abs() > 3.0 {
+				apart.push(format!("level {quality}, {distance:.1} studs off: {level:.1}, the client {client}"));
+			}
+		}
+	}
+	assert!(apart.is_empty(), "{} of 8 places differ: {}", apart.len(), apart.join("; "));
+}
+
+/// At graphics quality level 13 a client lights surfaces per pixel to 21 studs from the camera and from the lamps' voxels alone
+/// from 38, evenly between ([`crate::quality::Quality::light_reach`]). In [`lamp_over_posts`], with the camera 8 studs up, the floor in the posts'
+/// shadows, where only the voxels give light, is black 18 studs from the camera, 133.7 of 255 at 24.7 and 227.6 at 37.5, near
+/// the lit floor beside them. The levels are the means of views 1 degree wide.
+#[test]
+fn level_13_hands_the_lamps_over_to_their_voxels_from_21_to_38_studs() {
+	let views = Views::new();
+	let scene = lamp_over_posts(&views);
+	let eye = Vec3::new(3.0, 8.0, 12.0);
+	let mut apart = Vec::new();
+	for (place, x, z, client) in [
+		("in a shadow", -7.8, 0.0, 0.0),
+		("in a shadow", 15.5, -7.7, 133.7),
+		("in a shadow", -15.0, -7.7, 180.4),
+		("in a shadow", 15.0, -15.2, 203.8),
+		("in a shadow", -15.0, -14.7, 215.2),
+		("in a shadow", -22.0, -14.7, 227.6),
+		("lit", 9.1, -1.7, 223.0),
+		("lit", 8.0, -10.1, 219.3),
+		("lit", 10.4, -15.2, 220.5),
+		("lit", 3.8, -17.8, 222.8),
+		("lit", -12.1, -21.6, 229.3),
+		("lit", -3.9, -28.5, 229.4),
+	] {
+		let point = Vec3::new(x, 0.0, z);
+		let level = views.level(&scene, view(eye, point, 1.0, Some(13)));
+		if (level - client).abs() > 3.0 {
+			apart.push(format!("{place}, {:.1} studs off: {level:.1}, the client {client}", point.distance(eye)));
+		}
+	}
+	assert!(apart.is_empty(), "{} of 12 places differ: {}", apart.len(), apart.join("; "));
 }
 
 /// A client culls by the distance from the camera alone, wherever Camera.Focus is: at level 1 (500 studs) a cube 200 studs

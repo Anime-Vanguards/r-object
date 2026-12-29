@@ -1,61 +1,23 @@
 //! Character compositing (notes/render.md "Characters"): a Humanoid's body colours, Pants, Shirt and
 //! ShirtGraphic drawn into the texture its body parts sample, with Studio's own compositing meshes
-//! (`content/avatar/compositing`). Each of those meshes is a sheet whose positions are pixels of the
-//! target texture (y up) and whose uv points into the clothing template: the R6 atlas (1024 x 512)
-//! holds every limb, R15 has one texture per limb group (the torso 388 x 272, an arm or leg 264 x
+//! (`content/avatar/compositing`). Each of those meshes is a sheet whose positions are places on the
+//! target texture (y up) and whose uv points into the clothing template: the R6 atlas (1024 x 512 units,
+//! drawn 768 x 512 pixels: [`R6_WIDE`]) holds every limb, R15 has one texture per limb group (the torso 388 x 272, an arm or leg 264 x
 //! 284). Drawn on the CPU, once per distinct composite (the texture cache keeps it).
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Result, anyhow};
 
-use super::Renderer;
-use super::resources::{GpuTexture, TextureUse};
 use crate::scene::character::{Composite, Layer, Layout};
 
-/// A composited texture's URI: the [`Composite`] it is made of, serialised (the material key names
-/// it like any texture and [`Renderer::load_texture`] builds it).
-pub const KEY_PREFIX: &str = "r-object-composite:";
-
-/// The texture URI standing for a composite.
-pub fn key(composite: &Composite) -> String {
-	format!("{KEY_PREFIX}{}", serde_json::to_string(composite).unwrap_or_default())
-}
-
-fn from_key(key: &str) -> Option<Composite> {
-	serde_json::from_str(key.strip_prefix(KEY_PREFIX)?).ok()
-}
-
-/// Whether any clothing template layer in a composite URI names a local file.
-pub(super) fn has_local_file(uri: &str) -> bool {
-	let Some(composite) = from_key(uri) else {
-		return false;
-	};
-	composite.layers().any(|layer| super::names_local_file(&layer.image))
-}
-
-/// Cache key for a composite URI: unchanged when all layers are remote assets, or with each local
-/// template layer's file stamp folded in so a replaced local clothing image invalidates the cache.
-/// Also returns how many local clothing layers required a full-file hash because their volume
-/// provided no trusted OS change token.
-pub(super) fn stamped_key_checked(uri: &str) -> (String, usize) {
-	let Some(mut composite) = from_key(uri) else {
-		return (uri.to_string(), 0);
-	};
-	let mut stamped = false;
-	let mut untrusted = 0usize;
-	for layer in composite.layers_mut() {
-		if super::names_local_file(&layer.image) {
-			let (keyed, is_untrusted) = super::content_key_checked(&layer.image);
-			layer.image = keyed;
-			untrusted += usize::from(is_untrusted);
-			stamped = true;
-		}
-	}
-	(if stamped { key(&composite) } else { uri.to_string() }, untrusted)
-}
+#[doc(hidden)]
+pub use r_object_draw::render::composite::in_draw;
+use in_draw::from_key;
+pub use in_draw::{KEY_PREFIX, key};
 
 /// Computes the expected stamped composite key from a scene key's recorded local-file stamps.
 /// Returns `None` if any local layer image is missing from `local_keys`.
-pub(super) fn expected_stamped_key(uri: &str, local_keys: &std::collections::HashMap<String, String>) -> Option<String> {
+#[doc(hidden)]
+pub fn expected_stamped_key(uri: &str, local_keys: &std::collections::HashMap<String, String>) -> Option<String> {
 	let mut composite = from_key(uri)?;
 	let mut stamped = false;
 	for layer in composite.layers_mut() {
@@ -69,7 +31,8 @@ pub(super) fn expected_stamped_key(uri: &str, local_keys: &std::collections::Has
 
 /// Snapshots every local clothing template layer in a composite URI before reading, returning the
 /// stamped composite key and `(layer_uri -> (path, FileSnapshot))`.
-pub(super) fn snapshot_layers(uri: &str) -> (String, std::collections::HashMap<String, (std::path::PathBuf, r_object_assets::FileSnapshot)>) {
+#[doc(hidden)]
+pub fn snapshot_layers(uri: &str) -> (String, std::collections::HashMap<String, (std::path::PathBuf, r_object_assets::FileSnapshot)>) {
 	let mut snapshots = std::collections::HashMap::new();
 	let Some(mut composite) = from_key(uri) else {
 		return (uri.to_string(), snapshots);
@@ -89,11 +52,15 @@ pub(super) fn snapshot_layers(uri: &str) -> (String, std::collections::HashMap<S
 	(if stamped { key(&composite) } else { uri.to_string() }, snapshots)
 }
 
-/// A compositing mesh: positions in target pixels (y up), uv in its source image.
-struct Sheet {
-	positions: Vec<[f32; 2]>,
-	uvs: Vec<[f32; 2]>,
-	triangles: Vec<[u32; 3]>,
+/// A compositing mesh: positions in the sheets' units (y up), uv in its source image.
+#[doc(hidden)]
+pub struct Sheet {
+	#[doc(hidden)]
+	pub positions: Vec<[f32; 2]>,
+	#[doc(hidden)]
+	pub uvs: Vec<[f32; 2]>,
+	#[doc(hidden)]
+	pub triangles: Vec<[u32; 3]>,
 }
 
 impl Sheet {
@@ -119,7 +86,8 @@ pub struct Canvas {
 }
 
 impl Canvas {
-	fn new(width: u32, height: u32) -> Canvas {
+	#[doc(hidden)]
+	pub fn new(width: u32, height: u32) -> Canvas {
 		Canvas { width, height, pixels: vec![[0.0; 4]; (width * height) as usize] }
 	}
 
@@ -129,10 +97,14 @@ impl Canvas {
 }
 
 /// A source image for a layer, RGBA8.
-struct Source {
-	width: u32,
-	height: u32,
-	pixels: Vec<u8>,
+#[doc(hidden)]
+pub struct Source {
+	#[doc(hidden)]
+	pub width: u32,
+	#[doc(hidden)]
+	pub height: u32,
+	#[doc(hidden)]
+	pub pixels: Vec<u8>,
 }
 
 impl Source {
@@ -156,20 +128,22 @@ impl Source {
 	}
 }
 
-enum Fill<'a> {
+#[doc(hidden)]
+pub enum Fill<'a> {
 	Solid([f32; 3]),
 	Image(&'a Source, [f32; 3]),
 }
 
-/// Draws a sheet into the canvas (positions scaled by `scale`), blending its fill over what is there.
+/// Draws a sheet into the canvas (positions scaled by `scale`, across and down), blending its fill over what is there.
 /// Pixel centres inside a triangle are covered, edges by the top-left rule (shared edges once).
-fn draw(canvas: &mut Canvas, sheet: &Sheet, units_high: f32, scale: f32, fill: &Fill) {
+#[doc(hidden)]
+pub fn draw(canvas: &mut Canvas, sheet: &Sheet, units_high: f32, scale: [f32; 2], fill: &Fill) {
 	let (width, height) = (canvas.width as i32, canvas.height as i32);
 	for triangle in &sheet.triangles {
 		let corner = |index: u32| {
 			let [x, y] = sheet.positions[index as usize];
 			// y up in the sheet, rows down in the canvas
-			(x * scale, (units_high - y) * scale)
+			(x * scale[0], (units_high - y) * scale[1])
 		};
 		let (mut a, mut b, c) = (corner(triangle[0]), corner(triangle[1]), corner(triangle[2]));
 		let (mut uv_a, mut uv_b, uv_c) = (sheet.uvs[triangle[0] as usize], sheet.uvs[triangle[1] as usize], sheet.uvs[triangle[2] as usize]);
@@ -233,18 +207,34 @@ enum GraphicSheet {
 
 /// The compositing meshes of a layout: per body region its base (body colour) sheet, the sheets that
 /// place the pants and shirt templates, and the T-shirt graphic's place.
-struct Sheets {
-	size: (f32, f32),
+#[doc(hidden)]
+pub struct Sheets {
+	#[doc(hidden)]
+	pub size: (f32, f32),
+	/// Pixels across per unit, where a unit down is one pixel.
+	#[doc(hidden)]
+	pub wide: f32,
 	bases: Vec<&'static str>,
 	pants: &'static str,
 	shirt: &'static str,
 	graphic: GraphicSheet,
 }
 
-fn sheets(layout: Layout) -> Sheets {
+/// How wide an R6 character's texture is, of the 1024 units its compositing meshes span: 768 pixels. An image is read once for each
+/// pixel, with no smaller levels however much it shrinks, so the pixels' places decide which of its thin lines show. Measured on 43
+/// pictures of R6 rigs in our own places (studio-public-api r6-clothing, Studio 0.751.0.7511593 on macOS, Edit mode, levels 1, 4, 8, 14,
+/// 18 and 21, one to twelve rigs, Shirts, Pants and ShirtGraphics of 104 to 984 pixels): every one is closer than at 1024 (within 2 of
+/// 255: a 512-pixel grid as a Shirt 98.4 % of the picture, not 89.3; a 256-pixel one as a ShirtGraphic 98.3, not 91.6), and 896, 640 and
+/// 512 are further off. R15's are as large as their units: Roblox's default R15 body in the same clothes is within 2 on 98.7 to 100 % of
+/// its torso, arms and back, and at 3/4 across or down on less of every one.
+const R6_WIDE: f32 = 0.75;
+
+#[doc(hidden)]
+pub fn sheets(layout: Layout) -> Sheets {
 	match layout {
 		Layout::R6 => Sheets {
 			size: (1024.0, 512.0),
+			wide: R6_WIDE,
 			bases: vec![
 				"rbxasset://avatar/compositing/CompositTorsoBase.mesh",
 				"rbxasset://avatar/compositing/CompositLeftArmBase.mesh",
@@ -258,6 +248,7 @@ fn sheets(layout: Layout) -> Sheets {
 		},
 		Layout::R15Torso => Sheets {
 			size: (388.0, 272.0),
+			wide: 1.0,
 			bases: vec!["rbxasset://avatar/compositing/R15CompositTorsoBase.mesh"],
 			pants: "rbxasset://avatar/compositing/R15CompositTorsoBase.mesh",
 			shirt: "rbxasset://avatar/compositing/R15CompositTorsoBase.mesh",
@@ -267,6 +258,7 @@ fn sheets(layout: Layout) -> Sheets {
 		},
 		Layout::R15LeftArm | Layout::R15LeftLeg => Sheets {
 			size: (264.0, 284.0),
+			wide: 1.0,
 			bases: vec!["rbxasset://avatar/compositing/R15CompositLeftArmBase.mesh"],
 			pants: "rbxasset://avatar/compositing/R15CompositLeftArmBase.mesh",
 			shirt: "rbxasset://avatar/compositing/R15CompositLeftArmBase.mesh",
@@ -274,6 +266,7 @@ fn sheets(layout: Layout) -> Sheets {
 		},
 		Layout::R15RightArm | Layout::R15RightLeg => Sheets {
 			size: (264.0, 284.0),
+			wide: 1.0,
 			bases: vec!["rbxasset://avatar/compositing/R15CompositRightArmBase.mesh"],
 			pants: "rbxasset://avatar/compositing/R15CompositRightArmBase.mesh",
 			shirt: "rbxasset://avatar/compositing/R15CompositRightArmBase.mesh",
@@ -282,7 +275,7 @@ fn sheets(layout: Layout) -> Sheets {
 	}
 }
 
-/// Pixels of the composited texture per unit of the compositing meshes: one, as Studio's (characters
+/// Pixels of the composited texture per unit of the compositing meshes ([`Sheets::wide`] of it across): one, as Studio's (characters
 /// "r6-grid-close": 80 % within 2 at 1, 61 % at 0.5, 72 % at 2; `R_OBJECT_TUNE_COMPOSITE_SCALE` while
 /// measuring).
 fn composite_scale() -> f32 {
@@ -315,7 +308,7 @@ fn load_source_checked(
 		}
 		None => (assets.fetch(uri).map_err(|error| LoadError::Cached(anyhow!("{error}")))?, !super::names_local_file(uri)),
 	};
-	let image = match r_object_image::decode(&fetched.bytes) {
+	let image = match r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes) {
 		Ok(image) => image,
 		Err(error) => {
 			let err = anyhow!("{uri}: {error}");
@@ -332,7 +325,8 @@ fn load_source_checked(
 
 /// The composited texture's pixels (before mips), also returning whether all local template layers
 /// matched their snapshots (`true` when no local layers exist or all verified).
-fn canvas_checked(
+#[doc(hidden)]
+pub fn canvas_checked(
 	assets: &r_object_assets::Assets,
 	composite: &Composite,
 	snapshots: &std::collections::HashMap<String, (std::path::PathBuf, r_object_assets::FileSnapshot)>,
@@ -349,13 +343,13 @@ fn canvas_checked(
 		let (wide, high) = (source.width as f32, source.height as f32);
 		let mut canvas = Canvas::new(source.width, source.height);
 		for fill in [Fill::Solid(composite.colors.first().copied().unwrap_or([1.0; 3])), Fill::Image(&source, overlay.tint)] {
-			draw(&mut canvas, &Sheet::quad([0.0, 0.0, wide, high]), high, 1.0, &fill);
+			draw(&mut canvas, &Sheet::quad([0.0, 0.0, wide, high]), high, [1.0; 2], &fill);
 		}
 		return Ok((canvas, verified));
 	}
-	let scale = composite_scale();
+	let scale = [composite_scale() * sheets.wide, composite_scale()];
 	let (units_wide, units_high) = sheets.size;
-	let mut canvas = Canvas::new((units_wide * scale).round() as u32, (units_high * scale).round() as u32);
+	let mut canvas = Canvas::new((units_wide * scale[0]).round() as u32, (units_high * scale[1]).round() as u32);
 	for (uri, color) in sheets.bases.iter().zip(&composite.colors) {
 		draw(&mut canvas, &load_sheet(assets, uri).map_err(LoadError::Cached)?, units_high, scale, &Fill::Solid(*color));
 	}
@@ -387,7 +381,6 @@ fn canvas_checked(
 }
 
 /// The composited texture's pixels (before mips).
-#[allow(dead_code)]
 pub fn canvas(assets: &r_object_assets::Assets, composite: &Composite) -> Result<Canvas> {
 	let empty = std::collections::HashMap::new();
 	match canvas_checked(assets, composite, &empty) {
@@ -396,75 +389,3 @@ pub fn canvas(assets: &r_object_assets::Assets, composite: &Composite) -> Result
 	}
 }
 
-impl Renderer {
-	/// Whether a composited texture is available (built now if needed); a failure (a template that
-	/// does not load) is reported in `missing` for the part.
-	pub(super) fn composite_loads(&self, key: &str, path: &str, missing: &mut Vec<String>, stand_ins: Option<&super::ClipStandIns>) -> bool {
-		match self.load_texture_in(key, TextureUse::Color, stand_ins) {
-			Ok(_) => true,
-			Err(error) => {
-				missing.push(format!("{path}: clothing: {error:#}"));
-				false
-			}
-		}
-	}
-
-	/// The composited texture for a [`key`], with mips and local-layer stamp verification.
-	pub(super) fn composite_texture_verified(
-		&self,
-		key: &str,
-		stamped_key: &str,
-		snapshots: &std::collections::HashMap<String, (std::path::PathBuf, r_object_assets::FileSnapshot)>,
-	) -> std::result::Result<super::resources::LoadOutcome<GpuTexture>, super::resources::LoadError> {
-		use super::resources::{LoadError, LoadOutcome, StampProof};
-		let composite = from_key(key).context("malformed composite key").map_err(LoadError::Cached)?;
-		let has_local = has_local_file(key);
-		let (canvas, verified) = canvas_checked(&self.assets, &composite, snapshots)?;
-		let mut image = r_object_image::Image::from_rgba8(canvas.width, canvas.height, canvas.to_rgba8());
-		r_object_image::generate_mips_srgb(&mut image);
-		let mut texture = GpuTexture::upload(&self.gpu, "composite", &image, TextureUse::Color).map_err(|err| if verified { LoadError::Cached(err) } else { LoadError::Uncached(err) })?;
-		texture.proof = if !has_local {
-			StampProof::Remote
-		} else if verified {
-			StampProof::Proven(stamped_key.to_string())
-		} else {
-			StampProof::Moved
-		};
-		Ok(LoadOutcome { value: texture, keep: !has_local || verified, offline_fallback: false })
-	}
-}
-
-#[cfg(test)]
-mod tests {
-	use super::{Canvas, Fill, Sheet, Source, draw};
-
-	/// A quad of two triangles over a 6 x 4 canvas, y up, uv over the whole source.
-	fn quad() -> Sheet {
-		Sheet { positions: vec![[0.0, 0.0], [6.0, 0.0], [6.0, 4.0], [0.0, 4.0]], uvs: vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]], triangles: vec![[0, 1, 2], [0, 2, 3]] }
-	}
-
-	#[test]
-	fn covers_each_pixel_once() {
-		// a half-transparent layer: a pixel drawn twice (the shared diagonal) would reach alpha 0.75
-		let source = Source { width: 1, height: 1, pixels: vec![255, 0, 0, 128] };
-		let mut canvas = Canvas::new(6, 4);
-		draw(&mut canvas, &quad(), 4.0, 1.0, &Fill::Image(&source, [1.0; 3]));
-		for pixel in &canvas.pixels {
-			assert!((pixel[3] - 128.0 / 255.0).abs() < 1e-5, "{pixel:?}");
-		}
-	}
-
-	#[test]
-	fn image_orientation() {
-		// the source's top row lands at the canvas's top (positions y up, uv v down)
-		let source = Source { width: 1, height: 2, pixels: vec![255, 0, 0, 255, 0, 0, 255, 255] };
-		let mut canvas = Canvas::new(6, 4);
-		draw(&mut canvas, &quad(), 4.0, 1.0, &Fill::Image(&source, [1.0; 3]));
-		assert!(canvas.pixels[0][0] > 0.99 && canvas.pixels[0][2] < 0.01);
-		assert!(canvas.pixels[23][2] > 0.99 && canvas.pixels[23][0] < 0.01);
-		// a solid fill at twice the scale
-		let mut canvas = Canvas::new(12, 8);
-		draw(&mut canvas, &quad(), 4.0, 2.0, &Fill::Solid([0.0, 1.0, 0.0]));
-		assert!(canvas.pixels.iter().all(|pixel| pixel[1] == 1.0 && pixel[3] == 1.0));
-	}
-}

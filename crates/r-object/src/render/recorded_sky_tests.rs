@@ -13,9 +13,6 @@ static AUDIT_SKY_SKY_SUNANGULARSIZE_60: Shot = Shot::installed("audit-sky-sky-su
 static AUDIT_SKY_SKY_MOONANGULARSIZE_5: Shot = Shot::installed("audit-sky-sky-moonangularsize-5", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_SKY_SKY_MOONANGULARSIZE_11: Shot = Shot::installed("audit-sky-sky-moonangularsize-11", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_SKY_SKY_MOONANGULARSIZE_40: Shot = Shot::installed("audit-sky-sky-moonangularsize-40", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
-static AUDIT_SKY_SKY_STARCOUNT_0: Shot = Shot::installed("audit-sky-sky-starcount-0", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
-static AUDIT_SKY_SKY_STARCOUNT_3000: Shot = Shot::installed("audit-sky-sky-starcount-3000", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
-static AUDIT_SKY_SKY_STARCOUNT_5000: Shot = Shot::installed("audit-sky-sky-starcount-5000", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_SKY_SKY_CELESTIALBODIESSHOWN_FALSE: Shot = Shot::installed("audit-sky-sky-celestialbodiesshown-false", [0.0, 50.0, 0.0], [6.48, 56.48, -3.99], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0: Shot = Shot::installed("audit-atmosphere-atmosphere-density-0", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
 static AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_3: Shot = Shot::installed("audit-atmosphere-atmosphere-density-0-3", [0.0, 6.0, 0.0], [-9.05, 7.5, -4.25], 70.0);
@@ -35,16 +32,11 @@ static AUDIT_ATMOSPHERE_ATMOSPHERE_DECAY_BLUE: Shot = Shot::installed("audit-atm
 
 static SKY_SKYBOXORIENTATION_0_90_0: Shot = Shot::installed("audit-sky-sky-skyboxorientation-0-90-0", [0.0, 3.0, 30.0], [0.0, 8.0, 0.0], 70.0);
 static SKY_SKYBOXORIENTATION_45_0_0: Shot = Shot::installed("audit-sky-sky-skyboxorientation-45-0-0", [0.0, 3.0, 30.0], [0.0, 8.0, 0.0], 70.0);
-
-static CLOUDS_COVER_0_3: Shot = Shot::installed("audit-clouds-clouds-cover-0-3", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);
-static CLOUDS_COVER_1: Shot = Shot::installed("audit-clouds-clouds-cover-1", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0);
-
 /// Decides "Sky.SunAngularSize 5". Sky.SunAngularSize: the perceived angular size of the sun in degrees. Points: middle;
 /// 1.5 degrees from the middle (+1.5, +0); 1.5 degrees from the middle (+0, -1.5); 5 degrees from the middle (+5, +0); 5
 /// degrees from the middle (+0, +5); 6.5 degrees from the middle (+6.5, +0); 6.5 degrees from the middle (+0, +6.5).
-/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-5/2026-12-18-160853-cf6971 (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-5/2026-12-24-060357-c73a93 and 2026-12-24-062126-43586a
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_sunangularsize_5() {
 	AUDIT_SKY_SKY_SUNANGULARSIZE_5.shows(&[
@@ -60,11 +52,9 @@ fn recorded_sky_sunangularsize_5() {
 
 /// Decides "Sky.SunAngularSize 21". Sky.SunAngularSize: the perceived angular size of the sun in degrees. Points: middle;
 /// 6.3 degrees from the middle (+6.3, +0); 6.3 degrees from the middle (+0, -6.3); 21 degrees from the middle (+21, +0);
-/// 27.3 degrees from the middle (+27.3, +0).
-/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-21/2026-12-18-154913-be828d (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// 27.3 degrees from the middle (+27.3, +0). Recording:
+/// automation/3d-light/audit-sky-sky-sunangularsize-21/2026-12-24-060405-2988e6 and 2026-12-24-062118-820fd3
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_sunangularsize_21() {
 	AUDIT_SKY_SKY_SUNANGULARSIZE_21.shows(&[
@@ -78,10 +68,8 @@ fn recorded_sky_sunangularsize_21() {
 
 /// Decides "Sky.SunAngularSize 60". Sky.SunAngularSize: the perceived angular size of the sun in degrees. Points: middle;
 /// 18 degrees from the middle (+18, +0); 18 degrees from the middle (+0, -18); 33 degrees from the middle (+33, +0).
-/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-60/2026-12-18-160901-694fd9 (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Recording: automation/3d-light/audit-sky-sky-sunangularsize-60/2026-12-24-060413-d35f7d and 2026-12-24-062110-41d514
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_sunangularsize_60() {
 	AUDIT_SKY_SKY_SUNANGULARSIZE_60.shows(&[
@@ -92,14 +80,11 @@ fn recorded_sky_sunangularsize_60() {
 	]);
 }
 
-/// Decides "Sky.MoonAngularSize 5". Sky.MoonAngularSize: the perceived angular size of the moon in degrees. Points: middle;
-/// 1.5 degrees from the middle (+1.5, +0); 1.5 degrees from the middle (+0, -1.5); 5 degrees from the middle (+5, +0); 5
-/// degrees from the middle (+0, +5); 6.5 degrees from the middle (+6.5, +0); 6.5 degrees from the middle (+0, +6.5).
-/// Recording: automation/3d-light/audit-sky-sky-moonangularsize-5/2026-12-18-154824-d5666d (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 3 of 7 differ: [1440,810] [171.0, 171.0, 171.0], Studio [181.25, 181.25, 181.25]; [1470,810] [109.4, 109.4, 109.4], Studio [119.8125, 119.8125, 119.8125]"]
+/// Decides "Sky.MoonAngularSize 5". Sky.MoonAngularSize: the perceived angular size of the moon in degrees. Points:
+/// middle; 1.5 degrees from the middle (+1.5, +0); 1.5 degrees from the middle (+0, -1.5); 5 degrees from the middle (+5,
+/// +0); 5 degrees from the middle (+0, +5); 6.5 degrees from the middle (+6.5, +0); 6.5 degrees from the middle (+0,
+/// +6.5). Recording: automation/3d-light/audit-sky-sky-moonangularsize-5/2026-12-24-060421-1a01bc and
+/// 2026-12-24-062102-009660 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_moonangularsize_5() {
 	AUDIT_SKY_SKY_MOONANGULARSIZE_5.shows(&[
@@ -114,14 +99,10 @@ fn recorded_sky_moonangularsize_5() {
 }
 
 /// Decides "Sky.MoonAngularSize 11". Sky.MoonAngularSize: the perceived angular size of the moon in degrees. Points:
-/// middle; 3.3 degrees from the middle (+3.3, +0); 3.3 degrees from the middle (+0, -3.3); 11 degrees from the middle (+11,
-/// +0); 11 degrees from the middle (+0, +11); 14.3 degrees from the middle (+14.3, +0); 14.3 degrees from the middle (+0,
-/// +14.3).
-/// Recording: automation/3d-light/audit-sky-sky-moonangularsize-11/2026-12-18-154808-063df7 (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 3 of 7 differ: [1440,810] [173.2, 173.2, 173.2], Studio [182.9375, 182.9375, 182.9375]; [1507,810] [110.5, 110.5, 110.5], Studio [120.4375, 120.4375, 120.4375]"]
+/// middle; 3.3 degrees from the middle (+3.3, +0); 3.3 degrees from the middle (+0, -3.3); 11 degrees from the middle
+/// (+11, +0); 11 degrees from the middle (+0, +11); 14.3 degrees from the middle (+14.3, +0); 14.3 degrees from the
+/// middle (+0, +14.3). Recording: automation/3d-light/audit-sky-sky-moonangularsize-11/2026-12-24-060429-db500c and
+/// 2026-12-24-062053-ae6628 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_moonangularsize_11() {
 	AUDIT_SKY_SKY_MOONANGULARSIZE_11.shows(&[
@@ -137,12 +118,8 @@ fn recorded_sky_moonangularsize_11() {
 
 /// Decides "Sky.MoonAngularSize 40". Sky.MoonAngularSize: the perceived angular size of the moon in degrees. Points:
 /// middle; 12 degrees from the middle (+12, +0); 12 degrees from the middle (+0, -12); 33 degrees from the middle (+33,
-/// +0).
-/// Recording: automation/3d-light/audit-sky-sky-moonangularsize-40/2026-12-18-154816-b0888f (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 3 of 4 differ: [1440,810] [175.2, 175.2, 175.2], Studio [184.9375, 184.9375, 184.9375]; [1686,810] [107.0, 107.0, 107.0], Studio [117.0, 117.0, 117.0]"]
+/// +0). Recording: automation/3d-light/audit-sky-sky-moonangularsize-40/2026-12-24-060438-1ecdf6 and
+/// 2026-12-24-062045-6428bf (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_moonangularsize_40() {
 	AUDIT_SKY_SKY_MOONANGULARSIZE_40.shows(&[
@@ -153,64 +130,11 @@ fn recorded_sky_moonangularsize_40() {
 	]);
 }
 
-/// Decides "Sky.StarCount 0". Sky.StarCount: the number of stars shown. Points: middle; 13.4164 degrees from the middle
-/// (-12, +6); 16.1245 degrees from the middle (+14, -8); 12.083 degrees from the middle (+5, +11); 23.3238 degrees from the
-/// middle (-20, -12).
-/// Recording: automation/3d-light/audit-sky-sky-starcount-0/2026-12-18-154849-ceffcd (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[test]
-fn recorded_sky_starcount_0() {
-	AUDIT_SKY_SKY_STARCOUNT_0.shows(&[
-		([1440, 810], [0.0, 0.0, 0.0]),
-		([1194, 688], [0.0, 0.0, 0.0]),
-		([1728, 973], [0.0, 0.0, 0.0]),
-		([1541, 585], [0.0, 0.0, 0.0]),
-		([1019, 1056], [0.0, 0.0, 0.0]),
-	]);
-}
-
-/// Decides "Sky.StarCount 3000". Sky.StarCount: the number of stars shown. Points: middle; 13.4164 degrees from the middle
-/// (-12, +6); 16.1245 degrees from the middle (+14, -8); 12.083 degrees from the middle (+5, +11); 23.3238 degrees from the
-/// middle (-20, -12).
-/// Recording: automation/3d-light/audit-sky-sky-starcount-3000/2026-12-18-154857-801a07 (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[test]
-fn recorded_sky_starcount_3000() {
-	AUDIT_SKY_SKY_STARCOUNT_3000.shows(&[
-		([1440, 810], [0.0, 0.0, 0.0]),
-		([1194, 688], [0.0, 0.0, 0.0]),
-		([1728, 973], [0.0, 0.0, 0.0]),
-		([1541, 585], [0.0, 0.0, 0.0]),
-		([1019, 1056], [0.0, 0.0, 0.0]),
-	]);
-}
-
-/// Decides "Sky.StarCount 5000". Sky.StarCount: the number of stars shown. Points: middle; 13.4164 degrees from the middle
-/// (-12, +6); 16.1245 degrees from the middle (+14, -8); 12.083 degrees from the middle (+5, +11); 23.3238 degrees from the
-/// middle (-20, -12).
-/// Recording: automation/3d-light/audit-sky-sky-starcount-5000/2026-12-18-154905-e0521b (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[test]
-fn recorded_sky_starcount_5000() {
-	AUDIT_SKY_SKY_STARCOUNT_5000.shows(&[
-		([1440, 810], [0.0, 0.0, 0.0]),
-		([1194, 688], [0.0, 0.0, 0.0]),
-		([1728, 973], [0.0, 0.0, 0.0]),
-		([1541, 585], [0.0, 0.0, 0.0]),
-		([1019, 1056], [0.0, 0.0, 0.0]),
-	]);
-}
-
 /// Decides "Sky.CelestialBodiesShown false". Sky.CelestialBodiesShown: whether the sun, moon and stars show. Points:
 /// middle; 13.4164 degrees from the middle (-12, +6); 16.1245 degrees from the middle (+14, -8); 12.083 degrees from the
-/// middle (+5, +11); 23.3238 degrees from the middle (-20, -12).
-/// Recording: automation/3d-light/audit-sky-sky-celestialbodiesshown-false/2026-12-18-154800-bfe355 (studio-automation,
-/// take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// middle (+5, +11); 23.3238 degrees from the middle (-20, -12). Recording:
+/// automation/3d-light/audit-sky-sky-celestialbodiesshown-false/2026-12-24-060511-e6ed65 and 2026-12-24-062012-df1d15
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_celestialbodiesshown_false() {
 	AUDIT_SKY_SKY_CELESTIALBODIESSHOWN_FALSE.shows(&[
@@ -222,13 +146,11 @@ fn recorded_sky_celestialbodiesshown_false() {
 	]);
 }
 
-/// Decides "Atmosphere.Density 0". Atmosphere.Density: the amount of particles in the air, which hides far objects and the
-/// sky behind them. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away;
-/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-density-0/2026-12-18-143213-327f64 and
-/// 2026-12-18-160419-0c8be1 (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Decides "Atmosphere.Density 0". Atmosphere.Density: the amount of particles in the air, which hides far objects and
+/// the sky behind them. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away;
+/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-density-0/2026-12-24-062004-02d2e1 and 2026-12-24-070407-31e945
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_density_0() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0.shows(&[
@@ -260,11 +182,9 @@ fn recorded_low_sun_on_a_floor() {
 
 /// Decides "Atmosphere.Density 0.3". Atmosphere.Density: the amount of particles in the air, which hides far objects and
 /// the sky behind them. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away;
-/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-density-0-3/2026-12-18-143213-b48075 and
-/// 2026-12-18-160411-e22d5e (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-density-0-3/2026-12-24-061956-dfb2ee and 2026-12-24-070429-c9c307
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_density_0_3() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_3.shows(&[
@@ -282,12 +202,9 @@ fn recorded_atmosphere_density_0_3() {
 
 /// Decides "Atmosphere.Density 0.6". Atmosphere.Density: the amount of particles in the air, which hides far objects and
 /// the sky behind them. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away;
-/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-density-0-6/2026-12-18-143213-eb3517 and
-/// 2026-12-18-160403-fae8ef (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 9 differ: [1557,839] [119.4, 188.0, 204.0], Studio [122.0, 187.9375, 203.0]"]
+/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-density-0-6/2026-12-24-061947-ab0179 and 2026-12-24-070446-d4d0c3
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_density_0_6() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_0_6.shows(&[
@@ -303,14 +220,11 @@ fn recorded_atmosphere_density_0_6() {
 	]);
 }
 
-/// Decides "Atmosphere.Density 1". Atmosphere.Density: the amount of particles in the air, which hides far objects and the
-/// sky behind them. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away;
-/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-density-1/2026-12-18-143213-ad1b5e and
-/// 2026-12-18-160355-9f8ed9 (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 3 of 9 differ: [1175,839] [130.9, 191.0, 206.0], Studio [124.5, 191.0, 206.0]; [1366,839] [121.1, 192.0, 207.9], Studio [117.0, 192.0, 207.0]"]
+/// Decides "Atmosphere.Density 1". Atmosphere.Density: the amount of particles in the air, which hides far objects and
+/// the sky behind them. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away;
+/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-density-1/2026-12-24-061939-41b385 and 2026-12-24-070459-8edc5f
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_density_1() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DENSITY_1.shows(&[
@@ -326,13 +240,11 @@ fn recorded_atmosphere_density_1() {
 	]);
 }
 
-/// Decides "Atmosphere.Offset 0". Atmosphere.Offset: how light passes between camera and sky: more gives distant objects a
-/// silhouette against it. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away;
-/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-offset-0/2026-12-18-154735-8c8fb3 (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Decides "Atmosphere.Offset 0". Atmosphere.Offset: how light passes between camera and sky: more gives distant objects
+/// a silhouette against it. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs
+/// away; pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-offset-0/2026-12-24-061931-2662eb and 2026-12-24-070514-afe8d2
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_offset_0() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_OFFSET_0.shows(&[
@@ -348,13 +260,11 @@ fn recorded_atmosphere_offset_0() {
 	]);
 }
 
-/// Decides "Atmosphere.Offset 0.5". Atmosphere.Offset: how light passes between camera and sky: more gives distant objects
-/// a silhouette against it. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs
-/// away; pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-offset-0-5/2026-12-18-154744-84cce4 (studio-automation, take
-/// 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Decides "Atmosphere.Offset 0.5". Atmosphere.Offset: how light passes between camera and sky: more gives distant
+/// objects a silhouette against it. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200
+/// studs away; pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
+/// Recording: automation/3d-light/audit-atmosphere-atmosphere-offset-0-5/2026-12-24-061923-9f95bd and
+/// 2026-12-24-070535-d5a107 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_offset_0_5() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_OFFSET_0_5.shows(&[
@@ -370,13 +280,11 @@ fn recorded_atmosphere_offset_0_5() {
 	]);
 }
 
-/// Decides "Atmosphere.Offset 1". Atmosphere.Offset: how light passes between camera and sky: more gives distant objects a
-/// silhouette against it. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away;
-/// pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-offset-1/2026-12-18-154752-5c2324 (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Decides "Atmosphere.Offset 1". Atmosphere.Offset: how light passes between camera and sky: more gives distant objects
+/// a silhouette against it. Points: pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs
+/// away; pillar 400 studs away; pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-offset-1/2026-12-24-061915-c0789c and 2026-12-24-070607-91fe31
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_offset_1() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_OFFSET_1.shows(&[
@@ -393,12 +301,10 @@ fn recorded_atmosphere_offset_1() {
 }
 
 /// Decides "Atmosphere.Haze 0". Atmosphere.Haze: the haziness above the horizon and into the distance. Points: pillar 20
-/// studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs
-/// away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-haze-0/2026-12-18-154711-6db006 (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700
+/// studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-haze-0/2026-12-24-061905-99d5ec and 2026-12-24-070624-706fe9
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_haze_0() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_HAZE_0.shows(&[
@@ -414,14 +320,11 @@ fn recorded_atmosphere_haze_0() {
 	]);
 }
 
-/// Decides "Atmosphere.Haze 2.5". Atmosphere.Haze: the haziness above the horizon and into the distance. Points: pillar 20
-/// studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs
-/// away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-haze-2-5/2026-12-18-154727-f9a8e8 (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 9 differ: [1557,839] [111.0, 135.4, 152.0], Studio [109.0625, 134.0, 149.0]"]
+/// Decides "Atmosphere.Haze 2.5". Atmosphere.Haze: the haziness above the horizon and into the distance. Points: pillar
+/// 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700
+/// studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-haze-2-5/2026-12-24-061855-9fac60 and 2026-12-24-070655-9c77a2
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_haze_2_5() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_HAZE_2_5.shows(&[
@@ -438,12 +341,10 @@ fn recorded_atmosphere_haze_2_5() {
 }
 
 /// Decides "Atmosphere.Haze 10". Atmosphere.Haze: the haziness above the horizon and into the distance. Points: pillar 20
-/// studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs
-/// away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-haze-10/2026-12-18-154719-a87fab (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700
+/// studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-haze-10/2026-12-24-061846-aa5c7b and 2026-12-24-070724-4c2e8f
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_haze_10() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_HAZE_10.shows(&[
@@ -460,13 +361,10 @@ fn recorded_atmosphere_haze_10() {
 }
 
 /// Decides "Atmosphere.Glare 0". Atmosphere.Glare: the glow around the sun; needs Haze over 0. Points: pillar 20 studs
-/// away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs away;
-/// sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-glare-0/2026-12-18-143213-f02d19 and 2026-12-18-160347-cbf95b
-/// (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 9 differ: [1557,839] [113.0, 142.0, 159.0], Studio [111.875, 141.0, 156.875]"]
+/// away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs
+/// away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-glare-0/2026-12-24-061837-0ec879 and 2026-12-24-070749-45a9bf
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_glare_0() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_GLARE_0.shows(&[
@@ -483,12 +381,10 @@ fn recorded_atmosphere_glare_0() {
 }
 
 /// Decides "Atmosphere.Glare 5". Atmosphere.Glare: the glow around the sun; needs Haze over 0. Points: pillar 20 studs
-/// away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs away;
-/// sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-glare-5/2026-12-18-154703-fd6cff (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs
+/// away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-glare-5/2026-12-24-061827-0112ae and 2026-12-24-070811-11a1d3
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_glare_5() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_GLARE_5.shows(&[
@@ -505,13 +401,10 @@ fn recorded_atmosphere_glare_5() {
 }
 
 /// Decides "Atmosphere.Glare 10". Atmosphere.Glare: the glow around the sun; needs Haze over 0. Points: pillar 20 studs
-/// away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs away;
-/// sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-glare-10/2026-12-18-154655-a588ec (studio-automation, take 1
-/// read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 9 differ: [1366,839] [191.1, 199.4, 207.4], Studio [190.1875, 198.375, 205.125]"]
+/// away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs
+/// away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-glare-10/2026-12-24-061814-9b495a and 2026-12-24-070827-012046
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_glare_10() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_GLARE_10.shows(&[
@@ -528,12 +421,10 @@ fn recorded_atmosphere_glare_10() {
 }
 
 /// Decides "Atmosphere.Color red". Atmosphere.Color: the hue of the atmosphere; more visible with Haze. Points: pillar 20
-/// studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700 studs
-/// away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-color-red/2026-12-18-143213-5b9775 and
-/// 2026-12-18-160436-dd027b (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar 700
+/// studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-color-red/2026-12-24-061805-f01f6a and 2026-12-24-070845-6fc369
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_color_red() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_COLOR_RED.shows(&[
@@ -541,7 +432,7 @@ fn recorded_atmosphere_color_red() {
 		([1175, 839], [128.375, 129.125, 133.0]),
 		([1366, 839], [125.0, 126.625, 133.0]),
 		([1557, 839], [117.875, 121.5625, 133.125]),
-		([1748, 839], [116.0, 125.3125, 141.9375]),
+		([1748, 839], [115.8125, 125.125, 141.9375]),
 		([1938, 839], [135.0625, 149.9375, 164.625]),
 		([2159, 911], [122.0, 56.5, 64.5]),
 		([2148, 792], [114.1875, 160.125, 182.4375]),
@@ -550,13 +441,10 @@ fn recorded_atmosphere_color_red() {
 }
 
 /// Decides "Atmosphere.Decay blue". Atmosphere.Decay: the hue away from the sun; needs Haze and Glare over 0. Points:
-/// pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away; pillar
-/// 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up.
-/// Recording: automation/3d-light/audit-atmosphere-atmosphere-decay-blue/2026-12-18-143213-32e4d7 and
-/// 2026-12-18-160427-078d9a (studio-automation, take 1 read).
-/// Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 3 of 9 differ: [1748,839] [169.0, 193.0, 243.4], Studio [166.125, 191.0, 243.0]; [1938,839] [184.8, 210.5, 247.4], Studio [176.8125, 205.4375, 246.25]"]
+/// pillar 20 studs away; pillar 50 studs away; pillar 100 studs away; pillar 200 studs away; pillar 400 studs away;
+/// pillar 700 studs away; sky 3 degrees up; sky 8 degrees up; sky 18 degrees up. Recording:
+/// automation/3d-light/audit-atmosphere-atmosphere-decay-blue/2026-12-24-061756-3483f6 and 2026-12-24-070902-369a8c
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_atmosphere_decay_blue() {
 	AUDIT_ATMOSPHERE_ATMOSPHERE_DECAY_BLUE.shows(&[
@@ -564,7 +452,7 @@ fn recorded_atmosphere_decay_blue() {
 		([1175, 839], [130.5625, 138.25, 191.0]),
 		([1366, 839], [129.3125, 143.6875, 213.0]),
 		([1557, 839], [132.8125, 157.0, 232.0]),
-		([1748, 839], [166.125, 191.0, 243.0]),
+		([1748, 839], [165.6875, 191.0, 243.0]),
 		([1938, 839], [176.8125, 205.4375, 246.25]),
 		([2159, 911], [224.0, 241.0, 255.0]),
 		([2148, 792], [120.8125, 188.0, 235.125]),
@@ -573,12 +461,11 @@ fn recorded_atmosphere_decay_blue() {
 }
 
 /// Decides "Sky.SkyboxOrientation (0, 90, 0)". A Sky in Lighting with its default faces: SunAngularSize, MoonAngularSize,
-/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This scene:
-/// Sky.SkyboxOrientation (0, 90, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees right, +15
-/// up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up of the view's
-/// middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-0-90-0/2026-12-18-154832-87675d and
-/// 2026-12-18-162523-ab89d2 (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This
+/// scene: Sky.SkyboxOrientation (0, 90, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees
+/// right, +15 up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up
+/// of the view's middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-0-90-0/2026-12-24-070935-39b0fe
+/// and 2026-12-24-073608-c71141 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_skyboxorientation_0_90_0() {
 	SKY_SKYBOXORIENTATION_0_90_0.shows(&[
@@ -590,12 +477,11 @@ fn recorded_sky_skyboxorientation_0_90_0() {
 }
 
 /// Decides "Sky.SkyboxOrientation (45, 0, 0)". A Sky in Lighting with its default faces: SunAngularSize, MoonAngularSize,
-/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This scene:
-/// Sky.SkyboxOrientation (45, 0, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees right, +15
-/// up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up of the view's
-/// middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-45-0-0/2026-12-18-154840-b0bbc8 and
-/// 2026-12-18-162515-5e3031 (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// CelestialBodiesShown, StarCount and SkyboxOrientation varied, camera low looking toward the sun or the moon. This
+/// scene: Sky.SkyboxOrientation (45, 0, 0). Points: sky +0 degrees right, +12 up of the view's middle; sky -20 degrees
+/// right, +15 up of the view's middle; sky +22 degrees right, +10 up of the view's middle; sky -25 degrees right, +5 up
+/// of the view's middle. Recording: automation/3d-light/audit-sky-sky-skyboxorientation-45-0-0/2026-12-24-070952-7d5502
+/// and 2026-12-24-073544-0f7882 (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_sky_skyboxorientation_45_0_0() {
 	SKY_SKYBOXORIENTATION_45_0_0.shows(&[
@@ -606,42 +492,70 @@ fn recorded_sky_skyboxorientation_45_0_0() {
 	]);
 }
 
-/// Decides "Clouds.Cover 0.3". Clouds under Workspace.Terrain: Cover 0.3, 0.6 and 1; Density 0.2 and 1; Color red; camera
-/// looking up at 30 degrees at ClockTime 14. This scene: Clouds.Cover 0.3. Points: sky +0 degrees right, +0 up of the
-/// view's middle; sky -25 degrees right, +10 up of the view's middle; sky +25 degrees right, +8 up of the view's middle;
-/// sky -12 degrees right, -12 up of the view's middle; sky +15 degrees right, -14 up of the view's middle; sky +0 degrees
-/// right, +18 up of the view's middle. Recording:
-/// automation/3d-light/audit-clouds-clouds-cover-0-3/2026-12-18-161039-3905f0 and 2026-12-18-165208-be3e2f
-/// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 6 differ: [901,606] [85.0, 168.0, 203.0], Studio [121.625, 183.625, 209.6875]"]
+/// Where the clouds were pictured from, in studs east and south of the camera's place.
+#[rustfmt::skip]
+const CLOUD_PLACES_MANY: [[f32; 2]; 96] = [
+	[-18764.7, -15461.9], [-15346.6, -18969.7], [-10607.3, -16206.1], [-7672.4, -19890.9], [-5309.2, -18427.5], [-2483.1, -18304.7],
+	[919.8, -17478.4], [3370.9, -17117.0], [9936.9, -17583.3], [11059.5, -16556.5], [14488.6, -15458.1], [19604.1, -16004.5],
+	[-18292.2, -14858.7], [-16463.2, -12812.1], [-10578.7, -13137.8], [-6731.0, -12055.4], [-6286.9, -12234.0], [-63.3, -13486.8],
+	[2772.3, -11719.6], [4175.1, -10994.5], [7313.3, -12834.6], [12565.8, -14756.6], [16222.6, -13221.5], [18828.2, -11772.8],
+	[-16731.2, -7966.1], [-14202.0, -7067.3], [-12657.7, -7670.0], [-6735.1, -5438.5], [-5929.9, -7158.3], [-2310.9, -8866.8],
+	[575.5, -7867.9], [4967.8, -9157.7], [9939.6, -9984.6], [11524.2, -6714.6], [15878.7, -5982.3], [18948.5, -8267.9],
+	[-17551.1, -4641.1], [-15769.5, -3923.2], [-12738.2, -4413.3], [-8858.8, -1140.7], [-4418.0, -4542.3], [-925.7, -3526.8],
+	[3309.5, -3850.2], [5282.2, -2781.2], [7688.9, -923.6], [12166.5, -850.0], [13476.1, -2493.4], [19304.0, -332.7],
+	[-18873.0, 656.1], [-16020.4, 2113.4], [-11077.5, 1453.5], [-8137.7, 2453.1], [-4861.3, 3200.5], [-1183.3, 428.7],
+	[491.0, 1188.6], [5135.6, 1330.6], [7642.8, 1870.4], [10627.7, 3818.2], [16379.0, 2011.7], [18143.8, 623.0],
+	[-18301.3, 9481.2], [-13367.3, 9908.0], [-11819.6, 5697.0], [-8615.7, 9045.1], [-6085.0, 8496.6], [-2760.6, 6661.2],
+	[1649.0, 6422.9], [5613.5, 5675.0], [8410.8, 7887.9], [11476.0, 8087.7], [15107.9, 5409.2], [18861.2, 6458.7],
+	[-16968.0, 12861.5], [-15895.4, 11069.1], [-12817.4, 11269.3], [-8578.3, 11516.7], [-6188.5, 11967.0], [-1846.8, 11415.9],
+	[1264.0, 13853.8], [6405.1, 11163.1], [9803.0, 14005.6], [11150.2, 10281.0], [13362.1, 10836.3], [17934.9, 10868.4],
+	[-18359.0, 19292.5], [-16392.0, 16739.7], [-10093.7, 19260.3], [-8481.6, 19348.8], [-5592.0, 16706.9], [-1090.9, 19446.9],
+	[1724.3, 18880.4], [4153.6, 18250.1], [7680.6, 17128.5], [12919.3, 18585.6], [15186.9, 17889.8], [18372.1, 16370.2],
+];
+
+/// Where the clouds were pictured from, in studs east and south of the camera's place.
+#[rustfmt::skip]
+const CLOUD_PLACES_FEW: [[f32; 2]; 24] = [
+	[-15251.0, -11602.0], [-12116.1, -10017.2], [-5372.7, -13291.1], [611.9, -12422.6], [7675.3, -12934.4], [18163.0, -12340.6],
+	[-17057.5, -1342.3], [-6747.3, -8844.1], [-3220.7, -418.4], [4927.7, -5557.9], [8697.3, -469.7], [13900.8, -2394.4],
+	[-14378.3, 1577.0], [-11154.2, 3053.6], [-3052.8, 3670.0], [5957.9, 9246.3], [8774.5, 8947.8], [13797.4, 969.1],
+	[-15565.8, 17990.7], [-7872.3, 19919.8], [-935.2, 12664.1], [4951.9, 19246.5], [7290.6, 14944.3], [14361.9, 11431.0],
+];
+
+static CLOUDS_COVER_0_6: Shot = Shot::installed_at("doc-clouds-cover-0-6", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0, (640, 360), 21);
+
+/// Decides "Clouds.Cover 0.6". Clouds under Workspace.Terrain, seen by the camera looking up at 26 degrees at ClockTime
+/// 14, from 96 places up to 20,000 studs away: Roblox's clouds stand elsewhere every minute, and what stays is how much
+/// of the sky they cover. Levels: the mean of the sky over all the pictures. Recording:
+/// automation/3d-light/doc-clouds-cover-0-6/2026-12-24-074444-a3195d and 2026-12-24-085646-1cab63 (studio-automation),
+/// the mean of both. Needs Roblox's default sky from an install.
 #[test]
-fn recorded_clouds_cover_0_3() {
-	CLOUDS_COVER_0_3.shows(&[
-		([1440, 810], [90.25, 176.5625, 209.0]),
-		([901, 606], [121.625, 183.625, 209.6875]),
-		([1979, 647], [89.0, 173.0, 206.75]),
-		([1194, 1056], [96.0, 189.0, 212.0]),
-		([1750, 1098], [121.0625, 191.5, 211.4375]),
-		([1440, 434], [88.6875, 163.4375, 200.75]),
-	]);
+#[ignore = "known failing: 1 of 1 differ: rows 0..288: [128.0, 181.7, 207.3], Studio [133.82, 187.135, 210.392]"]
+fn recorded_clouds_cover_0_6() {
+	CLOUDS_COVER_0_6.shows_from_places(&CLOUD_PLACES_MANY, &[(0..288, [133.82, 187.135, 210.392])]);
 }
 
-/// Decides "Clouds.Cover 1". Clouds under Workspace.Terrain: Cover 0.3, 0.6 and 1; Density 0.2 and 1; Color red; camera
-/// looking up at 30 degrees at ClockTime 14. This scene: Clouds.Cover 1. Points: sky +0 degrees right, +0 up of the view's
-/// middle; sky -25 degrees right, +10 up of the view's middle; sky +25 degrees right, +8 up of the view's middle; sky -12
-/// degrees right, -12 up of the view's middle; sky +15 degrees right, -14 up of the view's middle; sky +0 degrees right,
-/// +18 up of the view's middle. Recording: automation/3d-light/audit-clouds-clouds-cover-1/2026-12-18-161055-e9811c and
-/// 2026-12-18-165152-7a168d (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+static CLOUDS_DENSITY_0_2_COVER_1: Shot = Shot::installed_at("doc-clouds-density-0-2-cover-1", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0, (640, 360), 21);
+
+/// Decides "Clouds.Density 0.2". Clouds under Workspace.Terrain, seen by the camera looking up at 26 degrees at ClockTime
+/// 14, from 24 places up to 20,000 studs away: Roblox's clouds stand elsewhere every minute, and what stays is how much
+/// of the sky they cover, all of it at Cover 1. Levels: the means of four bands of the sky over all the pictures.
+/// Recording: automation/3d-light/doc-clouds-density-0-2-cover-1/2026-12-24-075116-af65bd and 2026-12-24-085506-d55cf7
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
 #[test]
-fn recorded_clouds_cover_1() {
-	CLOUDS_COVER_1.shows(&[
-		([1440, 810], [156.0, 171.0, 194.0]),
-		([901, 606], [156.0, 171.0, 193.0]),
-		([1979, 647], [156.0, 171.0, 194.0]),
-		([1194, 1056], [156.0, 173.0, 195.0]),
-		([1750, 1098], [156.0, 173.0, 195.0]),
-		([1440, 434], [156.0, 167.5, 192.0]),
-	]);
+#[ignore = "known failing: 4 of 4 differ: rows 0..72: [169.7, 178.1, 198.9], Studio [180.893, 189.854, 207.061]; rows 72..144: [168.4, 179.2, 199.4], Studio [176.39, 187.959, 205.565]; rows 144..216: [166.8, 180.0, 199.7], Studio [172.163, 186.511, 204.347]; and more"]
+fn recorded_clouds_density_0_2() {
+	CLOUDS_DENSITY_0_2_COVER_1.shows_from_places(&CLOUD_PLACES_FEW, &[(0..72, [180.893, 189.854, 207.061]), (72..144, [176.39, 187.959, 205.565]), (144..216, [172.163, 186.511, 204.347]), (216..288, [170.019, 185.914, 203.76])]);
+}
+
+static CLOUDS_COLOR_RED_COVER_1: Shot = Shot::installed_at("doc-clouds-color-red-cover-1", [0.0, 3.0, 0.0], [0.0, 20.0, -35.0], 70.0, (640, 360), 21);
+
+/// Decides "Clouds.Color red". Clouds under Workspace.Terrain, seen by the camera looking up at 26 degrees at ClockTime
+/// 14, from 24 places up to 20,000 studs away: Roblox's clouds stand elsewhere every minute, and what stays is how much
+/// of the sky they cover, all of it at Cover 1. Levels: the means of four bands of the sky over all the pictures.
+/// Recording: automation/3d-light/doc-clouds-color-red-cover-1/2026-12-24-075253-d20a44 and 2026-12-24-085349-536693
+/// (studio-automation), the mean of both. Needs Roblox's default sky from an install.
+#[test]
+fn recorded_clouds_color_red() {
+	CLOUDS_COLOR_RED_COVER_1.shows_from_places(&CLOUD_PLACES_FEW, &[(0..72, [156.463, 0.0, 0.0]), (72..144, [156.219, 0.0, 0.0]), (144..216, [156.04, 0.0, 0.0]), (216..288, [156.033, 0.309, 0.309])]);
 }

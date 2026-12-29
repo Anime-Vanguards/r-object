@@ -1,4 +1,4 @@
-//! Roblox's levels of detail and distance culling for a camera, as the capture Studio measured them
+//! Roblox's levels of detail for a camera, as the capture Studio measured them
 //! (notes/cost.md "Levels of detail", cost-probes l4-l17; Studio 0.742, a place with
 //! `Workspace.MeshStreamingAndImprovedLods` Disabled, `MeshPartDetailLevel` DistanceBased as games
 //! draw):
@@ -14,10 +14,7 @@
 //!   SpecialMeshes, full detail (l12, l13, l15). The file is the mesh's upload: one
 //!   uploaded without a chain of levels is drawn at full detail at every distance. Shadows are drawn at full detail whatever level the view draws a mesh at
 //!   (render::levels keeps the shadow maps on the shared preparation).
-//! - Below quality 19 a part farther from the camera than the quality's view distance (to its box,
-//!   whatever the field of view) is not drawn, and at every quality a part too small on screen is
-//!   not: its Size's length over the distance to its centre times tan(fov / 2) under (28 - quality)
-//!   / 3,780 (l9, l10, l12, l16: about a pixel of a 1080-pixel-tall view at quality 21, four at 1).
+//! - Which parts a quality level leaves out for being too far or too small: `crate::quality::drawn`.
 
 use glam::{Affine3A, Vec3};
 use serde::{Deserialize, Serialize};
@@ -105,38 +102,10 @@ impl Lod {
 		anyhow::bail!("--lod takes roblox, roblox:<quality 1-21>, client:<bar 1-10> or levels (got {text:?})")
 	}
 
-	/// Beyond this distance from the camera to a part's box, the quality draws nothing (l10, l16).
-	pub fn view_distance(self) -> f32 {
-		match self.quality {
-			0..=3 => 300.0,
-			4 => 450.0,
-			5 => 470.0,
-			6 => 550.0,
-			7 => 570.0,
-			8 | 9 => 600.0,
-			10 => 700.0,
-			11 => 1131.0,
-			12 => 1600.0,
-			13 | 14 => 2263.0,
-			15 => 3200.0,
-			16 => 4525.0,
-			17 => 6400.0,
-			18 => 9051.0,
-			_ => 100_000.0,
-		}
-	}
-
-	/// Whether a part with this box, centre and Size length shows from `eye` under a vertical field of
-	/// view of `fov` degrees.
-	pub fn drawn(self, eye: Vec3, fov: f32, (min, max): (Vec3, Vec3), center: Vec3, diameter: f32) -> bool {
-		if !self.cull {
-			return true;
-		}
-		if box_distance(eye, min, max) > self.view_distance() {
-			return false;
-		}
-		let distance = center.distance(eye) * (fov.to_radians() * 0.5).tan();
-		distance <= 0.0 || diameter * 3780.0 >= distance * (28.0 - self.quality.min(21) as f32)
+	/// Whether a part whose box in world axes has this middle and size shows from `camera`
+	/// ([`crate::quality::drawn`]); every one does without `cull`.
+	pub fn drawn(self, camera: &crate::render::camera::Camera, middle: Vec3, size: Vec3) -> bool {
+		!self.cull || crate::quality::drawn(self.quality, camera, middle, size)
 	}
 }
 
@@ -185,14 +154,49 @@ pub fn union_level(fidelity: u32, level: usize, levels: usize) -> usize {
 	}
 }
 
+/// The cells of the world a mesh's copies take their level of detail in together, by their middles, in studs (the cells a
+/// client groups parts into for its sun shadows too: render::culling).
+pub const GROUP_CELL: Vec3 = Vec3::new(128.0, 64.0, 128.0);
+
+/// A cell and a half: a part whose box in the world is longer than this along any axis is kept apart from the others of its cell, with
+/// the other large ones (client 0.751: 190 of 192 studs along x count as small, 200 don't; 94 and 98 of 96 up; 180 and 200 of 192 along z).
+pub const LARGEST: Vec3 = Vec3::new(192.0, 96.0, 192.0);
+
+/// The cell of a part's middle; none for one that is not finite.
+pub fn group_cell(middle: Vec3) -> Option<glam::IVec3> {
+	middle.is_finite().then(|| (middle / GROUP_CELL).floor().as_ivec3())
+}
+
+/// The box each copy's level of detail goes by. Roblox picks one level for all copies of a batch in one cell of the world
+/// ([`GROUP_CELL`]), by the distance to the box round them all (client 0.751: two copies 100 studs apart along the
+/// view dropped their level together, 249.96 studs from the nearer one's face, and each by itself on either side of a
+/// cell's border; notes/cost.md). `copies`: each one's batch, middle and box; one whose middle is not finite stands alone.
+pub fn group_boxes<Batch: Copy + Eq + std::hash::Hash>(copies: &[(Batch, Vec3, (Vec3, Vec3))]) -> Vec<(Vec3, Vec3)> {
+	let cell = |&(batch, middle, _): &(Batch, Vec3, (Vec3, Vec3))| group_cell(middle).map(|cell| (batch, cell));
+	let mut groups: std::collections::HashMap<(Batch, glam::IVec3), (Vec3, Vec3)> = std::collections::HashMap::new();
+	for copy in copies {
+		if let Some(cell) = cell(copy) {
+			let (low, high) = copy.2;
+			let group = groups.entry(cell).or_insert((low, high));
+			*group = (group.0.min(low), group.1.max(high));
+		}
+	}
+	copies.iter().map(|copy| cell(copy).map_or(copy.2, |cell| groups[&cell])).collect()
+}
+
 /// The straight-line distance from `eye` to a box (0 inside it).
 pub fn box_distance(eye: Vec3, min: Vec3, max: Vec3) -> f32 {
 	(min - eye).max(eye - max).max(Vec3::ZERO).length()
 }
 
+/// How large a part's box is in world axes: its Size as its CFrame turns it.
+pub fn world_size(cframe: &Affine3A, size: Vec3) -> Vec3 {
+	Vec3::from(cframe.matrix3.abs() * glam::Vec3A::from(size.abs()))
+}
+
 /// A part's box in world axes: its Size around its CFrame.
 pub fn world_box(cframe: &Affine3A, size: Vec3) -> (Vec3, Vec3) {
-	let extent = Vec3::from(cframe.matrix3.abs() * glam::Vec3A::from(size.abs() * 0.5));
+	let extent = world_size(cframe, size) * 0.5;
 	let center = Vec3::from(cframe.translation);
 	(center - extent, center + extent)
 }
@@ -227,6 +231,30 @@ mod tests {
 	}
 
 	#[test]
+	fn copies_in_one_cell_take_one_level() {
+		let copy = |batch: u32, x: f32, y: f32, z: f32| {
+			let middle = Vec3::new(x, y, z);
+			(batch, middle, (middle - Vec3::splat(5.0), middle + Vec3::splat(5.0)))
+		};
+		let copies = [
+			copy(1, 10.0, 10.0, 10.0),
+			copy(1, 10.0, 10.0, 110.0),  // the same cell
+			copy(1, 10.0, 10.0, 140.0),  // the next one along Z
+			copy(1, 10.0, 70.0, 10.0),   // the next one up
+			copy(2, 10.0, 10.0, 110.0),  // another batch
+			copy(1, f32::NAN, 0.0, 0.0), // nowhere
+		];
+		let boxes = group_boxes(&copies);
+		let both = (Vec3::splat(5.0), Vec3::new(15.0, 15.0, 115.0));
+		assert_eq!(boxes[..2], [both, both]);
+		assert_eq!(boxes[2..5], [copies[2].2, copies[3].2, copies[4].2]);
+		// seen from 200 studs before the first: the second, 300 off by itself, keeps the first's full detail
+		let eye = Vec3::new(10.0, 10.0, -195.0);
+		assert_eq!(level_at(box_distance(eye, copies[1].2.0, copies[1].2.1), 70.0), 1);
+		assert_eq!(level_at(box_distance(eye, boxes[1].0, boxes[1].1), 70.0), 0);
+	}
+
+	#[test]
 	fn fidelities_take_their_levels() {
 		// Automatic keeps to the high-quality levels (the bush's two; previewMesh's five), Precise none
 		assert_eq!(fidelity_level(AUTOMATIC, 3, 5, 1), 0);
@@ -236,23 +264,6 @@ mod tests {
 		assert_eq!(fidelity_level(PERFORMANCE, 4, 4, 1), 3);
 		assert_eq!(fidelity_level(PERFORMANCE, 4, 1, 1), 0);
 		assert_eq!(fidelity_level(AUTOMATIC, 2, 5, 0), 0);
-	}
-
-	/// l10 and l12: cull distances of the probe mesh to its centre (size-1 at quality 21 771.21, 1
-	/// 199.95; the size-100 one's box at quality 4 450 studs away, at 481.01 to its centre)
-	#[test]
-	fn culls_where_studio_culled() {
-		let mesh = |magnitude: f32| Vec3::new(0.6209, 0.4789, 0.6206) * magnitude;
-		let drawn = |quality: u32, magnitude: f32, distance: f32, fov: f32| {
-			let size = mesh(magnitude);
-			Lod { quality, cull: true }.drawn(Vec3::new(0.0, 0.0, distance), fov, world_box(&Affine3A::IDENTITY, size), Vec3::ZERO, size.length())
-		};
-		assert!(drawn(21, 1.0, 771.0, 70.0) && !drawn(21, 1.0, 771.5, 70.0));
-		assert!(drawn(1, 1.0, 199.8, 70.0) && !drawn(1, 1.0, 200.1, 70.0));
-		assert!(drawn(21, 1.0, 3062.0, 20.0) && !drawn(21, 1.0, 3063.0, 20.0));
-		assert!(drawn(4, 100.0, 480.9, 70.0) && !drawn(4, 100.0, 481.2, 70.0));
-		assert!(drawn(4, 100.0, 480.9, 20.0) && !drawn(4, 100.0, 481.2, 100.0));
-		assert!(drawn(17, 100.0, 6431.0, 70.0) && !drawn(17, 100.0, 6431.2, 70.0));
 	}
 
 	#[test]

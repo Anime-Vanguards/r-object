@@ -1,5 +1,6 @@
 //! A stand-in for r-interface in tests. It fills Frames and ViewportFrames with their BackgroundColor3 at their
-//! BackgroundTransparency, each over what is under it. It reports the bounds of each numbered ViewportFrame so
+//! BackgroundTransparency, each over what is under it, and those in a CanvasGroup each in its GroupColor3 and at its GroupTransparency
+//! (under ZIndexBehavior Sibling; a client fades the group as one layer, the same where they don't overlap). It reports the bounds of each numbered ViewportFrame so
 //! r-object can draw its world there. It ignores ClipsDescendants, so any cut at a canvas is r-object's doing.
 //! This lets tests show where a SurfaceGui or BillboardGui lies, how large it is, how it is lit and what covers it
 //! on a machine without r-interface. What r-interface draws inside a surface is tested there.
@@ -16,7 +17,8 @@ use super::r_interface::{InProcess, draw_in_process};
 struct PlainFrames;
 
 /// Has the GUIs of this process drawn as plain Frames.
-pub(super) fn draw() {
+#[doc(hidden)]
+pub fn draw() {
 	draw_in_process(Arc::new(PlainFrames));
 }
 
@@ -55,10 +57,10 @@ impl Sheet {
 		}
 	}
 
-	/// Draws what `parent`, at `within`, holds, on a canvas at `canvas`.
-	fn children(&mut self, dom: &WeakDom, parent: Ref, within: Rect, canvas: Rect) {
+	/// Draws what `parent`, at `within`, holds, on a canvas at `canvas`, in the colour and at the opacity `shade`; CanvasGroups shade with `grouped`.
+	fn children(&mut self, dom: &WeakDom, parent: Ref, within: Rect, canvas: Rect, shade: [f32; 4], grouped: bool) {
 		for &child in dom.get_by_ref(parent).map_or(&[][..], |parent| parent.children()) {
-			let Some(frame) = dom.get_by_ref(child).filter(|child| child.class == "Frame" || child.class == "ViewportFrame") else {
+			let Some(frame) = dom.get_by_ref(child).filter(|child| matches!(child.class.as_str(), "Frame" | "ViewportFrame" | "CanvasGroup")) else {
 				continue;
 			};
 			let udim2 = |name: &str| match frame.properties.get(&name.into()) {
@@ -75,7 +77,16 @@ impl Sheet {
 			{
 				self.viewports.push([*number, rect[0] / self.scale, rect[1] / self.scale, (rect[2] - rect[0]) / self.scale, (rect[3] - rect[1]) / self.scale, 1.0]);
 			}
-			let alpha = match frame.properties.get(&"BackgroundTransparency".into()) {
+			let mut shade = shade;
+			if grouped && frame.class == "CanvasGroup" {
+				if let Some(Variant::Color3(color)) = frame.properties.get(&"GroupColor3".into()) {
+					shade = [shade[0] * color.r, shade[1] * color.g, shade[2] * color.b, shade[3]];
+				}
+				if let Some(Variant::Float32(transparency)) = frame.properties.get(&"GroupTransparency".into()) {
+					shade[3] *= (1.0 - transparency).clamp(0.0, 1.0);
+				}
+			}
+			let alpha = shade[3] * match frame.properties.get(&"BackgroundTransparency".into()) {
 				Some(Variant::Float32(transparency)) => (1.0 - transparency).clamp(0.0, 1.0),
 				_ => 1.0,
 			};
@@ -85,13 +96,13 @@ impl Sheet {
 					Some(Variant::Color3uint8(color)) => Color3::from(*color),
 					_ => Color3::new(1.0, 1.0, 1.0),
 				};
-				self.fill(rect, color, alpha);
+				self.fill(rect, Color3::new(color.r * shade[0], color.g * shade[1], color.b * shade[2]), alpha);
 				let past = [canvas[0] - rect[0], canvas[1] - rect[1], rect[2] - canvas[2], rect[3] - canvas[3]];
 				for (reach, past) in self.reach.iter_mut().zip(past) {
 					*reach = reach.max(past / self.scale);
 				}
 			}
-			self.children(dom, child, rect, if frame.name == "Canvas" { rect } else { canvas });
+			self.children(dom, child, rect, if frame.name == "Canvas" { rect } else { canvas }, shade, grouped);
 		}
 	}
 }
@@ -106,7 +117,10 @@ impl InProcess for PlainFrames {
 		"unbuilt".into()
 	}
 
-	fn render(&self, argv: &[String], _out: &Path, _offline: bool) -> Result<(serde_json::Value, Vec<u8>)> {
+	fn render(&self, argv: &[String], out: &Path, _offline: bool) -> Result<(serde_json::Value, Vec<u8>)> {
+		// (it draws no text, and says so: a scene without a glyph)
+		std::fs::create_dir_all(out)?;
+		std::fs::write(out.join("scene.json"), "{}")?;
 		let option = |name: &str| argv.iter().position(|arg| arg == name).and_then(|at| argv.get(at + 1)).with_context(|| format!("no {name} in {argv:?}"));
 		let scale: f64 = option("--scale")?.parse()?;
 		let (width, height) = option("--viewport")?.split_once('x').context("the viewport")?;
@@ -118,7 +132,8 @@ impl InProcess for PlainFrames {
 		let all = [0.0, 0.0, width, height];
 		for (index, &screen) in dom.root().children().iter().enumerate() {
 			sheet.reach = [0.0; 4];
-			sheet.children(&dom, screen, all, all);
+			let grouped = dom.get_by_ref(screen).is_some_and(|screen| matches!(screen.properties.get(&"ZIndexBehavior".into()), Some(Variant::Enum(value)) if value.to_u32() == 1));
+			sheet.children(&dom, screen, all, all, [1.0; 4], grouped);
 			reaches.push(serde_json::json!({ "displayOrder": index, "reach": sheet.reach }));
 			viewports.push(serde_json::json!({ "displayOrder": index, "viewports": std::mem::take(&mut sheet.viewports) }));
 		}

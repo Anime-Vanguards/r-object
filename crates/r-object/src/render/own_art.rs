@@ -19,7 +19,8 @@ const R6_LIMBS: [(&str, Vec3); 5] = [("torso", Vec3::new(2.0, 2.0, 1.0)), ("left
 const HEAD_SIZE: Vec3 = Vec3::new(1.198, 1.202, 1.198);
 
 /// The stand-in for `rbxasset://<path>`, if r-object has one ([`r_object_assets::set_stand_ins`]).
-pub(crate) fn file(path: &str) -> Option<Vec<u8>> {
+#[doc(hidden)]
+pub fn file(path: &str) -> Option<Vec<u8>> {
 	let path = path.replace('\\', "/").to_ascii_lowercase();
 	if let Some(image) = super::own_sky::file(&path) {
 		return Some(dds(&image));
@@ -32,7 +33,7 @@ pub(crate) fn file(path: &str) -> Option<Vec<u8>> {
 			"fire_main.dds" => flame,
 			"fire_sparks_main.dds" => spark,
 			"sparkles_main.dds" => star,
-			"smoke_main.dds" => puff,
+			"smoke_main.dds" | "explosion01_smoke_main.dds" => puff,
 			"forcefield_glow_main.dds" => shield,
 			"forcefield_vortex_main.dds" => swirl,
 			"explosion01_core_main.dds" => fireball,
@@ -140,9 +141,9 @@ fn star(x: f32, y: f32) -> [f32; 4] {
 	[1.0, 1.0, 1.0, light]
 }
 
-/// Smoke's puffs: a soft blob, thinner towards its rim.
+/// At Opacity 1 a black Smoke puff hides about a third of a white wall at its centre, fading to nothing at the rim.
 fn puff(x: f32, y: f32) -> [f32; 4] {
-	[1.0, 1.0, 1.0, blob(x, y, 1.0) * 0.85]
+	[1.0, 1.0, 1.0, blob(x, y, 1.0) * 0.3]
 }
 
 /// The ForceField's shield: a blue disc brightest at its rim; its alpha only marks the disc (scene::legacy's glow systems).
@@ -270,7 +271,7 @@ const LEFT_LIMB: [[f32; 4]; 6] = [[308.0, 355.0, 64.0, 128.0], [440.0, 355.0, 64
 /// The template's size in pixels.
 const TEMPLATE: Vec2 = Vec2::new(585.0, 559.0);
 
-/// The texture an R6 body's colours and clothing are drawn into (render::composite), in pixels.
+/// The texture an R6 body's colours and clothing are drawn into (render::composite), in the sheets' units.
 const R6_ATLAS: Vec2 = Vec2::new(1024.0, 512.0);
 
 /// An R6 limb's faces in the template.
@@ -314,8 +315,8 @@ fn r6_limb(limb: usize) -> Mesh {
 	builder.finish()
 }
 
-/// A sheet that places a limb's colour, a template or a T-shirt in an R6 body's texture: rectangles whose positions are its pixels,
-/// y up, and whose uv is where in the image they read. `name` is the file's between "Composit" and ".mesh".
+/// A sheet that places a limb's colour, a template or a T-shirt in an R6 body's texture: rectangles whose positions are in units of
+/// [`R6_ATLAS`], y up, and whose uv is where in the image they read. `name` is the file's between "Composit" and ".mesh".
 fn r6_sheet(name: &str) -> Option<Mesh> {
 	let whole = [0.0, 0.0, TEMPLATE.x, TEMPLATE.y];
 	let limbs = |limbs: &[usize]| limbs.iter().flat_map(|&limb| atlas_faces(limb).into_iter().zip(template_faces(limb))).collect::<Vec<_>>();
@@ -415,7 +416,7 @@ mod tests {
 	/// Every image decodes as it was made, with its levels, the same every time; what r-object has no art for, it doesn't answer.
 	#[test]
 	fn every_image_is_a_file_that_decodes() {
-		for name in ["particles/fire_main.dds", "particles/fire_sparks_main.dds", "particles/sparkles_main.dds", "particles/smoke_main.dds", "particles/forcefield_glow_main.dds", "particles/forcefield_vortex_main.dds", "particles/explosion01_core_main.dds", "particles/explosion01_shockwave_main.dds", "particles/explosion01_implosion_main.dds", "SurfacesDefault.png", "plastic/diffuse.dds", "plastic/normal.dds", "plastic/normaldetail.dds"] {
+		for name in ["particles/fire_main.dds", "particles/fire_sparks_main.dds", "particles/sparkles_main.dds", "particles/smoke_main.dds", "particles/forcefield_glow_main.dds", "particles/forcefield_vortex_main.dds", "particles/explosion01_core_main.dds", "particles/explosion01_smoke_main.dds", "particles/explosion01_shockwave_main.dds", "particles/explosion01_implosion_main.dds", "SurfacesDefault.png", "plastic/diffuse.dds", "plastic/normal.dds", "plastic/normaldetail.dds"] {
 			let bytes = file(&format!("textures/{name}")).unwrap_or_else(|| panic!("no {name}"));
 			assert_eq!(Some(&bytes), file(&format!("textures/{name}")).as_ref());
 			assert!(r_object_image::decode(&bytes).unwrap_or_else(|error| panic!("{name}: {error}")).levels.len() > 1, "{name}: its levels");

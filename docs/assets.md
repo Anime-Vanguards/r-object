@@ -57,7 +57,7 @@ The render's `summary.json` holds that line as `stats.account` (and the command 
 
 ### Using an account
 
-`ROBLOX_ASSET_DELIVERY_USE_COOKIE=1` lets `r-object` use a Roblox account: the `.ROBLOSECURITY` cookie from `ROBLOX_ASSET_DELIVERY_COOKIE`, `ROBLOSECURITY` or the env files, or an [account broker](#account-broker). It is off by default, only the exact value `1` turns it on, and it is read from the environment alone, so a cookie left in a `.env` file does not turn itself on. r-interface reads the same variable, so one setting covers both tools.
+`ROBLOX_ASSET_DELIVERY_USE_COOKIE=1` lets `r-object` use a Roblox account: the `.ROBLOSECURITY` cookie from `ROBLOX_ASSET_DELIVERY_COOKIE`, `ROBLOSECURITY` or the env files, or an [account broker](#account-broker). It is off by default, only the exact value `1` turns it on, and it is read from the environment alone, so a cookie left in a `.env` file does not turn itself on. r-interface reads the same variable, so one setting covers both tools. A [render service](service.md) keeps the setting it was started with: callers with and without it get a service each.
 
 A cookie gives full access to its account. `r-object` says once that it is using one. An [Open Cloud API key](#open-cloud-api-key) is the better choice wherever it is enough: it can only read assets, and you can revoke it.
 
@@ -104,7 +104,8 @@ The broker URL must use `https://`, or `http://` targeting `127.0.0.1` or `local
 
 ## Texture caches and streaming
 
-- **Images and meshes:** Every image and mesh is drawn from the file that was uploaded, as `assetdelivery` sends it: an image at most 1024 x 1024, a mesh with the levels of detail its file holds. `r-object` makes the smaller levels of an image itself (color by a box filter in linear light) and compresses it for the GPU.
+- **Images and meshes:** Every image and mesh is drawn from the file that was uploaded, as `assetdelivery` sends it: an image at most 1024 x 1024, a mesh with the levels of detail its file holds. `r-object` makes the smaller levels of an image itself (color by a box filter in linear light, a Decal's, Texture's or mesh's image by one on the stored values and a material's colour map by a 1-3-3-1 average, as Roblox's pictures show them) and compresses it for the GPU.
+- **Largest image:** 16,384 a side for a file on your machine, 8,192 for a download. A larger one is left out, and a line says so.
 - **Mipmaps of image files:** A local color image (Roblox content or `file://`) gets the mip chain a Roblox client builds for an image file it loads: averaged on the stored values, the colour under transparent texels included as it is, pairs rounded half up, and a side of odd length halved by a two-tap filter (`r_object_image::generate_mips_client`). Minified, such textures stay as bright as the client draws them: thin lines on transparent texels are within a few percent of the client's brightness at 1 to 16 texels a pixel.
 - **Prepared GPU textures:** Decoded GPU-ready textures are cached in `<state dir>/textures/<code>` (4 GB LRU budget by default; override with `R_OBJECT_TEXTURE_FILES_MB`) so uploads require a single read and copy per mip level. `<code>` is a hash of the texture-decoding code and locked dependencies (`render/texels.rs`, `r-object-image`), so builds whose texture code differs never share cache files, and a rebuild that leaves that code alone keeps the cache.
 - **Mip residency:** Material maps stream only from the finest mip level that the current camera views sample, and the visual output is unchanged. Viewing a large place from a distance, for example, reads ~100 MB instead of 1.46 GB. Set `R_OBJECT_RESIDENCY=off` to load full mip chains. For static-camera videos, feedback is gathered once for visible parts and remaining parts load in full.
@@ -127,7 +128,7 @@ By default, checkouts, builds, and state directories on the same machine share d
 - **Calibration images:** Calibration runs only write `studio.png` and `r-object.png` by default. `diff.png` and `side-by-side.png` are generated only when `R_OBJECT_DIFF_IMAGES=1` (always enabled for `r-object compare`), or on demand with `python tools/analysis/side_by_side.py <experiment or dir>`.
 - **Keeping snapshots:** `python tools/keep.py <tag> [filter]` saves `r-object.png` and `background.png` as hard links named `<tag>.png` / `<tag>-background.png`, which take zero extra disk space until overwritten.
 - **Unchanged writes:** Rewriting a file with identical bytes updates its timestamp without rewriting disk blocks, so its hard links stay intact. Fast PNG outputs use adaptive row filtering (23–37% smaller than the Up filter for ~1 ms extra per image).
-- **Cleanup (`r-object clean`):** Deduplicates identical files within each category (`out/` PNGs, downloaded assets including shared state dirs, Studio captures, and decoded material packs; never linking captures against `out/`). Flags:
+- **Cleanup (`r-object clean`):** Deduplicates identical files within each category (`out/` PNGs, downloaded assets including shared state dirs, Studio captures, and decoded material packs; never linking captures against `out/`). Files written in the last 10 minutes are left alone, and so is a file that changes while the command runs: copies are compared byte for byte as they are linked. Flags:
   - `--dry-run`: report savings without changing files.
   - `--older-than <days>`: delete `diff.png` and `side-by-side.png` under `out/` older than `<days>`.
   - `--out <dir>`: target a different output directory.

@@ -31,11 +31,11 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Mesh, MeshError> {
 		b"2.00" => decode_v2_v3(body, None),
 		b"3.00" => decode_v2_v3(body, Some(0)),
 		b"3.01" => decode_v2_v3(body, Some(1)),
-		b"4.00" => decode_v4_v5(body, MeshFormat::V4 { minor: 0 }),
-		b"4.01" => decode_v4_v5(body, MeshFormat::V4 { minor: 1 }),
-		b"5.00" => decode_v4_v5(body, MeshFormat::V5),
-		b"6.00" => chunked::decode(body, 6),
-		_ => chunked::decode(body, 7),
+		b"4.00" => decode_v4_v5(body, MeshFormat::V4 { minor: 0 }, skinning::NAME_LIMITS),
+		b"4.01" => decode_v4_v5(body, MeshFormat::V4 { minor: 1 }, skinning::NAME_LIMITS),
+		b"5.00" => decode_v4_v5(body, MeshFormat::V5, skinning::NAME_LIMITS),
+		b"6.00" => chunked::decode(body, 6, skinning::NAME_LIMITS),
+		_ => chunked::decode(body, 7, skinning::NAME_LIMITS),
 	}
 }
 
@@ -119,7 +119,7 @@ fn decode_v2_v3(body: &[u8], lod_minor: Option<u8>) -> Result<Mesh, MeshError> {
 
 /// Versions 4.00, 4.01 and 5.00 (4.01 differs from 4.00 only in the version line; the header's
 /// last byte is padding that some 4.01 writers leave uninitialised).
-fn decode_v4_v5(body: &[u8], format: MeshFormat) -> Result<Mesh, MeshError> {
+fn decode_v4_v5(body: &[u8], format: MeshFormat, limits: skinning::NameLimits) -> Result<Mesh, MeshError> {
 	let mut reader = Reader::new(body);
 	let header_size = reader.u16("header size")? as usize;
 	let lod_type = reader.u16("LOD type")?;
@@ -158,7 +158,7 @@ fn decode_v4_v5(body: &[u8], format: MeshFormat) -> Result<Mesh, MeshError> {
 	let face_count = face_count_u32(face_count)?;
 	check_indices(&mesh.indices, vertex_count)?;
 	mesh.lods = lods_from_offsets(&offsets, face_count)?;
-	mesh.skinning = skinning::build(RawSkinning { envelopes, bones, names, subsets }, vertex_count)?;
+	mesh.skinning = skinning::build(RawSkinning { envelopes, bones, names, subsets }, vertex_count, limits)?;
 	Ok(mesh)
 }
 
@@ -230,5 +230,63 @@ impl Vec3Iter<'_> {
 
 	fn has_more(&self) -> bool {
 		self.rest.contains('[')
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use skinning::NameLimits;
+
+	fn skinned(major: u8, offsets: &[u32], names: &[u8], limits: NameLimits) -> Result<Mesh, MeshError> {
+		let mut bones = vec![0; BONE_SIZE * offsets.len()];
+		for (record, offset) in bones.chunks_exact_mut(BONE_SIZE).zip(offsets) {
+			record[..4].copy_from_slice(&offset.to_le_bytes());
+		}
+		let size = (names.len() as u32).to_le_bytes();
+		if major == 4 {
+			let mut body = vec![0; 24];
+			body[0] = 24;
+			body[14..16].copy_from_slice(&(offsets.len() as u16).to_le_bytes());
+			body[16..20].copy_from_slice(&size);
+			body.extend(bones);
+			body.extend(names);
+			return decode_v4_v5(&body, MeshFormat::V4 { minor: 0 }, limits);
+		}
+
+		let mut skin = vec![0; 4]; // No envelopes.
+		skin.extend((offsets.len() as u32).to_le_bytes());
+		skin.extend(bones);
+		skin.extend(size);
+		skin.extend(names);
+		skin.extend(0u32.to_le_bytes()); // No subsets.
+		let mut body = Vec::new();
+		for (kind, data) in [(b"COREMESH", &[0u8; 8][..]), (b"SKINNING", skin.as_slice())] {
+			body.extend(kind);
+			body.extend(1u32.to_le_bytes());
+			body.extend((data.len() as u32).to_le_bytes());
+			body.extend(data);
+		}
+		chunked::decode(&body, major, limits)
+	}
+
+	#[test]
+	fn skinning_name_limits() {
+		for major in [4, 7] {
+			let read = |offsets: &[u32], names: &[u8], per_name, total| {
+				skinned(major, offsets, names, NameLimits { per_name, total })
+			};
+			let mesh = read(&[0; 16], b"Root\0extra", 4, 64).unwrap();
+			assert!(mesh.skinning.unwrap().bones.iter().all(|bone| bone.name == "Root"));
+			assert!(matches!(read(&[0; 16], b"Root", 4, 63), Err(MeshError::Invalid(_))));
+			assert!(matches!(read(&[0], b"Roots", 4, 64), Err(MeshError::Invalid(_))));
+
+			let mesh = read(&[0, 1], b"A\xff", 4, 7).unwrap();
+			let bones = mesh.skinning.unwrap().bones;
+			assert_eq!(bones[0].name, "A\u{fffd}");
+			assert_eq!(bones[1].name, "\u{fffd}");
+			assert!(matches!(read(&[0, 1], b"A\xff", 4, 6), Err(MeshError::Invalid(_))));
+			assert!(matches!(read(&[0], b"A\xff", 3, 7), Err(MeshError::Invalid(_))));
+		}
 	}
 }

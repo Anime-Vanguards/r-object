@@ -1,7 +1,7 @@
 //! A render job: what to load, which views to draw, where to write them. The CLI runs jobs in
 //! process; the render service runs many at once against one warm renderer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -15,9 +15,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::lint::{Motion, Weightless};
 use crate::output;
-use crate::render::camera::{CameraSpec, default_fov};
-use crate::render::{Background, RenderStats, Renderer, ViewRequest};
+use crate::render::camera::CameraSpec;
+use crate::render::{RenderStats, Renderer, ViewRequest};
+#[cfg(test)]
+use crate::render::Background;
 use crate::scene::{self, Scene};
+
+#[doc(hidden)]
+pub use r_object_scene::job::in_scene;
+pub use in_scene::{NamedView, preset_views};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +100,19 @@ pub struct Job {
 	/// Leave out every BillboardGui, the labels a game floats over its world (`--no-billboards`).
 	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
 	pub no_billboards: bool,
+	/// For tests and boards: where these parts' material textures start, which Roblox draws at random (`--texture-starts`).
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub texture_starts: Vec<TextureStart>,
+}
+
+/// Where one part's material textures start ([`Job::texture_starts`]).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TextureStart {
+	/// The part's position. Every part within a thousandth of a stud of it starts there.
+	pub at: [f32; 3],
+	/// Which of the 64 starts Roblox draws from (0-63, in order, render::materials), right and down.
+	pub start: [u8; 2],
 }
 
 /// How much of an instance a view shows (`--alone`): its parts' pixels in the view, and drawn with nothing else.
@@ -127,14 +146,6 @@ impl MapSetting {
 			_ => bail!("--map-origin takes x,y,z or x,y,z,yaw (got {} numbers)", numbers.len()),
 		}
 	}
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NamedView {
-	pub name: String,
-	#[serde(flatten)]
-	pub view: ViewRequest,
 }
 
 fn default_views() -> Vec<NamedView> {
@@ -213,41 +224,6 @@ fn ids_png(ids: &[u32]) -> Vec<u8> {
 /// bytes in red, green, blue and alpha, low byte first.
 fn depth_png(depth: &[f32]) -> Vec<u8> {
 	depth.iter().flat_map(|depth| depth.to_le_bytes()).collect()
-}
-
-/// Named camera presets: `front`, `back`, `left`, `right`, `top`, `bottom`, `iso`, `default`,
-/// and `turntable:N` (N views around the model).
-pub fn preset_views(spec: &str, width: u32, height: u32, background: Background, fov: Option<f32>) -> Result<Vec<NamedView>> {
-	let mut views = Vec::new();
-	let orbit = |yaw: f32, pitch: f32| CameraSpec::Orbit { yaw, pitch, distance: None, padding: 0.08, target: None, fov: fov.unwrap_or_else(default_fov) };
-	for name in spec.split(',').map(str::trim).filter(|name| !name.is_empty()) {
-		let mut push = |name: String, camera: CameraSpec| {
-			views.push(NamedView { name, view: ViewRequest { width, height, camera, background, ..Default::default() } });
-		};
-		match name {
-			"front" => push(name.into(), orbit(0.0, 0.0)),
-			"back" => push(name.into(), orbit(180.0, 0.0)),
-			"right" => push(name.into(), orbit(90.0, 0.0)),
-			"left" => push(name.into(), orbit(-90.0, 0.0)),
-			"top" => push(name.into(), orbit(0.0, 89.9)),
-			"bottom" => push(name.into(), orbit(0.0, -89.9)),
-			"iso" => push(name.into(), orbit(45.0, 35.264)),
-			"default" | "render" => push(name.into(), orbit(30.0, 20.0)),
-			"current" => push(name.into(), CameraSpec::Current),
-			other => {
-				if let Some(count) = other.strip_prefix("turntable:").or_else(|| other.strip_prefix("turntable")) {
-					let count: u32 = if count.is_empty() { 8 } else { count.parse().context("turntable:N")? };
-					for index in 0..count.max(1) {
-						let yaw = index as f32 * 360.0 / count.max(1) as f32;
-						push(format!("turntable-{index:02}"), orbit(yaw, 20.0));
-					}
-				} else {
-					bail!("unknown view {other:?} (front, back, left, right, top, bottom, iso, default, current, turntable:N)");
-				}
-			}
-		}
-	}
-	Ok(views)
 }
 
 /// What a place lends another scene: its MaterialService and its Lighting, as the environment it
@@ -635,7 +611,7 @@ impl SceneCache {
 			crate::render::run_test_read_hook(path);
 			let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
 			let verified = snapshot.verify_read(path, &bytes);
-			let document = scene::load::read_bytes(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+			let document = scene::load::read_settings(&bytes).with_context(|| format!("parsing {}", path.display()))?;
 			let place = Arc::new(PlaceSettings { materials: scene::extract::materials(&document), environment: scene::extract::environment(&document), lighting: scene::load::LightingCopy::of(&document) });
 			if verified {
 				let mut places = self.places.lock();
@@ -743,8 +719,7 @@ pub(crate) fn input_bytes(renderer: &Renderer, input: &str) -> Result<Vec<u8>> {
 	if path.is_file() {
 		return std::fs::read(path).with_context(|| format!("reading {}", path.display()));
 	}
-	let uri = if input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{input}") } else { input.to_string() };
-	let fetched = renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
+	let fetched = renderer.assets.fetch(&r_object_assets::typed_uri(input)).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
 	Ok(fetched.bytes.to_vec())
 }
 
@@ -772,6 +747,16 @@ fn render_in_groups(renderer: &Renderer, scene: &Scene, requests: &[ViewRequest]
 	Ok((images, stats.unwrap_or_default()))
 }
 
+/// Adds the lines of `more` that `lines` has not, each once, in their order.
+fn add_new(lines: &mut Vec<String>, more: Vec<String>) {
+	if more.is_empty() {
+		return;
+	}
+	let mut seen: HashSet<&str> = lines.iter().map(String::as_str).collect();
+	let new: Vec<bool> = more.iter().map(|line| seen.insert(line)).collect();
+	lines.extend(more.into_iter().zip(new).filter_map(|(line, new)| new.then_some(line)));
+}
+
 /// Adds a further draw's stats to a job's: the first as they are, the next ones' times and counts added up.
 fn add_stats(stats: &mut Option<RenderStats>, more: RenderStats) {
 	match stats.as_mut() {
@@ -795,16 +780,8 @@ fn add_stats(stats: &mut Option<RenderStats>, more: RenderStats) {
 			stats.gui_ms += more.gui_ms;
 			stats.particles += more.particles;
 			stats.untrusted_stamp_hashes = stats.untrusted_stamp_hashes.max(more.untrusted_stamp_hashes);
-			for missing in more.missing {
-				if !stats.missing.contains(&missing) {
-					stats.missing.push(missing);
-				}
-			}
-			for warning in more.warnings {
-				if !stats.warnings.contains(&warning) {
-					stats.warnings.push(warning);
-				}
-			}
+			add_new(&mut stats.missing, more.missing);
+			add_new(&mut stats.warnings, more.warnings);
 			stats.gui_report.merge(&more.gui_report);
 		}
 	}
@@ -965,6 +942,32 @@ fn without_billboards(scene: Arc<Scene>) -> Arc<Scene> {
 	Arc::new(scene)
 }
 
+/// `--texture-starts`: the scene with these parts' textures starting where they say, the others where they did. A start that no part
+/// is at is refused: a board would judge a picture without it.
+fn with_texture_starts(scene: Arc<Scene>, starts: &[TextureStart]) -> Result<Arc<Scene>> {
+	if starts.is_empty() {
+		return Ok(scene);
+	}
+	let mut scene = scene.as_ref().clone();
+	for TextureStart { at, start } in starts {
+		if start.iter().any(|&place| place > 63) {
+			bail!("texture starts: {start:?} isn't two of the places 0 to 63");
+		}
+		let mut found = false;
+		for part in &mut scene.parts {
+			if Vec3::from(part.cframe.translation).distance(Vec3::from(*at)) <= 1e-3 {
+				let part = Arc::make_mut(part);
+				part.seed = crate::render::materials::seed_with_start(part.seed, *start);
+				found = true;
+			}
+		}
+		if !found {
+			bail!("texture starts: no part is at {at:?}");
+		}
+	}
+	Ok(Arc::new(scene))
+}
+
 fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option<&crate::budget::GpuGate>) -> Result<JobResult> {
 	let start = Instant::now();
 	let mut timings = Timings::default();
@@ -988,13 +991,8 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 	let (scene, cached) = if playback.is_some() || job.map.is_some() || job.cost.is_some() {
 		// every such job has a document of its own: its parse and scene within the machine's free memory, as one load
 		let _budget = crate::budget::reserve(std::fs::metadata(path).map(|metadata| metadata.len()).unwrap_or(0));
-		let mut document = if path.is_file() {
-			scene::load::read_file(path)?
-		} else {
-			let uri = if job.input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", job.input) } else { job.input.clone() };
-			let fetched = renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", job.input))?;
-			scene::load::read_bytes(&fetched.bytes)?
-		};
+		let bytes = input_bytes(renderer, &job.input)?;
+		let mut document = scene::load::read_bytes_as(&bytes, playback.as_ref().is_some_and(|playback| playback.play)).with_context(|| format!("parsing {}", job.input))?;
 		document.keep_invisible = job.collision.is_some();
 		if let Some(select) = &job.select {
 			document.select(select)?;
@@ -1012,9 +1010,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 			&& let Some(tl) = &options.timeline
 		{
 			if let Some(playback) = &playback {
-				document.play = playback.play;
-				document.scripted = playback.scripted;
-				document.salt = playback.salt.clone();
+				playback.played_on(&mut document);
 				lent_lighting = scenes.give_lighting(&mut document, playback, lighting_from)?;
 			}
 			let lighting_from = lighting_from.filter(|_| !lent_lighting);
@@ -1038,7 +1034,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 			let cost = crate::cost::timeline::run(
 				renderer,
 				&mut document,
-				playback.as_ref(),
+				playback,
 				options,
 				tl,
 				&job.views,
@@ -1061,7 +1057,8 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 				guis: Default::default(),
 				weightless: Motion::default().weightless(),
 				cost: Some(cost),
-				warnings: Vec::new(),
+				// (what reading the file and its playback had to say: a recording in a newer format)
+				warnings: document.notes.clone(),
 				timings,
 			};
 			output::write_json_atomic(&out.join("summary.json"), &result, true)?;
@@ -1072,9 +1069,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 				if job.cost.is_none() && scenes.frame_by_frame(path) {
 					crate::say(&format!("{FRAME_BY_FRAME} stills of {}'s playback in {} s: `r-object video --times a,b,c --format png` draws moments from one load, about a third of the time each", path.display(), STILL_WINDOW.as_secs()));
 				}
-				document.play = playback.play;
-				document.scripted = playback.scripted;
-				document.salt = playback.salt.clone();
+				playback.played_on(&mut document);
 				lent_lighting = scenes.give_lighting(&mut document, playback, lighting_from)?;
 				let scene = if job.cost.is_some() {
 					let resolved = playback.resolve(&document)?;
@@ -1101,8 +1096,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 		input_untrusted += usize::from(untrusted);
 		(scene, cached)
 	} else {
-		let uri = if job.input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", job.input) } else { job.input.clone() };
-		let fetched = renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", job.input))?;
+		let fetched = renderer.assets.fetch(&r_object_assets::typed_uri(&job.input)).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", job.input))?;
 		let mut document = scene::load::read_bytes(&fetched.bytes)?;
 		document.keep_invisible = job.collision.is_some();
 		if let Some(select) = &job.select {
@@ -1134,6 +1128,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 		None => scene,
 	};
 	let scene = if job.no_billboards { without_billboards(scene) } else { scene };
+	let scene = with_texture_starts(scene, &job.texture_starts)?;
 	timings.load_ms = start.elapsed().as_secs_f64() * 1000.0;
 	timings.scene_cached = cached;
 
@@ -1167,7 +1162,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 			let warming = (!cached).then(|| {
 				scope.spawn(|| {
 					let start = Instant::now();
-					renderer.assets.warm(&crate::render::downloads(&scene));
+					renderer.assets.warm(&crate::render::view_downloads(&scene));
 					start.elapsed().as_secs_f64() * 1000.0
 				})
 			});
@@ -1325,8 +1320,7 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 				let mut document = if path.is_file() {
 					scene::load::read_file(path)?
 				} else {
-					let uri = if job.input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", job.input) } else { job.input.clone() };
-					scene::load::read_bytes(&renderer.assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{}: {error}", job.input))?.bytes)?
+					scene::load::read_bytes(&renderer.assets.fetch(&r_object_assets::typed_uri(&job.input)).map_err(|error| anyhow::anyhow!("{}: {error}", job.input))?.bytes)?
 				};
 				if let Some(select) = &job.select {
 					document.select(select)?;
@@ -1336,7 +1330,9 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 				}
 				Ok(document)
 			};
-			let reload: Option<&dyn Fn() -> Result<scene::load::Document>> = (playback.is_none() && job.map.is_none()).then_some(&reload as _);
+			// (nor under a view of the scene that a trial would not have)
+			let plain = playback.is_none() && job.map.is_none() && job.collision.is_none() && !job.no_billboards && job.texture_starts.is_empty();
+			let reload: Option<&dyn Fn() -> Result<scene::load::Document>> = plain.then_some(&reload as _);
 			Some(crate::cost::run(renderer, &scene, document, options, &job.views, &shots, &out, gpu, reload, &job.input, lent)?)
 		}
 		_ => None,
@@ -1366,6 +1362,42 @@ fn run_admitted(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option
 mod tests {
 	use super::*;
 	use std::time::SystemTime;
+
+	/// A job of no input with every field at its default, for a test to set those it is about.
+	fn default_job() -> Job {
+		serde_json::from_value(serde_json::json!({ "input": "" })).unwrap()
+	}
+
+	/// `--texture-starts` moves the textures of the part it names and of no other, to the start it names, leaves the loaded scene as it was,
+	/// and refuses a start that no part is at or that Roblox doesn't draw.
+	#[test]
+	fn texture_starts_move_the_named_part_alone() {
+		use crate::render::materials::{built_in_textures, noise_start, texture_start};
+		let mut model = crate::scene::build::ModelBuilder::new("Slabs");
+		for (name, x) in [("Left", -4.0), ("Right", 4.0)] {
+			let cframe = glam::Affine3A::from_translation(Vec3::new(x, 1.0, 0.0));
+			model.part(&crate::scene::build::PartSpec { name: name.into(), material: 896, cframe, size: Vec3::splat(3.0), ..Default::default() });
+		}
+		let loaded = Arc::new(scene::extract::extract(&model.into_document()));
+		let named = |at: [f32; 3], start: [u8; 2]| [TextureStart { at, start }];
+		let moved = with_texture_starts(loaded.clone(), &named([4.0, 1.0, 0.0], [63, 30])).unwrap();
+		// (what the renderer draws Rock from: where its texture and its noise start)
+		let rock = built_in_textures(896, true).unwrap();
+		let drawn = |scene: &Scene, x: f32| {
+			let part = scene.parts.iter().find(|part| part.cframe.translation.x == x).unwrap();
+			(texture_start(&rock, part.size.to_array(), part.seed), noise_start(&rock, part.size.to_array(), part.seed))
+		};
+		let (texture, noise) = drawn(&moved, 4.0);
+		assert_eq!(texture, [1.49125 * 3.0, 0.11137 * 3.0]);
+		assert_eq!(noise, texture.map(|start| start * 0.045));
+		assert_eq!(drawn(&moved, -4.0), drawn(&loaded, -4.0));
+		assert_ne!(drawn(&moved, 4.0), drawn(&loaded, 4.0));
+		assert!(Arc::ptr_eq(&with_texture_starts(loaded.clone(), &[]).unwrap(), &loaded));
+		for (at, start, why) in [([4.0, 2.0, 0.0], [0, 0], "no part is at"), ([4.0, 1.0, 0.0], [64, 0], "places 0 to 63")] {
+			let refused = with_texture_starts(loaded.clone(), &named(at, start)).unwrap_err().to_string();
+			assert!(refused.contains(why), "{refused}");
+		}
+	}
 
 	/// `--no-billboards` leaves out a scene's BillboardGuis and keeps its SurfaceGuis.
 	#[test]
@@ -1463,25 +1495,10 @@ mod tests {
 			let camera = CameraSpec::LookAt { eye: [0.0, 0.0, -9.0], target: [0.0; 3], fov: 50.0 };
 			Job {
 				input: input.display().to_string(),
-				select: None,
 				out: Some(state.join(name)),
 				views: vec![NamedView { name: "front".into(), view: ViewRequest { width: 96, height: 96, camera, ..Default::default() } }],
-				no_png: false,
-				compact_png: false,
-				materials_from: None,
-				lighting_from: None,
-				playback: None,
-				playback_file: None,
-				playback_overlay: None,
-				playback_time: None,
-				frame: None,
-				focus: None,
-				collision: None,
-				map: None,
-				cost: None,
 				relative_to: relative_to.map(Path::to_path_buf),
-				alone: None,
-				no_billboards: false,
+				..default_job()
 			}
 		};
 		let gpu = crate::render::test_gpu();
@@ -1569,25 +1586,10 @@ mod tests {
 			let camera = CameraSpec::LookAt { eye: [0.0, 1.0, -10.0], target: [0.0; 3], fov: 50.0 };
 			let job = Job {
 				input: input.display().to_string(),
-				select: None,
 				out: Some(state.join(format!("{name}-{}", if collision.is_some() { "collision" } else { "plain" }))),
 				views: vec![NamedView { name: "front".into(), view: ViewRequest { width: 64, height: 64, camera, ..Default::default() } }],
-				no_png: false,
-				compact_png: false,
-				materials_from: None,
-				lighting_from: None,
-				playback: None,
-				playback_file: None,
-				playback_overlay: None,
-				playback_time: None,
-				frame: None,
-				focus: None,
 				collision,
-				map: None,
-				cost: None,
-				relative_to: None,
-				alone: None,
-				no_billboards: false,
+				..default_job()
 			};
 			let result = run(&renderer, &scenes, &job).unwrap();
 			(result.parts, std::fs::read(result.views[0].file.as_ref().unwrap()).unwrap())
@@ -1620,25 +1622,11 @@ mod tests {
 		let view = |name: &str, z: f32| NamedView { name: name.into(), view: ViewRequest { width: 96, height: 96, ids: true, camera: CameraSpec::LookAt { eye: [0.0, 0.0, z], target: [0.0; 3], fov: 40.0 }, ..Default::default() } };
 		let job = |alone: &str| Job {
 			input: input.display().to_string(),
-			select: None,
 			out: Some(state.join("out")),
 			views: vec![view("front", -12.0), view("back", 12.0)],
 			no_png: true,
-			compact_png: false,
-			materials_from: None,
-			lighting_from: None,
-			playback: None,
-			playback_file: None,
-			playback_overlay: None,
-			playback_time: None,
-			frame: None,
-			focus: None,
-			collision: None,
-			map: None,
-			cost: None,
-			relative_to: None,
 			alone: Some(alone.into()),
-			no_billboards: false,
+			..default_job()
 		};
 		let result = run(&renderer, &SceneCache::default(), &job("Model.Subject")).unwrap();
 		let [front, back] = [result.views[0].alone.unwrap(), result.views[1].alone.unwrap()];
@@ -1721,28 +1709,13 @@ mod tests {
 		let render_model = |model: &Path, out: PathBuf| -> Vec<u8> {
 			let job = Job {
 				input: model.display().to_string(),
-				select: None,
 				out: Some(out),
 				views: vec![NamedView {
 					name: "front".into(),
 					view: ViewRequest { width: 96, height: 96, background: Background::Color([0.0, 0.0, 0.0]), ..Default::default() },
 				}],
-				no_png: false,
-				compact_png: false,
-				materials_from: None,
-				lighting_from: None,
-				playback: None,
-				playback_file: None,
-				playback_overlay: None,
-				playback_time: None,
 				frame: Some([[-8.0, -8.0, -1.0], [8.0, 8.0, 1.0]]),
-				focus: None,
-				collision: None,
-				map: None,
-				cost: None,
-				relative_to: None,
-				alone: None,
-				no_billboards: false,
+				..default_job()
 			};
 			let result = run(&renderer, &scenes, &job).unwrap();
 			std::fs::read(result.views[0].file.as_ref().unwrap()).unwrap()
@@ -1926,7 +1899,6 @@ mod tests {
 		};
 		let job = Job {
 			input: rbxm.display().to_string(),
-			select: None,
 			out: Some(state.join("out")),
 			views: vec![NamedView {
 				name: "front".into(),
@@ -1940,25 +1912,34 @@ mod tests {
 				},
 			}],
 			no_png: true,
-			compact_png: false,
-			materials_from: None,
-			lighting_from: None,
-			map: None,
-			playback: None,
 			playback_file: Some(playback_path),
-			playback_overlay: None,
-			playback_time: None,
-			alone: None,
-			no_billboards: false,
-			collision: None,
 			cost: Some(std::mem::take(&mut cost)),
-			relative_to: None,
-			focus: None,
-			frame: None,
+			..default_job()
 		};
 		let err = run(&renderer, &scenes, &job).expect_err("--edits with playbackFile must not silently reload bare file without playback");
 		assert!(err.to_string().contains("not a playback"), "unexpected error: {err:#}");
 		let _ = std::fs::remove_dir_all(&state);
+	}
+
+	/// A cost over a timeline says that the recording is in a newer format, as a still's does
+	#[test]
+	fn timeline_warns_of_a_recording_in_a_newer_format() {
+		let temp = std::env::temp_dir().join(format!("r-object-timeline-format-{}", std::process::id()));
+		std::fs::create_dir_all(&temp).unwrap();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(temp.join("cache")) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let mut model = crate::scene::build::ModelBuilder::new("Recorded");
+		model.part(&crate::scene::build::PartSpec { name: "Wall".into(), ..Default::default() });
+		let input = temp.join("recorded.rbxm");
+		std::fs::write(&input, model.to_rbxm().unwrap()).unwrap();
+		for timeline in [None, Some(crate::cost::timeline::TimelineOptions { times: Some(vec![0.0, 0.5]), ..Default::default() })] {
+			let mut job: Job = serde_json::from_value(serde_json::json!({ "input": input, "out": temp.join("out"), "noPng": true, "playback": { "play": true, "playbackVersion": 99 } })).unwrap();
+			let shown = format!("timeline: {}", timeline.is_some());
+			job.cost = Some(crate::cost::CostOptions { no_images: true, timeline, ..Default::default() });
+			let warnings = run(&renderer, &SceneCache::default(), &job).unwrap().warnings;
+			assert_eq!(warnings.iter().filter(|warning| warning.contains("update r-object")).count(), 1, "{shown}: {warnings:?}");
+		}
+		let _ = std::fs::remove_dir_all(&temp);
 	}
 
 	/// Jobs that ask for a draw under way take its images, a job on other views draws beside it, nothing
@@ -1978,11 +1959,7 @@ mod tests {
 		// what a draw does: counts itself, then waits for `waiting` jobs to wait for it
 		let draw = |mark: usize, waiting: usize| -> Result<Drawn> {
 			draws.fetch_add(1, Ordering::SeqCst);
-			let start = Instant::now();
-			while drawing.waiting.load(Ordering::SeqCst) < waiting {
-				assert!(start.elapsed() < Duration::from_secs(20), "{waiting} jobs never waited for the draw");
-				std::thread::sleep(Duration::from_millis(2));
-			}
+			crate::testing::until("the jobs that wait for the draw", || drawing.waiting.load(Ordering::SeqCst) >= waiting);
 			Ok(drawn(mark))
 		};
 		let under_way = || drawing.draws.lock().len();
@@ -2145,25 +2122,10 @@ mod tests {
 		};
 		let job = |out: &str, views: std::ops::Range<usize>| Job {
 			input: input.display().to_string(),
-			select: None,
 			out: Some(state.join(out)),
 			views: views.map(view).collect(),
-			no_png: false,
-			compact_png: false,
-			materials_from: None,
-			lighting_from: None,
-			playback: None,
-			playback_file: None,
-			playback_overlay: None,
-			playback_time: None,
-			frame: None,
-			focus: None,
-			collision: None,
-			map: None,
-			cost: None,
-			relative_to: None,
 			alone: Some("Model.Block".into()),
-			no_billboards: false,
+			..default_job()
 		};
 		assert!(VIEWS > view_window(VIEWS), "the long job draws in windows");
 		let scenes = SceneCache::default();
@@ -2215,25 +2177,9 @@ mod tests {
 		let out = state.join("out");
 		let job = Job {
 			input: input.display().to_string(),
-			select: None,
 			out: Some(out.clone()),
 			views: vec![NamedView { name: "front".into(), view: ViewRequest { width, height, ids: true, bloom: false, camera: CameraSpec::LookAt { eye: eye.to_array(), target: aim.to_array(), fov }, ..Default::default() } }],
-			no_png: false,
-			compact_png: false,
-			materials_from: None,
-			lighting_from: None,
-			playback: None,
-			playback_file: None,
-			playback_overlay: None,
-			playback_time: None,
-			frame: None,
-			focus: None,
-			collision: None,
-			map: None,
-			cost: None,
-			relative_to: None,
-			alone: None,
-			no_billboards: false,
+			..default_job()
 		};
 		let result = run(&renderer, &SceneCache::default(), &job).unwrap();
 		assert_eq!(result.views[0].depth_file.as_deref(), Some(out.join("front.depth.png").as_path()));
@@ -2414,6 +2360,18 @@ mod tests {
 			)
 		});
 		assert_eq!(written.unwrap(), (0..10).map(|i| i * 2).collect::<Vec<_>>());
+	}
+
+	/// The views of a job of several draws list what they miss and warn of once each, in the order met.
+	#[test]
+	fn stats_of_further_draws_add_only_new_lines() {
+		let lines = |lines: &[&str]| lines.iter().map(|line| line.to_string()).collect::<Vec<_>>();
+		let mut stats = None;
+		for (missing, warnings) in [(vec!["b", "a"], vec![]), (vec!["a", "c", "c"], vec!["x"]), (vec![], vec!["y", "x"]), (vec!["d", "b"], vec![])] {
+			add_stats(&mut stats, RenderStats { missing: lines(&missing), warnings: lines(&warnings), ..Default::default() });
+		}
+		let stats = stats.unwrap();
+		assert_eq!((stats.missing, stats.warnings), (lines(&["b", "a", "c", "d"]), lines(&["x", "y"])));
 	}
 
 	/// `ViewRequest::layers_only` is internal to cost passes and cannot be enabled via JSON input.

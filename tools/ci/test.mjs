@@ -7,8 +7,11 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { depsCrate, depsManifest } from "./deps-crate.mjs";
+import { hostLock, lockedPackages, otherVersions } from "./host-lock.mjs";
 import { refresh, testSeconds } from "./refresh-weights.mjs";
 import { RUN_MS, chunks, parseTestList, readWeights, run, shares, unmeasured } from "./test-shard.mjs";
+import { builtLines, calls, cratesOf, webCalls } from "./web-calls.mjs";
 
 const WORKFLOW = fs.readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8").replace(/\r\n/g, "\n");
 const binary = path.resolve("target/release/deps/r-object-0123abcd.exe");
@@ -135,7 +138,7 @@ test("with R_OBJECT_TEST_LOG_DIR set, each command writes its results to a log o
 	try {
 		const { calls, spawn } = fakeSpawn("a: test\nb: test\n");
 		assert.equal(run(["0", "1", binary, "--test-threads=1"], { spawn, log: () => {}, weights: new Map(), env: { R_OBJECT_TEST_LOG_DIR: dir } }), 0);
-		assert.deepEqual(calls[1], ["--exact", "--test-threads=1", "--logfile", `${dir}/0-0.log`, "a", "b"]);
+		assert.deepEqual(calls[1], ["--exact", "--test-threads=1", "--logfile", `${dir}/r-object-0-0.log`, "a", "b"]);
 		const { calls: plain, spawn: plainSpawn } = fakeSpawn("a: test\n");
 		run(["0", "1", binary], { spawn: plainSpawn, log: () => {}, weights: new Map(), env: {} });
 		assert.ok(!plain[1].includes("--logfile"));
@@ -162,9 +165,9 @@ test("the entry starts the test binary and exits with the runner's code, never 0
 	assert.match(bad.stderr, /shard index/);
 });
 
-test("the workflow runs six library jobs through the entry, each building only the library's test binary", () => {
+test("the workflow runs six library jobs through the entry, each building only the library's test binaries", () => {
 	assert.match(WORKFLOW, /part: \[1, 2, 3, 4, 5, 6\]/);
-	assert.match(WORKFLOW, /cargo test --release --locked --no-fail-fast -p r-object --lib --config "target\.x86_64-pc-windows-msvc\.runner=\['node','\$entry','\$\{\{ strategy\.job-index \}\}','\$\{\{ strategy\.job-total \}\}'\]" -- --test-threads=1/);
+	assert.match(WORKFLOW, /cargo test --release --locked --no-fail-fast --lib --config "target\.x86_64-pc-windows-msvc\.runner=\['node','\$entry','\$\{\{ strategy\.job-index \}\}','\$\{\{ strategy\.job-total \}\}'\]" -- --test-threads=1/);
 	assert.match(WORKFLOW, /\$entry = \(Resolve-Path tools\/ci\/test-entry\.mjs\)\.Path\.Replace\('\\', '\/'\)/);
 	// everything else of r-object's runs in the targets job: the binary's and the integration tests, the doc tests, the examples
 	assert.match(WORKFLOW, /cargo test --release --locked --no-fail-fast -p r-object --bins --test '\*' -- --test-threads=1/);
@@ -200,4 +203,105 @@ test("the resource budgets run once, at the end of the targets job, on an r-obje
 	assert.doesNotMatch(budgets + figures, /actions\/cache|CARGO_|RUSTFLAGS/);
 	assert.match(figures, /uses: actions\/upload-artifact@[0-9a-f]{40} /);
 	assert.match(figures, /path: \$\{\{ runner\.temp \}\}\/resource-figures\n/);
+});
+
+test("crates/r-object-deps names every outside library as the workspace's manifests do now", () => {
+	assert.equal(depsCrate(path.resolve(fileURLToPath(import.meta.url), "../../.."), true), undefined);
+});
+
+test("the library list takes the later version and all features of a library that two crates name, and hides what is internal", () => {
+	const files = {
+		"/w/Cargo.toml": '[workspace.dependencies]\nshared = { version = "1", features = ["a"] }\n',
+		"/w/top/Cargo.toml": 'version.workspace = true\n[dependencies]\nshared.workspace = true\n@@INTERNAL-BEGIN\nown = { git = "https://x/own", rev = "abc", optional = true }\n@@INTERNAL-END\npng = "0.18"\n[features]\n@@INTERNAL-BEGIN\ndefault = ["fast", "ours"]\nours = ["dep:own", "low/ours"]\n@@INTERNAL-END\n@@PUBLIC: default = []\nfast = []\n',
+		"/w/low/Cargo.toml": '[dependencies]\nshared = { workspace = true, features = ["b"] }\npng = "0.18.1"\n[dev-dependencies]\nonly-low-tests = "1"\n',
+	};
+	const outside = (name, req, more = {}) => ({ name, source: "registry+x", req, kind: null, rename: null, optional: false, uses_default_features: true, features: [], target: null, ...more });
+	const meta = {
+		workspace_root: "/w", workspace_default_members: ["top"],
+		packages: [
+			{ id: "top", name: "top", version: "1.2.3", edition: "2024", rust_version: "1.90", license: "GPL-2.0-or-later", manifest_path: "/w/top/Cargo.toml", features: { default: ["fast", "ours"], ours: ["dep:own", "low/ours"], fast: [] },
+				dependencies: [outside("shared", "^1", { features: ["a"] }), outside("own", "*", { source: "git+https://x/own?rev=abc", optional: true }), outside("png", "^0.18"), { ...outside("low", "*"), source: null }, outside("wgpu", "^27", { target: "cfg(windows)", uses_default_features: false })] },
+			{ id: "low", name: "low", manifest_path: "/w/low/Cargo.toml", features: {}, dependencies: [outside("shared", "^1", { features: ["a", "b"] }), outside("png", "^0.18.1"), outside("only-low-tests", "^1", { kind: "dev" })] },
+		],
+	};
+	// @@ stands for the start of a marker of the public export, which refuses a file that spells one out
+	const marks = (text) => text.replaceAll("@@", `# ${"OSS"}-`);
+	const text = depsManifest(meta, (file) => marks(files[file.replaceAll("\\", "/")]));
+	assert.equal(text.slice(text.indexOf("[package]")), marks(`[package]
+name = "top-deps"
+version.workspace = true
+edition = "2024"
+rust-version = "1.90"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+[features]
+@@INTERNAL-BEGIN
+default = ["fast", "ours"]
+ours = ["dep:own"]
+@@INTERNAL-END
+@@PUBLIC: default = []
+fast = []
+
+[dependencies]
+@@INTERNAL-BEGIN
+own = { git = "https://x/own", rev = "abc", optional = true }
+@@INTERNAL-END
+png = { version = "0.18.1" }
+shared = { workspace = true, features = ["b"] }
+
+[target.'cfg(windows)'.dependencies]
+wgpu = { version = "27", default-features = false }
+`));
+});
+
+test("the depending program's lock names crates.io for what is in vendor/, and nothing else changes", () => {
+	const entry = (name, version, source) => `[[package]]\nname = "${name}"\nversion = "${version}"\n${source ? `source = "${source}"\nchecksum = "00"\n` : ""}dependencies = [\n "ahash",\n]\n`;
+	const registry = "registry+https://github.com/rust-lang/crates.io-index";
+	const lock = ["# by cargo\nversion = 4\n", entry("r-object", "0.1.0"), entry("rbx_binary", "3.0.1"), entry("rbx_types", "3.2.0", registry)].join("\n");
+	const made = hostLock(lock.replaceAll("\n", "\r\n"), (name) => name.startsWith("rbx_"));
+	assert.equal(made, lock.replace('version = "3.0.1"\n', `version = "3.0.1"\nsource = "${registry}"\n`));
+	assert.deepEqual(lockedPackages(made).map(({ source }) => source), [null, registry, registry]);
+	// a version that the workspace doesn't have is named, the program's own package isn't
+	const host = `${made}\n${entry("host", "0.1.0")}`;
+	assert.deepEqual(otherVersions(lock, host, ["host"]), []);
+	assert.deepEqual(otherVersions(lock, host.replace("3.0.1", "3.1.0"), ["host"]), ["rbx_binary 3.1.0 is not a version of the workspace's Cargo.lock"]);
+});
+
+test("the program that depends on r-object is tested at the workspace's versions as its lock file has them, then with the newest", () => {
+	const locked = WORKFLOW.indexOf("node tools/ci/host-lock.mjs\n          cargo test --locked --manifest-path tests/host/Cargo.toml --lib\n");
+	assert.ok(locked > 0);
+	assert.ok(WORKFLOW.indexOf("cargo update --manifest-path tests/host/Cargo.toml") > locked);
+	// every crate of the workspace that has a folder in vendor/ is in the lock the tool reads
+	const names = lockedPackages(fs.readFileSync(new URL("../../Cargo.lock", import.meta.url), "utf8")).filter(({ source }) => !source).map(({ name }) => name);
+	for (const name of ["rbx_binary", "rbx_dom_weak"]) assert.ok(names.includes(name), name);
+});
+
+test("nothing the browser build is made of calls a clock or a thread that would end the page, but for the known places", () => {
+	const repo = path.resolve(fileURLToPath(import.meta.url), "../../..");
+	const { crates, files, wrong } = webCalls(repo);
+	assert.deepEqual(wrong, []);
+	// it reads what the viewer is built from: a file of each kind of crate, one inside another module, and no program's or test's
+	for (const file of ["r-object/src/render/mod.rs", "r-object/src/render/skinning/in_render.rs", "r-object/src/scene/made.rs", "r-object-assets/src/lib.rs", "r-object-image/src/dds.rs", "r-object-web/src/viewer.rs"]) assert.ok(files.includes(`crates/${file}`), file);
+	assert.deepEqual(files.filter((file) => /tests\.rs$|main\.rs$|studio\/calibrate|video\.rs$/.test(file)), []);
+	assert.ok(cratesOf(path.join(repo, "crates/r-object-web")).size >= 13);
+	for (const folder of ["r-object", "r-object-render", "r-object-web"]) assert.ok(crates.includes(`crates/${folder}`), folder);
+	// one more call in a file, and an exception nothing needs any more
+	assert.match(webCalls(repo, {}).wrong.join("\n"), /render\/pipelines\.rs: 1 calls that panic in a browser, 0 known: thread::scope \(line \d+\)/);
+	assert.match(webCalls(repo, { "crates/r-object-mesh/src/lib.rs": [1, ""], "crates/gone.rs": [1, ""] }).wrong.join("\n"), /r-object-mesh\/src\/lib\.rs: 0 calls .* lower it[^]*crates\/gone\.rs: has an exception/);
+});
+
+test("a call that would end the page is told from one that would not", () => {
+	const found = (text) => calls(text).map(([line, call]) => `${line} ${call}`);
+	assert.deepEqual(found("let a = std::thread::spawn(run);\nthread::sleep(wait);\nstd::thread::scope(|scope| {});\nlet b = SystemTime::now();"), ["1 thread::spawn", "2 thread::sleep", "3 thread::scope", "4 SystemTime::now"]);
+	assert.deepEqual(found("use std::time::Instant;\nuse std::time::{Duration, Instant};\nlet a = std::time::Instant::now();"), ["1 std::time::Instant", "2 use std::time::{Duration, Instant", "3 std::time::Instant"]);
+	assert.deepEqual(found("use web_time::Instant;\nuse std::time::Duration;\nlet a = Instant::now(); // not thread::spawn\nstd::thread::Builder::new();\nstd::thread::yield_now();"), []);
+	const parts = "fn a() {}\n#[cfg(test)]\nmod tests {\n\tfn b() {\n\t\tthread::spawn(run);\n\t}\n}\n#[cfg(not(target_arch = \"wasm32\"))]\n#[inline]\nfn c(\n\td: u32,\n) {\n\tthread::spawn(run);\n}\n#[cfg(test)]\nmod more;\nfn e() {\n\tthread::spawn(run);\n}";
+	assert.deepEqual(found(parts), ["18 thread::spawn"]);
+	assert.deepEqual(builtLines(parts).map(([line]) => line), [1, 17, 18, 19]);
 });

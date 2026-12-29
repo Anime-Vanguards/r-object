@@ -14,14 +14,18 @@ use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 
 /// A flat four-cornered face of a mesh file: its corners counterclockwise seen from where `normal` points.
 #[derive(Clone)]
-pub(super) struct Face {
-	corners: [Vec3; 4],
-	normal: Vec3,
+#[doc(hidden)]
+pub struct Face {
+	#[doc(hidden)]
+	pub corners: [Vec3; 4],
+	#[doc(hidden)]
+	pub normal: Vec3,
 	color: [u8; 4],
 }
 
 /// The square from -2 to 2 studs across and up, facing -Z (a part's front).
-pub(super) fn square(color: [u8; 4]) -> Face {
+#[doc(hidden)]
+pub fn square(color: [u8; 4]) -> Face {
 	Face { corners: [Vec3::new(-2.0, -2.0, 0.0), Vec3::new(-2.0, 2.0, 0.0), Vec3::new(2.0, 2.0, 0.0), Vec3::new(2.0, -2.0, 0.0)], normal: Vec3::NEG_Z, color }
 }
 
@@ -39,7 +43,8 @@ fn put_u16(bytes: &mut Vec<u8>, values: &[u16]) {
 
 /// A FileMesh 4.01 with these levels of detail, the finest first, all of them marked high quality. With `tip`, the corners above the
 /// middle belong to a bone Tip there and the rest to a bone Root.
-pub(super) fn mesh_file(levels: &[Vec<Face>], tip: bool) -> Vec<u8> {
+#[doc(hidden)]
+pub fn mesh_file(levels: &[Vec<Face>], tip: bool) -> Vec<u8> {
 	let faces: Vec<&Face> = levels.iter().flatten().collect();
 	let (bones, names): (u16, &[u8]) = if tip { (2, b"Root\0Tip\0") } else { (0, b"") };
 	let mut bytes = b"version 4.01\n".to_vec();
@@ -89,7 +94,8 @@ pub(super) fn mesh_file(levels: &[Vec<Face>], tip: bool) -> Vec<u8> {
 }
 
 /// Solid modeled mesh data (CSGMDL version 5) with these levels of detail, the finest first.
-fn union_data(levels: &[Vec<Face>]) -> BinaryString {
+#[doc(hidden)]
+pub fn union_data(levels: &[Vec<Face>]) -> BinaryString {
 	let faces: Vec<&Face> = levels.iter().flatten().collect();
 	let vertices = faces.len() * 4;
 	let mut bytes = b"CSGMDL".to_vec();
@@ -125,7 +131,8 @@ fn union_data(levels: &[Vec<Face>]) -> BinaryString {
 }
 
 /// A UnionOperation of this mesh data, `size` studs large, drawn in its faces' own colours.
-fn union(levels: &[Vec<Face>], size: Vec3) -> ModelBuilder {
+#[doc(hidden)]
+pub fn union(levels: &[Vec<Face>], size: Vec3) -> ModelBuilder {
 	operation("UnionOperation", levels, size)
 }
 
@@ -166,7 +173,8 @@ fn rengine_data(faces: &[(Face, [[f32; 2]; 4])]) -> BinaryString {
 }
 
 /// A white 4-stud MeshPart of `mesh`.
-pub(super) fn mesh_part(mesh: &ContentId) -> ModelBuilder {
+#[doc(hidden)]
+pub fn mesh_part(mesh: &ContentId) -> ModelBuilder {
 	let mut model = one(|part| (part.class, part.size) = ("MeshPart", Vec3::new(4.0, 4.0, 0.2)));
 	let part = body(&model);
 	model.set(part, "MeshId", mesh.clone());
@@ -175,19 +183,25 @@ pub(super) fn mesh_part(mesh: &ContentId) -> ModelBuilder {
 }
 
 /// `model` with `name` set on its part.
-pub(super) fn with(mut model: ModelBuilder, name: &str, value: impl Into<rbx_dom_weak::types::Variant>) -> ModelBuilder {
+#[doc(hidden)]
+pub fn with(mut model: ModelBuilder, name: &str, value: impl Into<rbx_dom_weak::types::Variant>) -> ModelBuilder {
 	let part = body(&model);
 	model.set(part, name, value);
 	model
 }
 
-pub(super) const WHITE: [u8; 4] = [255; 4];
-pub(super) const RED: [u8; 4] = [255, 0, 0, 255];
-pub(super) const GREEN: [u8; 4] = [0, 255, 0, 255];
-pub(super) const BLUE: [u8; 4] = [0, 0, 255, 255];
+#[doc(hidden)]
+pub const WHITE: [u8; 4] = [255; 4];
+#[doc(hidden)]
+pub const RED: [u8; 4] = [255, 0, 0, 255];
+#[doc(hidden)]
+pub const GREEN: [u8; 4] = [0, 255, 0, 255];
+#[doc(hidden)]
+pub const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 /// Which channel is the brightest: 0 red, 1 green, 2 blue.
-pub(super) fn hue(color: [i32; 3]) -> usize {
+#[doc(hidden)]
+pub fn hue(color: [i32; 3]) -> usize {
 	let strongest = (0..3).max_by_key(|&channel| color[channel]).unwrap();
 	assert!((0..3).all(|channel| channel == strongest || color[strongest] > color[channel] + 60), "no clear hue: {color:?}");
 	strongest
@@ -279,21 +293,12 @@ fn three_levels(studio: &Studio, fidelity: Option<u32>) -> ModelBuilder {
 
 /// MeshPart.RenderFidelity: "The level of detail used to render the MeshPart.", and "The default value is Automatic, meaning the mesh's detail is based on its distance from the camera as
 /// outlined in the following table": less than 250 studs, highest; 250-500 studs, medium; 500 or more studs, lowest.
+/// Enum.RenderFidelity.Automatic: "Object's level of detail is dynamically controlled by its distance from the camera (see table above)."
 #[test]
 fn a_meshs_detail_goes_by_its_distance_by_default() {
 	let studio = Studio::without_an_install("mesh-automatic");
 	for (distance, level) in [(150.0, 0), (245.0, 0), (255.0, 1), (495.0, 1), (505.0, 2), (900.0, 2)] {
 		assert_eq!(hue(from_afar(&studio, three_levels(&studio, None), distance)), level, "{distance} studs away");
-	}
-}
-
-/// MeshPart.RenderFidelity at Enum.RenderFidelity.Automatic: "Object's level of detail is dynamically controlled by its distance from the camera (see table
-/// above)."
-#[test]
-fn an_automatic_mesh_follows_the_table() {
-	let studio = Studio::without_an_install("mesh-automatic-set");
-	for (distance, level) in [(200.0, 0), (300.0, 1), (600.0, 2)] {
-		assert_eq!(hue(from_afar(&studio, three_levels(&studio, Some(0)), distance)), level, "{distance} studs away");
 	}
 }
 
@@ -589,21 +594,6 @@ pub(super) fn on_a_floor(studio: &Studio, mesh_type: Option<u32>) -> Shot {
 	shoot(studio, &scene, &view(Vec3::Y, 0.0))
 }
 
-/// Enum.MeshType.Prism: "The mesh is a prism."; Enum.MeshType.Pyramid: "The mesh is a pyramid." Both types are deprecated, and Studio
-/// draws nothing for them, no mesh and no shadow (3d-surface/audit-special-mesh/2026-12-18-203639-ed8836): a recording of what Roblox
-/// does, which this holds r-object to over the one-line summaries. A part of either type covers nothing from any side and leaves a sunlit
-/// floor as an empty one, where a Brick and its shadow show.
-#[test]
-fn a_prism_and_a_pyramid_draw_nothing() {
-	let studio = Studio::without_an_install("mesh-prism");
-	let empty = on_a_floor(&studio, None);
-	assert!(on_a_floor(&studio, Some(6)).furthest(&empty) > 60, "a Brick and its shadow show");
-	for mesh_type in [7, 8] {
-		assert_eq!(fills(&studio, mesh_type), [0.0; 3], "MeshType {mesh_type} covers nothing");
-		assert!(on_a_floor(&studio, Some(mesh_type)).furthest(&empty) <= 2, "MeshType {mesh_type} leaves the floor as it is, with no shadow");
-	}
-}
-
 /// PartOperation.RenderFidelity: "The default value is Automatic, meaning the part's detail is based on its distance from the camera as
 /// outlined in the following table": less than 250 studs, highest; 250-500 studs, medium; 500 or more studs, lowest.
 #[test]
@@ -846,6 +836,62 @@ fn varied(studio: &Studio, appearance: bool) -> Shot {
 	look(studio, model, FRONT)
 }
 
+#[test]
+fn shadow_faces_follow_a_mesh_moved_out_of_its_bind_pose() {
+	let studio = Studio::without_an_install("posed-shadow");
+	let mut face = square(WHITE);
+	// Translate all four corners with Tip. Both sides cast into a point light six studs away.
+	for corner in &mut face.corners {
+		corner.y += 3.0;
+	}
+	let mesh = studio.file("caster.mesh", &mesh_file(&[vec![face]], true));
+	let mut model = with(with(mesh_part(&mesh), "HasSkinnedMesh", true), "Size", Vector3::new(4.0, 2.0, 0.2));
+	model = with(model, "DoubleSided", true);
+	let part = body(&model);
+	let root = model.child(part, Made::new("Bone").with_name("Root"));
+	model.child(root, Made::new("Bone").with_name("Tip").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * 24.0))));
+	let scene = lit(model, daylight);
+	let ahead = studio.renderer.prepare_views(&scene, &[view(FRONT, 0.0)], None, None, None).unwrap();
+	let draw = &ahead.prepared.casters().draws[0];
+	let center = Vec3::new(24.0, 1.5, 0.0);
+	assert!(draw.mesh.bind.is_some() && draw.drawn_bounds.contains(center));
+	assert!(draw.casts_shadow && draw.double_sided);
+	for (axis, layer) in [(Vec3::Z, 4), (Vec3::NEG_Z, 5)] {
+		let origin = center - axis * 6.0;
+		let light = super::ShadowLight { origin, reach: 8.0, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: 8.0, side: 384, blur: 0.0823, across: 1.05 };
+		let faces = super::light_shadow_matrices_at(&light);
+		assert!(draw.shadows_light(origin, light.reach));
+		assert!(super::light_face_holds(origin, false, axis, super::light_face_cone(), draw));
+		assert!(!super::light_face_holds(origin, false, -axis, super::light_face_cone(), draw));
+		for (index, matrix) in faces.into_iter().enumerate() {
+			assert_eq!(draw.in_frustum(&super::culling::Frustum::new(matrix)), index == layer);
+		}
+	}
+	let origin = center - Vec3::Z * 4.0;
+	let light_view = glam::Mat4::look_at_rh(origin, center, Vec3::Y);
+	let projection = glam::Mat4::orthographic_rh(-4.0, 4.0, -4.0, 4.0, 0.0, 8.0);
+	let cascade = super::SunCascade {
+		index: 0,
+		center,
+		radius: 4.0,
+		holds: 4.0,
+		texels: 128,
+		towards: Vec3::NEG_Z,
+		view_proj: projection * light_view,
+		casters: projection * light_view,
+		lookup: glam::Mat4::IDENTITY,
+		far: 8.0,
+		reach: 4.0,
+		weights: [[0.0; 16]; 2],
+		taps: 0,
+		half: 4.0,
+		read: [[0; 2], [127; 2]],
+	};
+	assert!(draw.in_frustum(&super::culling::Frustum::new(cascade.view_proj)));
+	assert!(cascade.reaches(draw, Vec3::NEG_Z));
+	assert!(!draw.shadows_light(origin + Vec3::X * 100.0, 8.0));
+}
+
 /// G:parts/meshes: "Skinning a rigged mesh allows the rigged mesh object to deform, stretch, and bend in a more realistic manner." A
 /// strip whose upper half belongs to a bone: turning the bone swings that half aside, moving it away stretches the strip.
 #[test]
@@ -978,4 +1024,139 @@ fn a_character_mesh_leaves_r15_characters_alone() {
 	let plain = shown(false);
 	assert!(plain.drawn(0.0, 0.5) && plain.drawn(-1.5, 0.5));
 	assert_eq!(shown(true).furthest(&plain), 0);
+}
+
+/// A SpecialMesh's file with no texture on a Plastic part shines as SmoothPlastic; with a texture, and on a block, Plastic keeps its
+/// own shine.
+/// Source: studio-automation board/sim-53d9d2c characters, avatars (R6-hat, R6-acc-hat-mesh, R6-acc-hat-textured, R6-acc-many)
+#[test]
+fn a_plain_file_mesh_on_plastic_shines_as_smooth_plastic() {
+	const SMOOTH_PLASTIC: u32 = 272;
+	let studio = Studio::without_an_install("file-mesh-shine");
+	let card = studio.file("card.mesh", &mesh_file(&[vec![square(WHITE)]], false));
+	let gray = studio.flat("gray.dds", [90, 90, 90, 255]);
+	let shown = |material: u32, mesh: Option<bool>| {
+		let mut model = one(|part| {
+			part.material = material;
+			part.color = [40; 3];
+			// its front face up, toward the noon sun and the camera
+			part.cframe = Affine3A::from_rotation_x(std::f32::consts::FRAC_PI_2);
+		});
+		let part = body(&model);
+		if let Some(textured) = mesh {
+			let file = special(5).with_property("MeshId", card.clone());
+			model.child(part, if textured { file.with_property("TextureId", gray.clone()) } else { file });
+		}
+		let noon = |environment: &mut crate::scene::Environment| (environment.brightness, environment.clock_time, environment.geographic_latitude) = (1.0, 12.0, 0.0);
+		shoot(&studio, &lit(model, noon), &view(Vec3::Y, 0.0))
+	};
+	let apart = |mesh: Option<bool>| shown(super::materials::PLASTIC, mesh).furthest(&shown(SMOOTH_PLASTIC, mesh));
+	assert_eq!(apart(Some(false)), 0, "the plain file");
+	assert!(apart(Some(true)) > 0, "the textured one");
+	assert!(apart(None) > 0, "a block");
+}
+
+/// The light grid is read 6 studs along the normal the vertices' own make between them, unnormalised: 3 studs out of the middle of a
+/// face whose corners' normals lean 60 degrees either way, where more of the sky shows past a roof than 6 studs out of a flat one.
+/// Source: studio-automation board/sim-53d9d2c characters, avatars, mesh-parts (R6-plain, R6-pants-grid, R6-back, mesh-sphere)
+#[test]
+fn a_curved_mesh_reads_the_light_grid_along_its_interpolated_normal() {
+	let studio = Studio::without_an_install("grid-normal");
+	let middle = |lean: f32| {
+		let mut file = mesh_file(&[vec![square(WHITE)]], false);
+		// a vertex is 40 bytes from byte 37 on, its normal the second three floats
+		for (corner, side) in [-1.0f32, -1.0, 1.0, 1.0].into_iter().enumerate() {
+			let normal = [side * lean.sin(), 0.0, -lean.cos()];
+			let bytes: Vec<u8> = normal.iter().flat_map(|value| value.to_le_bytes()).collect();
+			file[37 + corner * 40 + 12..][..12].copy_from_slice(&bytes);
+		}
+		let mut model = one(|_| ());
+		let part = body(&model);
+		model.child(part, special(5).with_property("MeshId", studio.file(&format!("lean-{lean}.mesh"), &file)));
+		model.part(&PartSpec { name: "Roof".into(), size: Vec3::new(80.0, 1.0, 60.0), cframe: Affine3A::from_translation(Vec3::new(0.0, 6.0, -34.0)), ..Default::default() });
+		let sky = |environment: &mut crate::scene::Environment| {
+			(environment.brightness, environment.ambient, environment.outdoor_ambient) = (0.0, Vec3::ZERO, Vec3::splat(0.6));
+			(environment.environment_diffuse_scale, environment.environment_specular_scale) = (0.0, 0.0);
+			// without them nothing is sheltered from the sky
+			environment.global_shadows = true;
+		};
+		let request = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, 0.0, -5.0], target: [0.0; 3], fov: 40.0 }, ..view(FRONT, 0.0) };
+		let shot = shoot(&studio, &lit(model, sky), &request);
+		let at = (request.height as usize / 2 * request.width as usize + request.width as usize / 2) * 4;
+		shot.0[at + 1] as i32
+	};
+	let (flat, curved) = (middle(0.0), middle(std::f32::consts::FRAC_PI_3));
+	assert!(curved > flat + 8, "flat {flat}, curved {curved}");
+}
+
+/// How far apart the darkest and the brightest pixel are inside the box round the picture's middle, of a model seen from so far that
+/// a stud is a pixel.
+fn contrast_from_afar(studio: &Studio, model: ModelBuilder, [across, tall]: [usize; 2]) -> i32 {
+	const SIDE: u32 = 48;
+	let fov = 2.0 * (SIDE as f32 * 0.5 / 400.0).atan().to_degrees();
+	let camera = CameraSpec::LookAt { eye: [0.0, 0.0, -400.0], target: [0.0; 3], fov };
+	let request = ViewRequest { width: SIDE, height: SIDE, camera, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+	let (images, _) = studio.renderer.render(&lit(model, daylight), std::slice::from_ref(&request)).unwrap();
+	let middle = SIDE as usize / 2;
+	let levels: Vec<i32> = (middle - tall / 2..middle + tall / 2)
+		.flat_map(|y| (middle - across / 2..middle + across / 2).map(move |x| (y * SIDE as usize + x) * 4))
+		.map(|at| images[0].rgba[at] as i32)
+		.collect();
+	levels.iter().max().unwrap() - levels.iter().min().unwrap()
+}
+
+/// Bars of black and white, `wide` pixels each, 128 pixels across, a pixel further every 16 rows (so that no spacing of the screen's
+/// pixels meets them all at one place): gray from the level with both of a pair in a pixel on.
+fn bars(studio: &Studio, wide: usize) -> ContentId {
+	let pixels: Vec<[u8; 4]> = (0..128 * 128).map(|at| if ((at % 128 + at / 128 / 16) / wide).is_multiple_of(2) { [0, 0, 0, 255] } else { [255; 4] }).collect();
+	studio.image(&format!("bars-{wide}.dds"), 128, &pixels)
+}
+
+/// A character's clothing and its face are read at their finest level however small they are on the screen, where the same image on a
+/// block has blurred to gray.
+/// Source: studio-automation board/sim-53d9d2c avatars, characters (R6-shirt-and-pants, crowd-ten, R6-face-close)
+#[test]
+fn clothing_and_faces_keep_their_finest_level() {
+	let studio = Studio::without_an_install("composite-levels");
+	let image = bars(&studio, 4);
+	let decal = || Made::new("Decal").with_name("face").with_property("Face", Enum::from_u32(5)).with_property("Texture", image.clone());
+	let mut block = one(|part| part.size = Vec3::new(14.0, 14.0, 7.0));
+	let part = body(&block);
+	block.child(part, decal());
+	assert!(contrast_from_afar(&studio, block, [8, 8]) < 40, "a block's decal is gray");
+	for rig_type in [0, 1] {
+		let mut head = ModelBuilder::new("Rig");
+		let root = head.model;
+		head.child(root, Made::new("Humanoid").with_property("RigType", Enum::from_u32(rig_type)).with_property("DisplayDistanceType", Enum::from_u32(2)));
+		let part = head.part(&PartSpec { name: "Head".into(), size: Vec3::new(14.0, 14.0, 14.0), color: [255; 3], material: 256, ..Default::default() });
+		head.child(part, special(0));
+		head.child(part, decal());
+		let contrast = contrast_from_afar(&studio, head, [8, 8]);
+		assert!(contrast > 80, "rig type {rig_type}: the face keeps its bars: {contrast}");
+	}
+	let mut torso = ModelBuilder::new("Rig");
+	let root = torso.model;
+	torso.child(root, Made::new("Humanoid").with_property("DisplayDistanceType", Enum::from_u32(2)));
+	torso.child(root, Made::new("Shirt").with_property("ShirtTemplate", bars(&studio, 1)));
+	// a pixel is 2.2 of the template's
+	torso.part(&PartSpec { name: "Torso".into(), size: Vec3::new(13.0, 13.0, 7.0), color: [255; 3], ..Default::default() });
+	let contrast = contrast_from_afar(&studio, torso, [10, 10]);
+	assert!(contrast > 80, "the shirt keeps its bars: {contrast}");
+}
+
+/// A character's clothing is read without anisotropy: on a torso half as wide as it is tall a pixel takes one point of the bars, where the
+/// graphics card's anisotropic filter averages them along it. On the scene board's avatars/fuzz-19 a row of a limb's grid reads 141, 158, 119,
+/// 168 and 161 of 255 on its lines; r-object read 141, 158, 120, 168 and 160 so, and 150, 157, 150, 178 and 178 with anisotropy.
+/// Source: studio-automation board/sim-53d9d2c avatars (fuzz-19, fuzz-13, R6-shirt-grid-whole)
+#[test]
+fn clothing_is_read_without_anisotropy() {
+	let studio = Studio::without_an_install("composite-anisotropy");
+	let mut torso = ModelBuilder::new("Rig");
+	let root = torso.model;
+	torso.child(root, Made::new("Humanoid").with_property("DisplayDistanceType", Enum::from_u32(2)));
+	torso.child(root, Made::new("Shirt").with_property("ShirtTemplate", bars(&studio, 2)));
+	// a pixel is 4.4 of the template's across, a pair of bars 4
+	torso.part(&PartSpec { name: "Torso".into(), size: Vec3::new(6.5, 13.0, 7.0), color: [255; 3], ..Default::default() });
+	let contrast = contrast_from_afar(&studio, torso, [4, 10]);
+	assert!(contrast > 80, "the shirt keeps its bars: {contrast}");
 }

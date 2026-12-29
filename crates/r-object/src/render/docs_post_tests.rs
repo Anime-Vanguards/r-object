@@ -4,7 +4,7 @@
 //! environment/post-processing-effects. The rest of them: docs_light_tests.rs.
 
 use rbx_dom_weak::InstanceBuilder;
-use rbx_dom_weak::types::{Color3, Enum, Variant};
+use rbx_dom_weak::types::{Color3, Enum, UDim, UDim2, Variant};
 
 use super::docs_light_tests::{Views, grey, lighting, skybox, view};
 use super::*;
@@ -278,6 +278,197 @@ fn blooms_size_is_how_far_it_reaches() {
 	assert!(radii[0] < radii[1] && radii[1] < radii[2], "{radii:?}");
 }
 
+/// The light behind the recorded bars, in tone-curve input units: what the fog puts over a black sheet 143 studs away. It shows as 1 of
+/// 255; six faint sheets recorded before it, with and without a bloom, are drawn to the level with 0.00195 to 0.00215 of it. A
+/// BlurEffect blurs √light, where even this counts: on black the bar blurred without a glow would be up to 9 levels darker beside it.
+const BEHIND_THE_BAR: f32 = 0.0021;
+
+/// The row through the middle of a 644 x 404 picture of a SurfaceGui 16 pixels wide, white at Brightness 3, its pixels 320 to 336,
+/// before the light that lies behind the recorded one, with `effects` in the Lighting.
+fn across_a_bright_bar(views: &Views, effects: Vec<InstanceBuilder>) -> Vec<f32> {
+	across_a_bright_bar_in(views, effects, 1)
+}
+
+/// [`across_a_bright_bar`] in one channel: 0 red, 1 green, 2 blue.
+fn across_a_bright_bar_in(views: &Views, effects: Vec<InstanceBuilder>, channel: usize) -> Vec<f32> {
+	super::plain_frames::draw();
+	// 8 pixels a stud
+	let away = 404.0 / 16.0 / 20f32.to_radians().tan();
+	// a background's colour is squared to light
+	let behind = Background::Light([BEHIND_THE_BAR.sqrt(); 3]);
+	let request = ViewRequest { width: 644, height: 404, background: behind, bloom: true, ..view(Vec3::new(0.0, 0.0, -away), Vec3::ZERO) };
+	let mut model = ModelBuilder::new("Docs");
+	let bar = model.part(&board("Bar", Vec3::new(-0.75, 0.0, 0.5), Vec3::new(2.0, 60.0, 1.0), [0; 3]));
+	let sheet = InstanceBuilder::new("Frame")
+		.with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)))
+		.with_property("BackgroundColor3", Color3::new(1.0, 1.0, 1.0))
+		.with_property("BorderSizePixel", 0i32);
+	model.child(bar, InstanceBuilder::new("SurfaceGui").with_property("Brightness", 3.0f32).with_property("LightInfluence", 0.0f32).with_child(sheet));
+	let root = model.dom.root_ref();
+	model.child(root, lighting(&[], effects));
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	scene.environment.sky = None;
+	views.draw(&scene, &request)[644 * 202..644 * 203].iter().map(|pixel| pixel[channel]).collect()
+}
+
+/// Whether the pixels left of the bar's edge and from the edge in are within `levels` of 255 of the recorded ones.
+fn shows_within(levels: f32, what: &str, row: &[f32], outside: &[f32], inside: &[f32]) {
+	for (by, level) in outside.iter().enumerate() {
+		let got = row[319 - by];
+		assert!((got - level).abs() <= levels, "{what}, {} pixels beside the bar: {got} against {level}", by + 1);
+	}
+	for (by, level) in inside.iter().enumerate() {
+		let got = row[320 + by];
+		assert!((got - level).abs() <= levels, "{what}, {by} pixels inside the bar: {got} against {level}");
+	}
+}
+
+/// The glow of a bar as Studio draws it (simulator recordings, Roblox Studio 0.751), under the built-in glow and two Sizes.
+/// Source: studio-automation, the recordings render/bloom.rs names
+#[test]
+fn a_bars_glow_is_the_one_studio_draws() {
+	const RECORDED: [(Option<f32>, [f32; 20]); 3] = [
+		(None, [156.0, 135.0, 113.0, 91.0, 72.0, 55.0, 40.0, 30.0, 25.0, 21.0, 17.0, 14.0, 11.0, 9.0, 7.0, 5.0, 4.0, 3.0, 2.0, 1.0]),
+		(Some(16.0), [107.0, 83.0, 61.0, 41.0, 26.0, 14.0, 6.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+		(Some(56.0), [204.0, 193.0, 182.0, 169.0, 157.0, 145.0, 133.0, 122.0, 113.0, 104.0, 95.0, 87.0, 80.0, 72.0, 65.0, 59.0, 54.0, 49.0, 44.0, 40.0]),
+	];
+	let views = Views::new();
+	for (size, recorded) in RECORDED {
+		let effects = size.map(|size| effect("BloomEffect", &[("Intensity", 1.0f32.into()), ("Size", size.into()), ("Threshold", 2.0f32.into())]));
+		let row = across_a_bright_bar(&views, effects.into_iter().collect());
+		shows_within(2.0, &format!("Size {size:?}"), &row, &recorded, &[]);
+		assert!(row[320] > 250.0 && row[335] > 250.0, "Size {size:?}: the bar shows from pixel 320 to 336");
+	}
+}
+
+/// How far the glow of the same bar reaches, to a fraction of a level, against three of the recorded bars. Worked out for the 64 pixels beside
+/// them, both pictures in whole levels: counting the levels from 2520 (render/bloom.rs BLOOM_SIZE_SCALE) leaves 11 one level of 255 off, 0.41 rms;
+/// from 2515 the glow is a little too strong all the way out and 32 are off, 0.74 rms.
+/// Source: studio-automation, the recordings render/bloom.rs names
+#[test]
+fn a_bars_glow_reaches_as_far_as_studio_draws_it() {
+	const RECORDED: [(f32, f32, &[f32]); 3] = [
+		(1.0, 20.0, &[135.0, 109.0, 83.0, 58.0, 38.0, 22.0, 10.0, 3.0, 3.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0, 1.0]),
+		(4.0, 24.0, &[237.0, 226.0, 212.0, 193.0, 171.0, 145.0, 118.0, 95.0, 84.0, 72.0, 61.0, 51.0, 42.0, 34.0, 27.0, 20.0, 16.0, 11.0, 8.0, 5.0, 4.0, 2.0, 1.0, 1.0]),
+		(1.0, 40.0, &[194.0, 180.0, 165.0, 149.0, 134.0, 118.0, 103.0, 89.0, 78.0, 67.0, 57.0, 48.0, 39.0, 32.0, 25.0, 20.0, 16.0, 12.0, 9.0, 6.0, 5.0, 3.0, 2.0, 2.0]),
+	];
+	let views = Views::new();
+	let (mut squares, mut pixels) = (0.0, 0.0);
+	for (intensity, size, recorded) in RECORDED {
+		let bloom = effect("BloomEffect", &[("Intensity", intensity.into()), ("Size", size.into()), ("Threshold", 2.0f32.into())]);
+		let row = across_a_bright_bar(&views, vec![bloom]);
+		shows_within(1.0, &format!("Intensity {intensity}, Size {size}"), &row, recorded, &[]);
+		squares += recorded.iter().enumerate().map(|(by, level)| (row[319 - by] - level).powi(2)).sum::<f32>();
+		pixels += recorded.len() as f32;
+	}
+	let error = (squares / pixels).sqrt();
+	assert!(error < 0.6, "{error} of a level beside the three bars");
+}
+
+/// The glow's blue, whose stored steps are the coarsest (1.6 to 3.1 % of the light), against three of the recorded bars. Which step a texel
+/// falls on goes by the unit the levels count in (shaders/bloom.wgsl LIGHT_UNIT). Worked out for the 67 pixels beside them: in Roblox's unit 4
+/// are one level of 255 off, 0.24 rms; with the steps in this renderer's light 23 are off by up to 2, 0.72 rms.
+/// Source: studio-automation, the recordings render/bloom.rs names
+#[test]
+fn a_bars_glow_falls_on_the_steps_studio_stores() {
+	const RECORDED: [(f32, f32, &[f32]); 3] = [
+		(28.0, 2.0, &[170.0, 151.0, 132.0, 112.0, 94.0, 77.0, 62.0, 50.0, 43.0, 36.0, 30.0, 25.0, 20.0, 16.0, 13.0, 10.0, 7.0, 6.0, 4.0, 3.0, 2.0, 2.0]),
+		(32.0, 2.0, &[180.0, 164.0, 146.0, 127.0, 110.0, 94.0, 79.0, 66.0, 57.0, 48.0, 40.0, 33.0, 27.0, 22.0, 17.0, 13.0, 10.0, 7.0, 5.0, 4.0, 3.0, 2.0]),
+		(24.0, 1.5, &[207.0, 181.0, 163.0, 142.0, 121.0, 100.0, 80.0, 63.0, 51.0, 41.0, 32.0, 25.0, 21.0, 17.0, 14.0, 11.0, 9.0, 7.0, 5.0, 4.0, 3.0, 2.0, 2.0]),
+	];
+	let views = Views::new();
+	let (mut squares, mut pixels) = (0.0, 0.0);
+	for (size, threshold, recorded) in RECORDED {
+		let bloom = effect("BloomEffect", &[("Intensity", 1.0f32.into()), ("Size", size.into()), ("Threshold", threshold.into())]);
+		let blue = across_a_bright_bar_in(&views, vec![bloom], 2);
+		shows_within(1.0, &format!("Size {size}, Threshold {threshold}, blue"), &blue, recorded, &[]);
+		squares += recorded.iter().enumerate().map(|(by, level)| (blue[319 - by] - level).powi(2)).sum::<f32>();
+		pixels += recorded.len() as f32;
+	}
+	let error = (squares / pixels).sqrt();
+	assert!(error < 0.5, "{error} of a level in blue beside the three bars");
+}
+
+/// A BlurEffect blurs the bloom along with the scene that glows (render::post Lit), and nothing it wholly blurs is brighter than the
+/// scene target holds: 253. (With the glow on every pixel before the blurred picture is made, 2 levels off beside the bar.)
+/// Source: studio-automation, the recordings render/post.rs Lit names
+#[test]
+fn a_blur_takes_the_glow_along() {
+	let views = Views::new();
+	let blur = |size: f32| effect("BlurEffect", &[("Size", size.into())]);
+	let no_glow = || effect("BloomEffect", &[("Intensity", 0.0f32.into())]);
+	let glowing = across_a_bright_bar(&views, vec![blur(24.0)]);
+	shows_within(
+		1.5,
+		"Size 24",
+		&glowing,
+		&[232.0, 219.0, 202.0, 181.0, 153.0, 117.0, 88.0, 71.0, 53.0, 37.0, 27.0, 22.0, 17.0, 13.0, 10.0, 8.0, 6.0, 5.0, 4.0, 3.0],
+		&[240.0, 246.0, 248.0, 250.0, 251.0, 252.0, 253.0, 253.0],
+	);
+	shows_within(
+		1.5,
+		"Size 24 without a glow",
+		&across_a_bright_bar(&views, vec![blur(24.0), no_glow()]),
+		&[199.0, 168.0, 133.0, 100.0, 65.0, 32.0, 16.0, 11.0, 6.0, 3.0, 2.0, 1.0],
+		&[219.0, 232.0, 239.0, 243.0, 246.0, 248.0, 249.0, 249.0],
+	);
+	// under Size 12 part of the sharp picture shows, brighter than 253
+	shows_within(
+		1.5,
+		"Size 6",
+		&across_a_bright_bar(&views, vec![blur(6.0)]),
+		&[207.0, 161.0, 118.0, 97.0, 77.0, 57.0, 43.0, 34.0, 28.0, 23.0, 18.0, 15.0, 12.0, 10.0, 8.0, 6.0],
+		&[250.0, 253.0, 254.0, 254.0, 254.0, 254.0, 254.0, 254.0],
+	);
+}
+
+/// The glow round Neon at graphics quality levels 6 to 11 as Roblox draws it: white Neon plates before black in a 644 x 404 picture, with
+/// the green levels recorded 3, 8 and 14 pixels outside the left, right, upper and lower edge, on the lines through the plate's middle.
+/// Each texel of this glow reads two points of the picture; these plates cover both or neither, so the frames before don't change what
+/// it keeps (Bloom::low in render/bloom.rs). A BloomEffect of Intensity 1, Size 24 and Threshold 2 draws the same. At levels 1 to 5 nothing glows.
+/// Source: studio-automation (simulator recordings, Roblox Studio 0.751: Neon plates at quality levels 5, 6, 8 and 11; 6, 8 and 11 alike)
+#[test]
+fn neon_glows_at_low_quality_levels_as_recorded() {
+	// the plate's left and upper edge and its side, in pixels
+	const PLATES: [([f32; 3], [[f32; 3]; 4]); 4] = [
+		([426.0, 112.0, 32.0], [[149.0, 99.0, 30.0], [164.0, 115.0, 37.0], [144.0, 93.0, 28.0], [169.0, 121.0, 40.0]]),
+		([192.0, 185.0, 32.0], [[143.0, 92.0, 27.0], [169.0, 121.0, 39.0], [147.0, 97.0, 29.0], [167.0, 118.0, 38.0]]),
+		([353.0, 357.0, 16.0], [[113.0, 68.0, 19.0], [136.0, 92.0, 27.0], [137.0, 94.0, 29.0], [112.0, 68.0, 19.0]]),
+		([363.0, 122.0, 6.0], [[76.0, 51.0, 16.0], [78.0, 55.0, 17.0], [76.0, 52.0, 16.0], [78.0, 55.0, 17.0]]),
+	];
+	let views = Views::new();
+	// the plates face the camera from 40 studs, as recorded
+	let stud = 404.0 / 80.0 / 10f32.to_radians().tan();
+	for ([left, top, side], recorded) in PLATES {
+		let at = Vec3::new((left + side / 2.0 - 322.0) / stud, (202.0 - top - side / 2.0) / stud, -40.0);
+		let plate = PartSpec { material: 288, ..board("Plate", at, Vec3::new(side / stud, side / stud, 0.05), [255; 3]) };
+		let green = |level: u32, effects: Vec<InstanceBuilder>| {
+			let mut scene = place(&views, std::slice::from_ref(&plate), effects.into_iter().map(|effect| (Home::Lighting, effect)).collect(), &[]);
+			scene.environment.sky = None;
+			let camera = CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 20.0 };
+			let request = ViewRequest { width: 644, height: 404, bloom: true, quality: Some(level), camera, ..view(Vec3::ZERO, Vec3::NEG_Z) };
+			let picture = views.draw(&scene, &request);
+			let [middle_x, middle_y] = [(left + side / 2.0) as usize, (top + side / 2.0) as usize];
+			let [first_x, first_y, last_x, last_y] = [left, top, left + side - 1.0, top + side - 1.0].map(|edge| edge as usize);
+			let read = |x: usize, y: usize| picture[y * 644 + x][1];
+			[
+				[3, 8, 14].map(|out| read(first_x - out, middle_y)),
+				[3, 8, 14].map(|out| read(last_x + out, middle_y)),
+				[3, 8, 14].map(|out| read(middle_x, first_y - out)),
+				[3, 8, 14].map(|out| read(middle_x, last_y + out)),
+			]
+		};
+		let near = |drawn: [[f32; 3]; 4]| drawn.iter().flatten().zip(recorded.iter().flatten()).all(|(drawn, recorded)| (drawn - recorded).abs() <= 2.0);
+		for level in [6, 8, 11] {
+			let drawn = green(level, vec![]);
+			assert!(near(drawn), "level {level}, the plate at {left}, {top}: {drawn:?}, {recorded:?} recorded");
+		}
+		let drawn = green(8, vec![effect("BloomEffect", &[("Intensity", 1.0f32.into()), ("Size", 24.0f32.into()), ("Threshold", 2.0f32.into())])]);
+		assert!(near(drawn), "a BloomEffect as strong as the built-in glow, the plate at {left}, {top}: {drawn:?}, {recorded:?} recorded");
+		assert_eq!(green(5, vec![]), [[0.0; 3]; 4], "nothing glows at level 5");
+	}
+}
+
 /// BloomEffect.Threshold: "Threshold determines how bright a color can be before it blooms. If set to 1, only pure white colors will
 /// bloom. If set to 0, all colors will bloom."
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/BloomEffect
@@ -530,10 +721,77 @@ fn defocus(views: &Views, height: u32, distance: f32, near: f32, far: f32) -> f3
 #[test]
 fn far_intensity_blurs_past_the_focus() {
 	let views = Views::new();
-	let far = [0.0, 0.4, 1.0].map(|intensity| defocus(&views, 180, 400.0, 0.0, intensity));
+	// tall enough that what the intensity adds spreads past the blur that every intensity over 0.21 has
+	let far = [0.0, 0.4, 1.0].map(|intensity| defocus(&views, 558, 400.0, 0.0, intensity));
 	assert!(far[0] <= 1.0 && far[1] > 3.0 && far[2] > far[1] + 3.0, "400 studs off: {far:?}");
 	assert!(defocus(&views, 180, 8.0, 0.0, 1.0) <= 1.0, "nothing nearer than the focus: {}", defocus(&views, 180, 8.0, 0.0, 1.0));
 	assert!(defocus(&views, 180, 60.0, 0.0, 1.0) <= 1.0, "nor in it");
+}
+
+/// A blur leaves the middle of a wide even area as bright as it was: of 64 grays under a BlurEffect or a DepthOfFieldEffect about none
+/// shows a level less. (In Studio a smooth sky keeps its brightness under a BlurEffect of Size 1 to 12 within 0.03 of a level.)
+/// Source: studio-automation, the scene board's post/cc-disabled, blur-1, blur-4 and blur-12
+#[test]
+fn a_blur_darkens_nothing() {
+	let views = Views::new();
+	let tiles: Vec<PartSpec> = (0..64u8).map(|tile| board(&format!("Tile {tile}"), Vec3::new(36.0 * (f32::from(tile % 8) - 3.5), 36.0 * (f32::from(tile / 8) - 3.5), -400.0), Vec3::new(36.0, 36.0, 1.0), [40 + 3 * tile; 3])).collect();
+	let request = ViewRequest { width: 512, height: 512, bloom: false, ..view(Vec3::ZERO, Vec3::NEG_Z) };
+	let middles = |effects: Vec<(Home, InstanceBuilder)>| -> f32 {
+		let drawn = views.draw(&place(&views, &tiles, effects, &[]), &request);
+		// 8 tiles are 288 studs across, the picture 291
+		(0..64).map(|tile| drawn[(32 + 64 * (tile / 8)) * 512 + 32 + 64 * (tile % 8)][1]).sum::<f32>() / 64.0
+	};
+	let plain = middles(vec![]);
+	let far = effect("DepthOfFieldEffect", &[("FocusDistance", 60.0f32.into()), ("InFocusRadius", 20.0f32.into()), ("NearIntensity", 0.0f32.into()), ("FarIntensity", 0.5f32.into())]);
+	for (what, blur) in [("Size 4", effect("BlurEffect", &[("Size", 4.0f32.into())])), ("Size 12", effect("BlurEffect", &[("Size", 12.0f32.into())])), ("FarIntensity 0.5", far)] {
+		let change = middles(vec![(Home::Lighting, blur)]) - plain;
+		assert!(change.abs() < 0.08, "{what}: {change} levels on average");
+	}
+}
+
+/// The far blur spreads what it blurs evenly to all sides: a white square in the picture's middle looks the same with the picture turned
+/// upside down. Its points once lay up to 0.18 pixels off the middle, which moved the blurred sun by as much. (A gray square: the edges of a
+/// bright one lose light on two sides, `a_bright_red_edge_loses_light_to_the_left_and_below_under_the_far_blur`.)
+#[test]
+fn the_far_blur_moves_nothing() {
+	let views = Views::new();
+	let square = board("Square", Vec3::new(0.0, 0.0, -400.0), Vec3::new(40.0, 40.0, 0.04), [150; 3]);
+	let wall = board("Wall", Vec3::new(0.0, 0.0, -401.0), Vec3::new(1200.0, 1200.0, 1.0), [40; 3]);
+	for intensity in [0.1f32, 0.38, 0.47, 0.75, 1.0] {
+		let focus = effect("DepthOfFieldEffect", &[("FocusDistance", 60.0f32.into()), ("InFocusRadius", 20.0f32.into()), ("NearIntensity", 0.0f32.into()), ("FarIntensity", intensity.into())]);
+		let drawn = views.draw(&place(&views, &[square.clone(), wall.clone()], vec![(Home::Lighting, focus)], &[]), &ViewRequest { width: 404, height: 404, bloom: false, ..view(Vec3::ZERO, Vec3::NEG_Z) });
+		let most = drawn.iter().zip(drawn.iter().rev()).map(|(here, there)| (here[1] - there[1]).abs()).fold(0.0, f32::max);
+		assert!(most <= 1.0, "FarIntensity {intensity}: {most} levels between one side and the other");
+	}
+}
+
+/// Under the far blur a surface whose red is bright loses light at its left and bottom edges, in every channel, and keeps its right and top
+/// ones; a bright green or blue one stays the same on all sides. Recorded with squares of 44 pixels, one channel bright and two dim: at a light
+/// of 2.8 to 7.7 in red all three channels lose half a pixel of the square's light, in green or blue none loses a hundredth.
+/// Source: studio-automation, simulator recordings of 15 coloured squares, Roblox Studio 0.751
+#[test]
+fn a_bright_red_edge_loses_light_to_the_left_and_below_under_the_far_blur() {
+	let views = Views::new();
+	let wall = board("Wall", Vec3::new(0.0, 0.0, -401.0), Vec3::new(1200.0, 1200.0, 1.0), [40; 3]);
+	let focus = || effect("DepthOfFieldEffect", &[("FocusDistance", 60.0f32.into()), ("InFocusRadius", 20.0f32.into()), ("NearIntensity", 0.0f32.into()), ("FarIntensity", 0.47f32.into())]);
+	// what the right half has over the left and the upper over the lower, in levels times pixels of a line across the square, by channel
+	let lost = |color: [u8; 3]| {
+		let square = PartSpec { material: 288, ..board("Square", Vec3::new(0.0, 0.0, -400.0), Vec3::new(40.0, 40.0, 0.04), color) };
+		let drawn = views.draw(&place(&views, &[square, wall.clone()], vec![(Home::Lighting, focus())], &[]), &ViewRequest { width: 404, height: 404, bloom: false, ..view(Vec3::ZERO, Vec3::NEG_Z) });
+		[0, 1, 2].map(|channel| {
+			let at = |x: usize, y: usize| drawn[y * 404 + x][channel];
+			let over = |difference: &dyn Fn(usize, usize) -> f32| (0..202).flat_map(|out| (192..212).map(move |along| (out, along))).map(|(out, along)| difference(out, along)).sum::<f32>() / 20.0;
+			[over(&|out, along| at(403 - out, along) - at(out, along)), over(&|out, along| at(along, out) - at(along, 403 - out))]
+		})
+	};
+	for color in [[255, 255, 255], [255, 90, 90]] {
+		let lost = lost(color);
+		assert!(lost.iter().flatten().all(|&edge| edge > 20.0), "{color:?}: {lost:?}");
+	}
+	for color in [[90, 255, 90], [90, 90, 255], [110, 110, 110]] {
+		let lost = lost(color);
+		assert!(lost.iter().flatten().all(|edge| edge.abs() < 8.0), "{color:?}: {lost:?}");
+	}
 }
 
 /// DepthOfFieldEffect.NearIntensity: "Intensity of the near field blur, between the camera and the FocusDistance point minus InFocusRadius
@@ -568,19 +826,41 @@ fn sun_rays_depend_on_the_quality_level() {
 /// classes/BlurEffect: "Also, it may render differently on low-end devices and/or depending on your Studio settings (see the Quality Level
 /// settings in Rendering → Performance)."
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/BlurEffect
+/// Under level 12 Studio ends a large Size's blur sooner (post::BLUR_OWN_REACH_FROM_LEVEL), so past an edge the picture is as without one.
 #[test]
-#[ignore = "known failing: r-object draws a BlurEffect alike at every quality level; what Studio does at a low one needs a recording"]
 fn blur_depends_on_the_quality_level() {
-	changes_with_the_quality_level("BlurEffect");
+	let views = Views::new();
+	let [low, high] = [1, 21].map(|level| {
+		let request = ViewRequest { width: 1280, height: 720, quality: Some(level), ..ahead() };
+		let [bare, shown] = [vec![], vec![(Home::Lighting, effect("BlurEffect", &[("Size", 56.0f32.into())]))]].map(|effects| views.draw(&place(&views, &boards(), effects, &[]), &request));
+		bare.iter().zip(&shown).filter(|(bare, shown)| (0..3).any(|channel| (bare[channel] - shown[channel]).abs() > 2.0)).count()
+	});
+	assert!(low > 1000 && low * 5 < high * 4, "pixels a BlurEffect changes: {low} at level 1, {high} at 21");
 }
 
 /// classes/ColorCorrectionEffect: "Also, it may render differently depending on your Studio settings (see Editor Quality Level in
 /// Rendering)."
 /// Source: docs https://create.roblox.com/docs/reference/engine/classes/ColorCorrectionEffect
+/// Studio 0.751.0.7511593 draws it alike at all levels: tiles in flat light under one, with and without a BlurEffect, are at most 1 of 255 apart
+/// between levels 1, 11, 16 and 21 (studio-public-api effects-by-quality; recorded_blur_tests.rs holds levels of it).
 #[test]
-#[ignore = "known failing: r-object draws a ColorCorrectionEffect alike at every quality level; what Studio does at a low one needs a recording"]
-fn color_correction_depends_on_the_quality_level() {
-	changes_with_the_quality_level("ColorCorrectionEffect");
+fn color_correction_is_the_same_at_every_quality_level() {
+	let views = Views::new();
+	let shown = |level: u32, corrected: bool| {
+		let effects = if corrected { vec![(Home::Lighting, effect("ColorCorrectionEffect", &[("Brightness", 0.1f32.into()), ("Contrast", (-0.3f32).into()), ("Saturation", (-0.5f32).into())]))] } else { vec![] };
+		let flat: Properties = &[("Brightness", 0.0f32.into()), ("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into())];
+		let picture = views.draw(&place(&views, &boards(), effects, flat), &ViewRequest { quality: Some(level), ..ahead() });
+		// the middle of each board, and the sky between them (the camera looks a little up)
+		[0.274, 0.5, 0.726].map(|across| picture[(SIDE * 5 / 7 * SIDE) as usize + (across * SIDE as f32) as usize])
+	};
+	let highest = shown(21, true);
+	for (at, (bare, corrected)) in shown(21, false).iter().zip(&highest).enumerate().filter(|(at, _)| *at != 1) {
+		assert!((0..3).any(|channel| (bare[channel] - corrected[channel]).abs() > 5.0), "board {at} without the effect: {bare:?}, with it {corrected:?}");
+	}
+	for level in [1, 6, 11, 12, 16] {
+		let shown = shown(level, true);
+		assert!(shown.iter().flatten().zip(highest.iter().flatten()).all(|(a, b)| (a - b).abs() <= 1.0), "level {level}: {shown:?}, at 21 {highest:?}");
+	}
 }
 
 /// environment/post-processing-effects: "Depending on your Studio settings, some effects may not appear. To increase your rendering quality

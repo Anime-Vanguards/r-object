@@ -4,33 +4,47 @@
 // "Light grid"): the sky's visibility and the sun past the shadow maps.
 
 @group(0) @binding(2) var sun_moments: texture_2d<f32>;
-@group(0) @binding(3) var shadow_sampler: sampler_comparison;
 // the light grid, one texel per 4-stud voxel (render::lightgrid): the sky's visibility in r, the sun's light through
 // it in g (needs `linear_sampler` declared)
 @group(0) @binding(15) var light_grid: texture_3d<f32>;
 
-// A cascade's blurred moments at `uv` (0..1 over its square), bilinear between its texels: those the
+// Four texels of 16-bit moments (the sun's, and lights.wgsl's of the local lights) blended for a point `part` of the way from `m00` to the next column and row,
+// as the client's card does it: that part goes to the nearest 1/256, the product of its two numbers too, and the result to the nearest 16-bit
+// float. (A card's own filter would do it, but cards differ, and the sun's atlas holds only some of a map's texels.)
+fn filtered_moments(m00: vec4<f32>, m10: vec4<f32>, m01: vec4<f32>, m11: vec4<f32>, part: vec2<f32>) -> vec4<f32> {
+	let f = floor(part * 256.0 + 0.5) / 256.0;
+	let both = floor(f.x * f.y * 256.0 + 0.5) / 256.0;
+	let moments = (1.0 - f.x - f.y + both) * m00 + (f.x - both) * m10 + (f.y - both) * m01 + both * m11;
+	let near = bitcast<vec4<f32>>((bitcast<vec4<u32>>(moments) + vec4<u32>(0x1000u)) & vec4<u32>(0xffffe000u));
+	return select(near, round(moments * 16777216.0) / 16777216.0, abs(moments) < vec4<f32>(6.103515625e-5));
+}
+
+// Which row of a cascade's map a point is read at, in 1/256 of a row from the first row's middle. `lookup`: render::SunCascade::lookup of the point. A card takes a
+// place 0 to 1 down a texture down to 1 / 2^21 of it and then goes to the nearest of its filter's 256 steps between two rows, a tie to the higher row; in the client's
+// texture of 7,680 rows the first is 15/4096 of a row. In whole numbers, where one place in sixteen lies halfway between two steps and fractions would fall either way.
+fn sun_row(lookup: vec4<f32>) -> i32 {
+	let place = i32(floor(lookup.y * 2097152.0)) * i32(lookup.w) - i32(lookup.z) * 4096;
+	return (place - 2048 + 8) >> 4u;
+}
+
+// A cascade's blurred moments at a point (`lookup`: render::SunCascade::lookup of it), bilinear between its texels: those the
 // atlas holds (`rect`, frame.shadow_rects), the others as the nearest of them
-fn sun_moments_at(region: vec4<f32>, rect: vec4<f32>, uv: vec2<f32>) -> vec4<f32> {
-	let side = region.y;
-	let position = uv * side - 0.5;
-	let base = floor(position);
-	let f = position - base;
+fn sun_moments_at(region: vec4<f32>, rect: vec4<f32>, lookup: vec4<f32>) -> vec4<f32> {
+	let x = (lookup.x + 1.0) * 0.5 * region.y - 0.5;
+	let row = sun_row(lookup);
+	let base = vec2<i32>(i32(floor(x)), row >> 8u);
 	let low = vec2<i32>(rect.xy);
 	let high = vec2<i32>(rect.zw);
 	let column = i32(region.x);
-	let x0 = clamp(i32(base.x), low.x, high.x) + column;
-	let x1 = clamp(i32(base.x) + 1, low.x, high.x) + column;
-	let y0 = clamp(i32(base.y), low.y, high.y) - low.y;
-	let y1 = clamp(i32(base.y) + 1, low.y, high.y) - low.y;
-	let top = mix(textureLoad(sun_moments, vec2<i32>(x0, y0), 0), textureLoad(sun_moments, vec2<i32>(x1, y0), 0), f.x);
-	let bottom = mix(textureLoad(sun_moments, vec2<i32>(x0, y1), 0), textureLoad(sun_moments, vec2<i32>(x1, y1), 0), f.x);
-	return mix(top, bottom, f.y);
+	let x0 = clamp(base.x, low.x, high.x) + column;
+	let x1 = clamp(base.x + 1, low.x, high.x) + column;
+	let y0 = clamp(base.y, low.y, high.y) - low.y;
+	let y1 = clamp(base.y + 1, low.y, high.y) - low.y;
+	return filtered_moments(textureLoad(sun_moments, vec2<i32>(x0, y0), 0), textureLoad(sun_moments, vec2<i32>(x1, y0), 0), textureLoad(sun_moments, vec2<i32>(x0, y1), 0), textureLoad(sun_moments, vec2<i32>(x1, y1), 0), vec2<f32>(x - floor(x), f32(row & 255) / 256.0));
 }
 
 // Chebyshev's bound on the lit share of a receiver at warped depth `depth` behind the moments (mean,
-// mean square); the variance is at least `least` of the depth squared (Studio's leak near occluders,
-// shadow-gap; the cascade's own: render::SunCascade::least_variance)
+// mean square); the variance is at least `least` of the depth squared (Studio's leak near occluders: SUN_LEAK)
 fn chebyshev(moments: vec2<f32>, depth: f32, least: f32) -> f32 {
 	if (depth <= moments.x) {
 		return 1.0;
@@ -45,6 +59,12 @@ fn chebyshev(moments: vec2<f32>, depth: f32, least: f32) -> f32 {
 // studs thick: summed difference of the fronts' means 117.1 with no sun there, 19.4 with all of it, 8.5 so); fronts not fitted: 55.2,
 // 11.7, 4.1 (1 stud thick) and 73.4, 27.9, 16.3 (Brick)
 const SUN_TURNED_FALLOFF: f32 = 2.0;
+
+// How far behind an occluder light still leaks, of the studs a depth of 1 is in its map (render::SunCascade::span): d studs behind it a receiver takes
+// 1 / (1 + (d / L)^2) before the cut, L being this share of them: 0.39, 0.56, 1.24 and 4.5 studs in the four maps at a field of view of 50. Read from
+// the feet of poles' shadows (the recordings render::SUN_WARP names), with the moments stored as the client stores them. Twelve see-through plates in
+// front of a floor, seen along the sunlight (studio-automation obj-board/side/shadow-leak), were not fitted and agree.
+const SUN_LEAK: f32 = 0.0075;
 
 fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	if (frame.sun_direction.w < 0.5) {
@@ -64,17 +84,19 @@ fn shadow_factor(world_position: vec3<f32>, normal: vec3<f32>) -> f32 {
 	}
 	let region = frame.shadow_regions[cascade];
 	// nothing further from the camera than the shadows' reach (render::SunShadowQuality::reach)
-	if (camera_distance(frame, world_position) > region.z) {
+	// (`camera_distance`, but with frame.fog.w on the other side: frame.shadow.z is never below 0, so the answer is the same. Windows' software renderer runs out of
+	// stack on a `max(…, 0)` compared with a uniform here, in every scene, whatever the stack's size: tests/software_renderer.rs)
+	if (length(world_position - frame.camera_position.xyz) > frame.shadow.z + frame.fog.w) {
 		return 1.0;
 	}
 	let sphere = frame.shadow_spheres[cascade];
-	let clip = frame.shadow_cascades[cascade] * vec4<f32>(world_position, 1.0);
-	let uv = vec2<f32>(clip.x * 0.5 + 0.5, 0.5 - clip.y * 0.5);
-	let moments = sun_moments_at(region, frame.shadow_rects[cascade], uv);
-	// the receiver's depth as the moments warp it: -1 at the sphere's sunward side, +1 at the far one
-	let z = clamp(-dot(world_position - sphere.xyz, frame.sun_direction.xyz) / sphere.w, -1.0, 1.0);
+	let moments = sun_moments_at(region, frame.shadow_rects[cascade], frame.shadow_cascades[cascade] * vec4<f32>(world_position, 1.0));
+	// the receiver's depth as the moments hold it: along the map's own way to the sun, not the sun's (render::sun_from). Between the two an open floor
+	// a million studs up would lose up to a fifth of its sun; the client's has all of it (scene board camera/far-y-1000000)
+	let z = clamp((region.z - dot(world_position - sphere.xyz, frame.shadow_axes[cascade].xyz)) / region.w, -1.0, 1.0);
 	let exponent = frame.shadow.y;
-	let lit = min(chebyshev(moments.xy, exp(exponent * z), region.w), chebyshev(moments.zw, -exp(-exponent * z), region.w));
+	let least = exponent * exponent * SUN_LEAK * SUN_LEAK;
+	let lit = min(chebyshev(moments.xy, exp(exponent * z), least), chebyshev(moments.zw, -exp(-exponent * z), least));
 	let turned = clamp(1.0 + SUN_TURNED_FALLOFF * dot(normal, frame.sun_direction.xyz), 0.0, 1.0);
 	// Studio darkens what the bound lets through (its leak reduction): lit shares up to frame.shadow.w
 	// go black, the rest rescaled
@@ -111,14 +133,17 @@ fn sun_back_share(n_dot_l: f32) -> f32 {
 const LIGHT_GRID_SKY_CLOSED: vec3<f32> = vec3<f32>(0.104, 0.100, 0.092);
 // the same by where a surface faces, +X, -X, +Y, -Y, +Z and -Z, blended by its normal's squares: white walls, floor, ceiling
 // and a ball in a closed box read these at noon and at midnight alike, the ball within 0.6 % (rms; studio-automation
-// recordings of Studio 0.751, 3d-light/lane-night-faces-closed-*). A joint and what a surface reflects indoors keep the one
-// grey above (not measured by face)
+// recordings of Studio 0.751, 3d-light/lane-night-faces-closed-*). A joint keeps the one grey above (not measured by face); what a
+// surface reflects indoors is mesh.wgsl's `closed_room`
 const LIGHT_GRID_SKY_CLOSED_XPOS: vec3<f32> = vec3<f32>(0.0851, 0.0769, 0.0729);
 const LIGHT_GRID_SKY_CLOSED_XNEG: vec3<f32> = vec3<f32>(0.0757, 0.0700, 0.0643);
 const LIGHT_GRID_SKY_CLOSED_YPOS: vec3<f32> = vec3<f32>(0.1069, 0.1034, 0.0948);
 const LIGHT_GRID_SKY_CLOSED_YNEG: vec3<f32> = vec3<f32>(0.0569, 0.0492, 0.0444);
 const LIGHT_GRID_SKY_CLOSED_ZPOS: vec3<f32> = vec3<f32>(0.0845, 0.0759, 0.0720);
 const LIGHT_GRID_SKY_CLOSED_ZNEG: vec3<f32> = vec3<f32>(0.1114, 0.1068, 0.0973);
+// the same on what has no side, a particle, a beam or a trail: their mean, within 1 of 255 along a ribbon under a roof, where the one
+// grey above left it up to 7 too bright (soft-lights shade-sky)
+const LIGHT_GRID_SKY_CLOSED_EVEN: vec3<f32> = (LIGHT_GRID_SKY_CLOSED_XPOS + LIGHT_GRID_SKY_CLOSED_XNEG + LIGHT_GRID_SKY_CLOSED_YPOS + LIGHT_GRID_SKY_CLOSED_YNEG + LIGHT_GRID_SKY_CLOSED_ZPOS + LIGHT_GRID_SKY_CLOSED_ZNEG) / 6.0;
 
 fn light_grid_sky_closed(n: vec3<f32>) -> vec3<f32> {
 	let n2 = n * n;
@@ -128,16 +153,23 @@ fn light_grid_sky_closed(n: vec3<f32>) -> vec3<f32> {
 	return (n2.x * x + n2.y * y + n2.z * z) / max(n2.x + n2.y + n2.z, 1e-8);
 }
 
-// The sky's light on a surface facing `n` where the grid sees `open` of it, `seen` in the open: towards the closed grid's grey
-// linearly in the grid's visibility (lg-edge: Studio's light across a roof's edge is grey + (sky - grey) v, rms 0.002-0.005)
-fn light_grid_sky_light(n: vec3<f32>, seen: vec3<f32>, open: f32) -> vec3<f32> {
-	return mix(light_grid_sky_closed(n), seen, open);
+// The sky's light on a surface facing `n`, `seen` past the grid, where the grid sees `sky` (`light_grid_sky`): towards the closed
+// grid's grey linearly in the grid's visibility (lg-edge: Studio's light across a roof's edge is grey + (sky - grey) v, rms 0.002-0.005)
+fn light_grid_sky_light(n: vec3<f32>, seen: vec3<f32>, sky: vec2<f32>) -> vec3<f32> {
+	return mix_grid_sky(light_grid_sky_closed(n), seen, sky);
+}
+
+fn mix_grid_sky(closed: vec3<f32>, seen: vec3<f32>, sky: vec2<f32>) -> vec3<f32> {
+	// (`sky.y`: render::LIGHT_GRID_OPEN, and 1 where no grid is read: without GlobalShadows and past the client's box. Under a black
+	// sky, a white floor and the sides of a white box far from anything still take 0.0117 of the closed grid's grey, the same in
+	// each channel: studio-automation ro-sky-1224/takeD)
+	return mix(closed, seen, sky.x * sky.y);
 }
 // how far along the normal a surface reads the grid (lg-height, lg-walls: 6 studs)
 const LIGHT_GRID_OFFSET: f32 = 6.0;
 
 // A Roblox client keeps the sky's grid in a box of 8 x 4 x 8 chunks near the camera (render::light_box, which the grid's
-// texture is cut to), read 504 studs either side of its middle along X and Z. Past it a surface reads the open sky.
+// texture is cut to), read 504 studs either side of its middle along X and Z and 126 along Y. Past it a surface reads the open sky.
 fn light_grid_kept(point: vec3<f32>) -> bool {
 	return all(point >= frame.light_box_low.xyz) && all(point < frame.light_box_high.xyz);
 }
@@ -164,13 +196,13 @@ fn light_grid_sky(position: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
 // Ambient and OutdoorAmbient where the grid sees `sky.x` of the sky: OutdoorAmbient over Ambient by as much as the grid
 // lets through, A + v max(O - A, 0) per channel (fixtures/light-grid.luau "edge": a floor across a roof's edge under
 // Ambient 100 or 60 with OutdoorAmbient 178 reads that within 0.003 of its open radiance at every point, the largest of the
-// two terms up to 0.18 under it; where the grid is open or closed alike), OutdoorAmbient at the open grid's share
-// (`sky.y`: frame.light_grid_scale.w, 0.986 with GlobalShadows on, within the client's box and 1 past it;
-// "region": a plate's top 0.985 of itself within it, 1.0 past it)
+// two terms up to 0.18 under it; where the grid is open or closed alike), v at most the open grid's share
+// (`sky.y`: frame.light_grid_scale.w, 252 of 255 with GlobalShadows on, within the client's box and 1 past it;
+// "region": a plate's top 0.985 of itself within it, 1.0 past it). In the open OutdoorAmbient 0.5 lights a white wall with 0.9890
+// of what Ambient 0.5 does, and with 0.9918 over an Ambient of 0.25 (studio-automation ro-sky-1224/takeH)
 fn flat_ambient_light(sky: vec2<f32>) -> vec3<f32> {
-	// (A + v max(O - A, 0) as max(A, O v + A (1 - v)): with Ambient black, or the grid open or closed, the old max(A, O v)
-	// to the bit)
-	return max(frame.ambient.rgb, frame.outdoor_ambient.rgb * (sky.x * sky.y) + frame.ambient.rgb * (1.0 - sky.x));
+	let open = sky.x * sky.y;
+	return max(frame.ambient.rgb, frame.outdoor_ambient.rgb * open + frame.ambient.rgb * (1.0 - open));
 }
 
 // A Roblox client has the grid's sun round the camera and round Camera.Focus alike: a floor in a block's shade 40 studs under
@@ -209,15 +241,33 @@ fn light_grid_sun(position: vec3<f32>, normal: vec3<f32>) -> f32 {
 // from the camera (crate::quality::SunReach; both 0 at a level without the maps: the voxels everywhere). The
 // client's rails 6 studs up cast their strips to 587.5 studs at level 21 and none past, fading out over the last
 // ~14 studs below 19; past them its floors take the voxel sun at every level (notes/render.md "Graphics quality
-// levels")
-fn sun_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {
+// levels"). The maps are read at `covered`, the point inside what a triangle covers of the pixel (mesh.wgsl `covered_position`), the grid at the
+// pixel's middle.
+fn sun_shade(position: vec3<f32>, covered: vec3<f32>, normal: vec3<f32>) -> f32 {
 	let from_camera = camera_distance(frame, position);
-	if (from_camera <= frame.shadow.x) {
-		return shadow_factor(position, normal);
+	let near = from_camera <= frame.shadow.x;
+	// (called in one place: each call is a copy of it in the compiled shader)
+	var maps = 1.0;
+	if (near || from_camera < frame.shadow.z) {
+		maps = shadow_factor(covered, normal);
+	}
+	if (near) {
+		return maps;
 	}
 	let voxels = light_grid_sun(position, normal);
 	if (from_camera >= frame.shadow.z) {
 		return voxels;
 	}
-	return mix(shadow_factor(position, normal), voxels, (from_camera - frame.shadow.x) / (frame.shadow.z - frame.shadow.x));
+	return mix(maps, voxels, (from_camera - frame.shadow.x) / (frame.shadow.z - frame.shadow.x));
+}
+
+// What lights a particle, a beam or a trail at `position` by its LightInfluence, before the local lights: the sun at full strength whichever
+// way it faces, `sun` of it getting there, the flat ambient and the sky's light (`even_sky_light`) as far as the light grid sees the sky at
+// that very point, towards the mean of the closed grid's greys by side: what lights a world GUI, with no side of its own.
+// In the open, on nine board scenes of lit particles, day and night, none of which chose this rule, that leaves 0.27 levels of 255 on average
+// where the sky by the particle's side towards the camera and parts of 1 and 0.983 left 0.90; a lit beam at 19:30 is within 0.03.
+fn even_light(position: vec3<f32>, sun: f32) -> vec3<f32> {
+	let sky = light_grid_sky(position, vec3<f32>(0.0));
+	let diffuse = mix_grid_sky(LIGHT_GRID_SKY_CLOSED_EVEN, even_sky_light(frame), sky);
+	return (frame.sun_color.rgb / PI * sun + flat_ambient_light(vec2<f32>(sky.x, 1.0)) + diffuse * frame.environment.x) * EVEN_LIT_SCALE;
 }

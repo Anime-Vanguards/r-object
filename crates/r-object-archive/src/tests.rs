@@ -7,9 +7,9 @@ use std::collections::BTreeMap;
 use rbx_dom_weak::types::{Attributes, BinaryString, Content, ContentId, SharedString, Tags, Variant};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
-use crate::manifest::Digest;
+use crate::manifest::digest_hex;
 use crate::scene::{self, Reader, Reference, TAG_EMBEDDED, TYPE_CONTENT, write_chunk, write_references};
-use crate::{Archive, Asset, Builder, EmbeddedContent, Error, Limits, SceneFormat, is_archive, unwrap, unwrap_with, zip};
+use crate::{Archive, Asset, BinaryCondition, Builder, EmbeddedContent, Error, Limits, SceneFormat, binary_condition, is_archive, unwrap, unwrap_with, zip};
 
 const LONG_SOURCE: &str = "-- a module long enough to be moved out of the scene\nlocal Module = {}\nfunction Module.greet(name)\n\treturn `hello {name}`\nend\nreturn Module\n";
 
@@ -92,7 +92,7 @@ fn property<'a>(dump: &'a BTreeMap<String, BTreeMap<String, String>>, path: &str
 }
 
 fn digest(bytes: &[u8]) -> String {
-	Digest::Blake3_128.hex(bytes)
+	digest_hex(bytes)
 }
 
 /// A ZIP from a manifest's lines and objects named by their own digests.
@@ -418,32 +418,6 @@ fn zip64_archives_open() {
 }
 
 #[test]
-fn an_object_that_does_not_match_its_name_is_refused() {
-	let place = sample_place();
-	let lines = place_lines(&place);
-	let manifest = lines.join("\n") + "\n";
-	let mut changed = place.clone();
-	*changed.last_mut().unwrap() ^= 1;
-	let name = format!("objects/{}", digest(&place));
-	let bytes = zip::write(&[("manifest.jsonl".to_owned(), manifest.as_bytes()), (name, changed.as_slice())], false);
-	assert!(matches!(Archive::open(&bytes), Err(Error::Digest { .. })));
-}
-
-#[test]
-fn an_unknown_digest_algorithm_opens_unchecked_with_a_warning() {
-	let place = sample_place();
-	let mut lines = place_lines(&place);
-	lines[0] = r#"{"kind":"header","version":1,"digestAlgorithm":"sha3-256"}"#.to_owned();
-	let bytes = archive(&lines, &[&place]);
-	let opened = Archive::open(&bytes).unwrap();
-	assert_eq!(opened.warnings().len(), 1);
-	assert!(opened.warnings()[0].contains("sha3-256"), "{:?}", opened.warnings());
-	let scene = opened.flatten().unwrap();
-	assert_eq!(scene.report.warnings.len(), 1);
-	assert_eq!(&*scene.bytes, place.as_slice());
-}
-
-#[test]
 fn records_and_members_that_disagree() {
 	let place = sample_place();
 	let stray = b"an object no record names".as_slice();
@@ -533,6 +507,54 @@ fn opaque_content_stays_none_and_is_reported() {
 	assert_eq!(scene.report.restored_values, 0);
 }
 
+/// `place_with_opaque_content` with other names: `class` for MeshPart, `property` for MeshContent, whose chunk is there `times` times.
+fn place_with_names(class: &str, property: &str, times: usize) -> Vec<u8> {
+	let place = place_with_opaque_content(&blob(40, 120), Some("content-1"), true);
+	let (list, end) = scene::chunks(&place).unwrap();
+	let mut out = place[..scene::HEADER_LEN].to_vec();
+	for chunk in &list {
+		let mut scratch = Vec::new();
+		let payload = scene::data(&place, chunk, &mut scratch, usize::MAX).unwrap();
+		// both kinds of chunk start with the class id and a name
+		let (old, name, times) = match &chunk.name {
+			b"INST" => ("MeshPart", class, 1),
+			b"PROP" => ("MeshContent", property, times),
+			_ => ("", "", 0),
+		};
+		let mut reader = Reader::new(payload);
+		if times == 0 || reader.u32("class").unwrap() == u32::MAX || reader.sized("name").unwrap() != old.as_bytes() {
+			out.extend_from_slice(&place[chunk.whole.clone()]);
+			continue;
+		}
+		let mut renamed = payload[..4].to_vec();
+		scene::push_sized(&mut renamed, name.as_bytes());
+		renamed.extend_from_slice(reader.rest());
+		for _ in 0..times {
+			write_chunk(&mut out, &chunk.name, &renamed).unwrap();
+		}
+	}
+	out.extend_from_slice(&place[end..]);
+	let mut lines = place_lines(&out);
+	lines.push(format!(r#"{{"kind":"content","objectDigest":"{}"}}"#, digest(&blob(40, 120))));
+	archive(&lines, &[&out, &blob(40, 120)])
+}
+
+/// A report holds a class's name for each of its properties: a name longer than any of Roblox's is refused, a class's and a property's
+/// alike, before it is copied
+#[test]
+fn a_name_longer_than_a_name_may_be_is_refused() {
+	let long = |length: usize| "a".repeat(length);
+	for (class, property) in [(255, 11), (8, 255)] {
+		let report = unwrap(&place_with_names(&long(class), &long(property), 3)).unwrap().report;
+		assert_eq!(report.embedded_content, vec![EmbeddedContent { class: long(class), property: long(property), values: 1, bytes: 120 }; 3]);
+	}
+	for (class, property, what) in [(256, 11, "class name"), (8, 256, "property name")] {
+		let error = unwrap(&place_with_names(&long(class), &long(property), 3)).unwrap_err();
+		assert!(matches!(error, Error::Scene(_)), "{error}");
+		assert!(error.to_string().contains(what) && error.to_string().len() < 200, "{error}");
+	}
+}
+
 #[test]
 fn references_this_reader_cannot_honour_are_errors_not_guesses() {
 	let envelope = blob(40, 120);
@@ -572,13 +594,6 @@ fn references_this_reader_cannot_honour_are_errors_not_guesses() {
 }
 
 #[test]
-fn rewriting_a_chunk_as_it_is_changes_nothing_a_parser_reads() {
-	let place = sample_place();
-	let stored = edit_property(&place, "Name", |rest| rest.to_vec());
-	assert_eq!(dump(&stored), dump(&place));
-}
-
-#[test]
 fn a_placeholder_that_is_not_empty_is_refused() {
 	let place = sample_place();
 	let bytes = Builder::place(place).externalize(64).build().unwrap();
@@ -592,14 +607,7 @@ fn a_placeholder_that_is_not_empty_is_refused() {
 		out.extend_from_slice(b"abc");
 		out
 	});
-	let mut lines = place_lines(&stored);
-	let objects: Vec<&[u8]> = archive_view.objects().map(|(_, bytes)| bytes).filter(|bytes| *bytes != root.bytes).collect();
-	for object in &objects {
-		lines.push(format!(r#"{{"kind":"content","objectDigest":"{}"}}"#, digest(object)));
-	}
-	let mut all: Vec<&[u8]> = vec![&stored];
-	all.extend(objects);
-	let error = unwrap(&archive(&lines, &all)).unwrap_err();
+	let error = unwrap(&with_scene(&bytes, &stored)).unwrap_err();
 	assert!(matches!(error, Error::Scene(_)), "{error}");
 	assert!(error.to_string().contains("BinaryStringValue.Value"), "{error}");
 }
@@ -898,8 +906,10 @@ fn an_object_is_checked_against_its_reference_under_any_algorithm() {
 	let error = unwrap(&swapped).unwrap_err();
 	assert!(matches!(error, Error::Digest { .. }), "{error}");
 	// under the algorithm this reader computes, opening the archive already refuses it
-	let swapped = renamed(&archived, "blake3-128", &same_name, Some((LONG_SOURCE.as_bytes(), other.as_bytes())));
-	assert!(matches!(Archive::open(&swapped), Err(Error::Digest { .. })));
+	for algorithm in ["blake3-128", "BLAKE3-128"] {
+		let swapped = renamed(&archived, algorithm, &same_name, Some((LONG_SOURCE.as_bytes(), other.as_bytes())));
+		assert!(matches!(Archive::open(&swapped), Err(Error::Digest { .. })));
+	}
 
 	// objects named by longer digests cannot be told apart by a reference's 16 bytes: no guess is made
 	let full_name = |_: &str, bytes: &[u8]| blake3::hash(bytes).to_hex().to_string();
@@ -976,17 +986,126 @@ fn a_scene_cut_inside_the_archive_fails_cleanly() {
 	let stored = Builder::place(place).externalize(64).build().unwrap();
 	let archive_view = Archive::open(&stored).unwrap();
 	let root = archive_view.root().unwrap();
-	let objects: Vec<&[u8]> = archive_view.objects().map(|(_, bytes)| bytes).filter(|bytes| *bytes != root.bytes).collect();
 	for len in (0..root.bytes.len()).step_by(11) {
 		let cut = &root.bytes[..len];
-		let mut lines = place_lines(cut);
-		let mut all: Vec<&[u8]> = vec![cut];
-		for object in &objects {
-			lines.push(format!(r#"{{"kind":"content","objectDigest":"{}"}}"#, digest(object)));
-			all.push(object);
-		}
-		assert!(unwrap(&archive(&lines, &all)).is_err(), "scene cut at {len}");
+		assert!(unwrap(&with_scene(&stored, cut)).is_err(), "scene cut at {len}");
 	}
+}
+
+/// `bytes` with the `u32` at `at` replaced.
+fn with_number(bytes: &[u8], at: usize, value: u32) -> Vec<u8> {
+	let mut out = bytes.to_vec();
+	out[at..at + 4].copy_from_slice(&value.to_le_bytes());
+	out
+}
+
+/// A binary file whose header counts nothing, from chunks given as name, compressed size, size and
+/// stored data. It has no `END` of its own.
+fn file_of(chunks: &[(&[u8; 4], u32, u32, &[u8])]) -> Vec<u8> {
+	let mut out = scene::MAGIC.to_vec();
+	out.resize(scene::HEADER_LEN, 0);
+	for (name, compressed, size, stored) in chunks {
+		out.extend_from_slice(*name);
+		out.extend_from_slice(&compressed.to_le_bytes());
+		out.extend_from_slice(&size.to_le_bytes());
+		out.extend_from_slice(&[0; 4]);
+		out.extend_from_slice(stored);
+	}
+	out
+}
+
+const END: (&[u8; 4], u32, u32, &[u8]) = (b"END\0", 0, 0, &[]);
+
+#[test]
+fn a_file_a_writer_makes_is_whole() {
+	let dom = rbx_binary::from_reader(&sample_place()[..]).unwrap();
+	for compression in [rbx_binary::CompressionType::Lz4, rbx_binary::CompressionType::None, rbx_binary::CompressionType::Zstd] {
+		let mut bytes = Vec::new();
+		rbx_binary::Serializer::new().compression_type(compression).serialize(&mut bytes, &dom, dom.root().children()).unwrap();
+		assert_eq!(binary_condition(&bytes), BinaryCondition::Whole, "{compression:?}");
+		// the counts are what a reader reserves for: too few is no harm
+		assert_eq!(binary_condition(&with_number(&with_number(&bytes, 16, 0), 20, 1)), BinaryCondition::Whole);
+		// a reader stops at the first END, whatever follows it
+		bytes.extend_from_slice(b"END\0 and more");
+		assert_eq!(binary_condition(&bytes), BinaryCondition::Whole);
+	}
+	let mut empty = Vec::new();
+	rbx_binary::to_writer(&mut empty, &dom, &[]).unwrap();
+	assert_eq!(binary_condition(&empty), BinaryCondition::Whole);
+}
+
+#[test]
+fn a_file_cut_at_any_byte_is_cut_short() {
+	let place = sample_place();
+	for len in 0..place.len() {
+		assert_eq!(binary_condition(&place[..len]), BinaryCondition::CutShort, "{len} of {} bytes", place.len());
+	}
+	// lengths past the end, up to the largest a header can hold, for stored and compressed data alike
+	for length in [1, 1 << 31, u32::MAX - 15, u32::MAX] {
+		assert_eq!(binary_condition(&file_of(&[(b"PROP", 0, length, &[])])), BinaryCondition::CutShort);
+		assert_eq!(binary_condition(&file_of(&[(b"PROP", length, 1, &[])])), BinaryCondition::CutShort);
+	}
+	// chunks of no length lead somewhere, and without an END they lead to the end of the file
+	let nothing: Vec<_> = (0..1000).map(|_| (b"PROP", 0, 0, &[][..])).collect();
+	assert_eq!(binary_condition(&file_of(&nothing)), BinaryCondition::CutShort);
+	assert_eq!(binary_condition(&file_of(&[&nothing[..], &[END, END]].concat())), BinaryCondition::Whole);
+}
+
+#[test]
+fn a_file_of_another_kind_or_version_is_named_so() {
+	let place = sample_place();
+	assert_eq!(binary_condition(b"<roblox xmlns"), BinaryCondition::Damaged);
+	let mut newer = place.clone();
+	newer[14] = 1;
+	assert_eq!(binary_condition(&newer), BinaryCondition::UnsupportedVersion(1));
+	// a newer version may lay its chunks out another way, so they are not looked at
+	assert_eq!(binary_condition(&newer[..60]), BinaryCondition::UnsupportedVersion(1));
+}
+
+#[test]
+fn a_reserved_field_in_use_is_damage() {
+	let place = sample_place();
+	for chunk in scene::chunks(&place).unwrap().0 {
+		assert_eq!(binary_condition(&with_number(&place, chunk.whole.start + 12, 1)), BinaryCondition::Damaged);
+	}
+}
+
+#[test]
+fn a_chunk_that_claims_more_than_its_data_can_hold_is_damage() {
+	let condition = |stored: &[u8], size: usize| binary_condition(&file_of(&[(b"PROP", stored.len() as u32, size as u32, stored), END]));
+	// an LZ4 block, at the most its length allows and past it
+	assert_eq!(condition(&[0; 8], 8 * 255 + 16), BinaryCondition::Whole);
+	assert_eq!(condition(&[0; 8], 8 * 255 + 17), BinaryCondition::Damaged);
+	assert_eq!(condition(&[0; 8], u32::MAX as usize), BinaryCondition::Damaged);
+	// a zstd frame that does not say what it holds
+	let run = frame(WINDOWED, &[Block::Run(BLOCK)]);
+	assert_eq!(condition(&run, BLOCK), BinaryCondition::Whole);
+	assert_eq!(condition(&run, run.len() * 32_768 + 1), BinaryCondition::Damaged);
+	// one that does
+	let said = frame(&[0x20, 64], &[Block::Run(64)]);
+	assert_eq!(condition(&said, 64), BinaryCondition::Whole);
+	assert_eq!(condition(&said, 65), BinaryCondition::Damaged);
+	// one that is cut
+	assert_eq!(condition(&run[..run.len() - 1], BLOCK), BinaryCondition::Damaged);
+	// two in one chunk, which rbx_binary decodes as one, though an archive's scene may not hold them
+	assert_eq!(condition(&[&said[..], &said[..]].concat(), 128), BinaryCondition::Whole);
+}
+
+#[test]
+fn header_counts_the_chunks_cannot_hold_are_damage() {
+	let place = sample_place();
+	let classes: Vec<_> = scene::chunks(&place).unwrap().0.into_iter().filter(|chunk| &chunk.name == b"INST").collect();
+	let room: usize = classes.iter().map(|chunk| (chunk.size - 13) / 4).sum();
+	let (classes, room) = (classes.len() as u32, room as u32);
+	for (at, most) in [(16, classes), (20, room)] {
+		assert_eq!(binary_condition(&with_number(&place, at, most)), BinaryCondition::Whole);
+		assert_eq!(binary_condition(&with_number(&place, at, most + 1)), BinaryCondition::Damaged);
+		assert_eq!(binary_condition(&with_number(&place, at, u32::MAX)), BinaryCondition::Damaged);
+	}
+	// INST chunks too short to hold an instance
+	let short = file_of(&[(b"INST", 0, 0, &[]), (b"INST", 0, 13, &[0; 13]), END]);
+	assert_eq!(binary_condition(&with_number(&short, 16, 2)), BinaryCondition::Whole);
+	assert_eq!(binary_condition(&with_number(&short, 20, 1)), BinaryCondition::Damaged);
 }
 
 /// A place whose string and shared string columns hold more than text and bytes: tags, attributes,

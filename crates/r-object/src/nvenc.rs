@@ -242,6 +242,31 @@ type Call = unsafe extern "system" fn(*mut c_void, *mut c_void) -> Status;
 type Destroy = unsafe extern "system" fn(*mut c_void) -> Status;
 type LastError = unsafe extern "system" fn(*mut c_void) -> *const c_char;
 
+/// A browser loads no libraries: the encoder is refused there as on a machine without the driver.
+#[cfg(target_arch = "wasm32")]
+mod libloading {
+	pub struct Library(std::convert::Infallible);
+	pub struct Symbol<T>(T);
+
+	impl Library {
+		pub unsafe fn new(_name: &str) -> Result<Self, &'static str> {
+			Err("a browser loads no libraries")
+		}
+
+		pub unsafe fn get<T>(&self, _name: &[u8]) -> anyhow::Result<Symbol<T>> {
+			match self.0 {}
+		}
+	}
+
+	impl<T> std::ops::Deref for Symbol<T> {
+		type Target = T;
+
+		fn deref(&self) -> &T {
+			&self.0
+		}
+	}
+}
+
 /// The driver's encoder library and CUDA, loaded once, with the encoder's entry points.
 struct Api {
 	_encode: libloading::Library,

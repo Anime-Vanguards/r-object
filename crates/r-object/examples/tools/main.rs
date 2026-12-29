@@ -2,12 +2,12 @@
 
 use std::process::{Command, ExitCode, Termination};
 
-// Each tool is a module written like a standalone example: `pub fn main`, its arguments from std::env::args();
-// a #[cfg] before a name leaves the tool out where its modules don't build
+// Each tool is a module written like a standalone example: `pub fn main`, its arguments from std::env::args().
+// A new one goes in the table below, which declares its module too. A #[cfg] leaves the tool out where its modules
+// don't build.
 macro_rules! tools {
 	($($(#[$attribute:meta])* $name:ident),+ $(,)?) => {
 		$($(#[$attribute])* mod $name;)+
-
 		const TOOLS: &[(&str, fn() -> ExitCode)] = &[$($(#[$attribute])* (stringify!($name), || $name::main().report())),+];
 	};
 }
@@ -18,16 +18,14 @@ tools!(
 	capture_place,
 	characters_scan,
 	class_counts,
-	class_defaults,
 	composite_atlas,
 	dds_info,
-	decode_image,
 	dump_scripts,
+	#[cfg(windows)] // the Studio capture harness is Windows only
 	exposure_groups,
 	extract_model,
 	fetch_asset,
 	fetch_image,
-	filter_model,
 	gpu_probe,
 	gpu_start,
 	grep_model,
@@ -46,16 +44,15 @@ tools!(
 	particle_solo,
 	place_tree,
 	reflect,
+	#[cfg(windows)]
 	rerender,
-	#[cfg(windows)] // the Studio capture harness is Windows only
+	#[cfg(windows)]
 	resize_capture,
 	scene_dump,
 	scene_parts,
 	scene_reuse,
-	sky_cube_mips,
 	still_beams,
 	strip_class,
-	strip_classes,
 	texture_pack,
 	tile_models,
 	union_data,
@@ -67,12 +64,14 @@ tools!(
 	vfx_census,
 	vfx_dump,
 	vfx_fuzz,
+	#[cfg(windows)]
 	vfx_groups,
 	#[cfg(windows)]
 	vfx_order,
 	vfx_solo,
 	vram_probe,
 	warm_check,
+	#[cfg(windows)]
 	wrap_place,
 );
 
@@ -111,6 +110,11 @@ fn main() -> ExitCode {
 			ExitCode::from(2)
 		}
 	}
+}
+
+/// The first `most` characters of `text`: a cut at a byte can lie inside a character, and panics.
+fn clipped(text: &str, most: usize) -> &str {
+	text.char_indices().nth(most).map_or(text, |(end, _)| &text[..end])
 }
 
 fn usage() -> String {

@@ -70,7 +70,7 @@ fn dark(pixel: [i32; 3]) -> bool {
 
 fn looking(studio: &Studio, scene: &Scene, camera: CameraSpec, background: f32) -> Shot {
 	super::plain_frames::draw();
-	let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera, background: Background::Color([background; 3]), bloom: false, gui_scale: Some(1.0), ..Default::default() };
+	let request = ViewRequest { width: SIDE as u32, height: SIDE as u32, camera, background: Background::Light([background; 3]), bloom: false, gui_scale: Some(1.0), ..Default::default() };
 	let (images, _) = studio.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
 	Shot(images[0].rgba.clone())
 }
@@ -336,7 +336,8 @@ fn an_adornment_is_its_color() {
 			if class == "SurfaceSelection" {
 				adornment = adornment.with_property("TargetSurface", Enum::from_u32(5));
 			}
-			let shot = view(&studio, &in_the_dark(adorned_at(Affine3A::IDENTITY, Vec3::splat(2.0), adornment)), FRONT);
+			// (turned: a surface selection's bar that faces the camera shows a white highlight over its color)
+			let shot = view(&studio, &in_the_dark(adorned_at(Affine3A::from_rotation_y(30f32.to_radians()), Vec3::splat(2.0), adornment)), FRONT);
 			// (a surface selection is a frame round the face: its lower bar)
 			let [r, g, b] = if class == "SurfaceSelection" { shot.studs(0.0, -1.0) } else { shot.middle() };
 			assert_eq!([r > 120, g > 120], shown, "{class}: {r} {g} {b}");
@@ -758,10 +759,15 @@ fn shaded(class: &str) {
 			wall(&mut model, 0.0);
 		}
 		// (a little off the axis: a cone and a pyramid show their sides there)
-		bright(view(&studio, &lit(model, |environment| environment.ambient = Vec3::splat(light)), FRONT).studs(0.3, 0.3))
+		view(&studio, &lit(model, |environment| environment.ambient = Vec3::splat(light)), FRONT).studs(0.3, 0.3)
 	};
 	// (in the dark, in the light, behind a wall in the light)
-	let drawn = |shading: Option<u32>, on_top: bool| (shown(shading, on_top, false, 0.0), shown(shading, on_top, false, 0.5), shown(shading, on_top, true, 0.5));
+	let samples = |shading: Option<u32>, on_top: bool| [shown(shading, on_top, false, 0.0), shown(shading, on_top, false, 0.5), shown(shading, on_top, true, 0.5)];
+	let drawn = |shading, on_top| {
+		let [dark, light, behind] = samples(shading, on_top);
+		// (an XRay handle shows half through the wall, and half of a lit white one is past 30: scene::adornments)
+		(bright(dark), bright(light), behind.into_iter().max() > Some(30))
+	};
 	assert_eq!(drawn(None, false), (true, true, false), "the default: unlit and occluded");
 	assert_eq!(drawn(Some(0), false), (true, true, false), "Default");
 	assert_eq!(drawn(Some(1), false), (false, true, false), "Shaded: lit and occluded");
@@ -770,7 +776,8 @@ fn shaded(class: &str) {
 	assert_eq!(drawn(Some(4), false), (true, true, true), "AlwaysOnTop: unlit, on top");
 	assert_eq!(drawn(Some(0), true), (true, true, true), "the legacy property on a Default one");
 	for shading in 1..=4 {
-		assert_eq!(drawn(Some(shading), true), drawn(Some(shading), false), "the legacy property does nothing with Shading {shading}");
+		// A brighter XRay or AlwaysOnTop pixel can still clear the same visibility threshold.
+		assert_eq!(samples(Some(shading), true), samples(Some(shading), false), "the legacy property does nothing with Shading {shading}");
 	}
 }
 
@@ -961,6 +968,23 @@ fn a_double_sided_image_handle_shows_from_both_sides() {
 		[Vec3::NEG_Z, Vec3::Z].into_iter().filter(|&from| bright(view(&studio, &scene, from).middle())).count()
 	};
 	assert_eq!((shown(false), shown(true)), (1, 2));
+}
+
+/// ImageHandleAdornment.DoubleSided, of an image over the finished picture (AlwaysOnTop, ZIndex 1): it shows from one side or from both,
+/// and only the face one looks at covers what is behind: half of it at Transparency 0.5.
+#[test]
+fn an_image_handle_on_top_shows_one_face_at_a_time() {
+	let studio = Studio::without_an_install("world-image-on-top-sides");
+	let image = studio.flat("white.dds", [255; 4]);
+	let shown = |double_sided: bool| {
+		let handle = InstanceBuilder::new("ImageHandleAdornment").with_property("Image", image.clone()).with_property("Size", Vector2::new(4.0, 4.0)).with_property("DoubleSided", double_sided);
+		let scene = lit(adorned(handle.with_property("AlwaysOnTop", true).with_property("ZIndex", 1i32).with_property("Transparency", 0.5f32)), daylight);
+		[Vec3::NEG_Z, Vec3::Z].map(|from| view(&studio, &scene, from).middle()[0])
+	};
+	let half = |red: &i32| (115..=135).contains(red);
+	let (one, both) = (shown(false), shown(true));
+	assert!(one.iter().filter(|red| half(red)).count() == 1 && one.iter().any(|&red| red < 12), "one side: {one:?}");
+	assert!(both.iter().all(half), "both sides: {both:?}");
 }
 
 /// ImageHandleAdornment.ImageContent: "It is the backing content for ImageHandleAdornment.Image and defaults to
@@ -1457,16 +1481,27 @@ fn a_surface_guis_sizing_mode_fixes_or_scales_its_canvas_with_plain_frames() {
 #[test]
 fn a_surface_guis_z_offset_layers_it_without_lifting_it_with_plain_frames() {
 	let studio = Studio::without_an_install("world-z-offset");
-	let blue_over = |orange: f32, blue: f32| {
+	let blue_over = |orange: f32, blue: f32, on_top: bool| {
 		let mut model = ModelBuilder::new("Docs");
 		let board = model.part(&PartSpec { name: "Board".into(), size: Vec3::new(3.0, 3.0, 0.5), color: [0; 3], ..Default::default() });
 		for (offset, color) in [(orange, ORANGE), (blue, [0, 0, 255])] {
-			model.child(board, InstanceBuilder::new("SurfaceGui").with_property("LightInfluence", 0.0f32).with_property("ZOffset", offset).with_child(frame(color, udim2(1.0, 0, 1.0, 0))));
+			model.child(
+				board,
+				InstanceBuilder::new("SurfaceGui")
+					.with_property("LightInfluence", 0.0f32)
+					.with_property("AlwaysOnTop", on_top)
+					.with_property("ZOffset", offset)
+					.with_child(frame(color, udim2(1.0, 0, 1.0, 0))),
+			);
 		}
-		let [r, _, b] = view(&studio, &in_the_dark(model), FRONT).middle();
+		let pixel @ [r, _, b] = view(&studio, &in_the_dark(model), FRONT).middle();
+		assert!(bright(pixel), "expected a panel, got {pixel:?}");
 		b > r
 	};
-	assert_ne!(blue_over(1.0, 0.0), blue_over(0.0, 1.0), "the offsets pick which is over the other");
+	for on_top in [false, true] {
+		assert!(!blue_over(1.0, 0.0, on_top), "orange over blue, AlwaysOnTop {on_top}");
+		assert!(blue_over(0.0, 1.0, on_top), "blue over orange, AlwaysOnTop {on_top}");
+	}
 	let from_the_side = |offset: f32| {
 		let surface = gui("SurfaceGui").with_property("LightInfluence", 0.0f32).with_property("ZOffset", offset);
 		view(&studio, &in_the_dark(boarded("SurfaceGui", surface)), Quat::from_rotation_y(-1.2) * FRONT).0
@@ -1499,9 +1534,9 @@ fn viewport_cube(ambient: Color3, light: Color3, direction: Vec3) -> Scene {
 
 const BLACK: Color3 = Color3 { r: 0.0, g: 0.0, b: 0.0 };
 
-// Even without light the frame's surfaces have a minimum brightness (environment::viewport_floor).
+// Even without light the frame's surfaces show a little, the more the further the camera: its haze (environment::VIEWPORT_FOG).
 fn cube_face(studio: &Studio, scene: &Scene, side: Vec3) -> [i32; 3] {
-	view(studio, &scene.guis[0].viewports[0].scene, side).middle()
+	looking(studio, &scene.guis[0].viewports[0].scene, CameraSpec::LookAt { eye: (side * 20.0).into(), target: [0.0; 3], fov: 20.0 }, 0.0).middle()
 }
 
 /// ViewportFrame.Ambient: "the lighting hue applied to the area within the ViewportFrame". With no direct light,

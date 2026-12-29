@@ -99,11 +99,6 @@ def missing(workload):
 	return sorted({arg for name in names for arg in WORKLOADS[name] if arg in INPUTS and not Path(arg).exists()})
 
 
-def version():
-	match = re.search(r'^version\s*=\s*"([^"]+)"', (MAIN / "crates" / "r-object" / "Cargo.toml").read_text(encoding="utf-8"), re.M)
-	return match.group(1) if match else "0.1.0"
-
-
 SUITES = {
 	"nosvc": ["tiny", "unit", "maps", "gui", "video-map", "video-still", "video-vfx", "video-gui", "grid"],
 	"svc": ["cold", "tiny", "unit", "maps", "gui", "video-map", "video-still", "video-vfx", "video-gui", "grid", "idle"],
@@ -120,28 +115,36 @@ def base_env():
 	return env
 
 
-def build_id(exe):
+def service_infos(exe):
+	"""This build's running services, the latest started first. A record is named <version>-<size>-<mtime> of the
+	executable, then + and a hash of the settings that change the output (--env's, say): the size and time say whose it is."""
 	st = os.stat(exe)
-	return f"{version()}-{st.st_size}-{int(st.st_mtime_ns // 1_000_000)}"
+	ours = re.compile(rf"-{st.st_size}-{st.st_mtime_ns // 1_000_000}(\+[0-9a-f]+)?\.json$")
+	infos = []
+	for path in (STATE / "services").glob("*.json"):
+		if not ours.search(path.name):
+			continue
+		try:
+			info = json.loads(path.read_text())
+			if psutil.Process(info["pid"]).is_running():
+				infos.append(info)
+		except Exception:
+			pass
+	return sorted(infos, key=lambda info: info.get("started", 0), reverse=True)
 
 
 def service_info(exe):
-	path = STATE / "services" / f"{build_id(exe)}.json"
-	try:
-		info = json.loads(path.read_text())
-		proc = psutil.Process(info["pid"])
-		if proc.is_running():
-			return info
-	except Exception:
-		pass
-	return None
+	"""The service this build's runs use: every suite stops the build's services before it starts one."""
+	return next(iter(service_infos(exe)), None)
 
 
 def shutdown_service(exe):
-	"""Asks this build's own service (by its recorded port) to exit, and waits for its pid."""
-	info = service_info(exe)
-	if not info:
-		return
+	"""Asks this build's own services (by their recorded ports) to exit, and waits for their pids."""
+	for info in service_infos(exe):
+		stop_service(info)
+
+
+def stop_service(info):
 	try:
 		req = urllib.request.Request(f"http://127.0.0.1:{info['port']}/shutdown", data=b"{}", method="POST", headers=headers(STATE, info))
 		urllib.request.urlopen(req, timeout=5).read()
@@ -344,7 +347,7 @@ def run_one(exe, label, workload, service, rep, extra_env=None):
 	return record
 
 
-def run_parallel(exe, label, kind, rep):
+def run_parallel(exe, label, kind, rep, extra_env=None):
 	"""Concurrent clients on this build's warm service, or separate --no-service processes."""
 	jobs = PARALLEL[kind]
 	service = jobs[0][1]
@@ -354,7 +357,7 @@ def run_parallel(exe, label, kind, rep):
 	for i, (workload, svc) in enumerate(jobs):
 		out = OUT / label / f"{kind}-{rep}-{i}"
 		cmd = [exe, *WORKLOADS[workload], "--out", str(out), "--json"]
-		env = base_env()
+		env = {**base_env(), **(extra_env or {})}
 		if not svc:
 			cmd.append("--no-service")
 			env["R_OBJECT_MEMORY_REPORT"] = "1"
@@ -471,7 +474,7 @@ def cmd_run(argv):
 						if (only and kind not in only) or missing(kind):
 							continue
 						gate()
-						emit(run_parallel(exe, label, kind, rep), label, rep)
+						emit(run_parallel(exe, label, kind, rep, env), label, rep)
 					shutdown_service(exe)
 
 
@@ -529,15 +532,13 @@ def cmd_same(argv):
 		if a not in d or b not in d:
 			continue
 		ha, hb = d[a], d[b]
-		# within-bin stability and across bins
-		def norm(h):
-			return {k.split("/", 1)[-1] if k[0].isdigit() and "-" in k.split("/")[0] else k: v for k, v in h.items()}
-		sa = [norm(h) for h in ha]
-		sb = [norm(h) for h in hb]
-		stable_a = all(x == sa[0] for x in sa)
-		stable_b = all(x == sb[0] for x in sb)
-		diff = [k for k in sa[0] if sb and sa[0].get(k) != sb[0].get(k)]
-		print(f"{key[0]:>6} {key[1]:<12} files {len(sa[0])}: {a} stable {stable_a}, {b} stable {stable_b}, differ {len(diff)} {diff[:6]}")
+		# within-bin stability and across bins; a parallel run's names start with their job (0-unit/front.png), and a
+		# file that only one bin wrote differs
+		stable_a = all(x == ha[0] for x in ha)
+		stable_b = all(x == hb[0] for x in hb)
+		names = sorted(set(ha[0]) | set(hb[0]))
+		diff = [k for k in names if ha[0].get(k) != hb[0].get(k)]
+		print(f"{key[0]:>6} {key[1]:<12} files {len(names)}: {a} stable {stable_a}, {b} stable {stable_b}, differ {len(diff)} {diff[:6]}")
 
 
 

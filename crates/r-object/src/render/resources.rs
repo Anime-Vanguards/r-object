@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static LEVELS_VERSION: AtomicU64 = AtomicU64::new(1);
 
-pub(super) fn levels_version() -> u64 {
+#[doc(hidden)]
+pub fn levels_version() -> u64 {
 	LEVELS_VERSION.load(Ordering::Acquire)
 }
 use std::sync::{Arc, OnceLock};
@@ -20,7 +21,7 @@ use parking_lot::Mutex;
 use wgpu::util::DeviceExt;
 
 use super::geometry::CpuMesh;
-use super::gpu::Gpu;
+use super::gpu::{Gpu, HeldBytes, Owned};
 
 /// Provenance of a cached resource with respect to local files on disk: what stamp its bytes were
 /// proven to match at read time, so higher-level caches (materials, prepared parts/scenes, skies,
@@ -37,13 +38,15 @@ pub enum StampProof {
 }
 
 /// Returns a transient skinned vertex buffer to [`super::skinning::VertexBufferPool`] on drop.
-pub(super) struct PooledVertexBuffer {
+#[doc(hidden)]
+pub struct PooledVertexBuffer {
 	pool: Arc<super::skinning::VertexBufferPool>,
 	buffer: Option<wgpu::Buffer>,
 }
 
 impl PooledVertexBuffer {
-	pub(super) fn new(pool: Arc<super::skinning::VertexBufferPool>, buffer: wgpu::Buffer) -> Self {
+	#[doc(hidden)]
+	pub fn new(pool: Arc<super::skinning::VertexBufferPool>, buffer: wgpu::Buffer) -> Self {
 		Self { pool, buffer: Some(buffer) }
 	}
 }
@@ -66,6 +69,9 @@ pub struct GpuMesh {
 	/// The box of what it draws (mesh space): `bounds`, but a posed skinned copy's own (its `bounds`
 	/// stay the bind pose's, which the part's mesh transform and its decals follow).
 	pub drawn: (Vec3, Vec3),
+	/// A wider clip box for views drawing a lower level, if needed.
+	#[doc(hidden)]
+	pub lod_bounds: Option<(Vec3, Vec3)>,
 	/// The largest ball about its box's middle that none of its triangles enters (mesh space; radius 0: none):
 	/// [`super::geometry::CpuMesh::hollow`]. A posed skinned copy has none.
 	pub hollow: (Vec3, f32),
@@ -85,7 +91,11 @@ pub struct GpuMesh {
 	/// Local-file stamp provenance for this mesh.
 	pub proof: StampProof,
 	/// Pool return guard for single-use skinned vertex buffers.
-	pub(super) _pooled: Option<PooledVertexBuffer>,
+	#[doc(hidden)]
+	pub _pooled: Option<PooledVertexBuffer>,
+	/// What counts its buffers, those it shares with its bind mesh included ([`Gpu::count_held`])
+	#[doc(hidden)]
+	pub counted: Vec<Arc<HeldBytes>>,
 }
 
 /// The triangles of a mesh's finest level (`lods[0]`) a decal may draw on, per box face (NormalId
@@ -93,8 +103,8 @@ pub struct GpuMesh {
 /// only those, the shader's discard (`decal_left_out`) still deciding each fragment. A triangle is
 /// left out only where no fragment of it could pass that discard:
 /// - `normal`, a decal projected through its part's box (blocks, wedges, unions, MeshParts): in the
-///   part's space the mesh's normals are its own divided by a positive scale per axis (the part's
-///   mesh transform is a positive scale, `Renderer::decal_runs` checks), so a face can face the
+///   part's space the mesh's normals are its own divided by a positive scale per axis
+///   (`decal_runs` checks both mesh scale and box axes), so a face can face the
 ///   fragment, or be the one its normal points most nearly at, only where some vertex normal has a
 ///   positive component along it. Left out: every vertex normal's component along the face 0 or
 ///   against it, and the three normals' components of one sign or 0 on every axis (so no blend of
@@ -111,7 +121,8 @@ pub struct DecalFaces {
 const DECAL_RUNS: usize = 16;
 
 impl DecalFaces {
-	pub(super) fn of(mesh: &CpuMesh) -> Option<Arc<Self>> {
+	#[doc(hidden)]
+	pub fn of(mesh: &CpuMesh) -> Option<Arc<Self>> {
 		let range = mesh.lods.first()?.clone();
 		let indices = mesh.indices.get(range.start as usize..range.end as usize)?;
 		if !indices.len().is_multiple_of(3) || indices.iter().any(|&index| index as usize >= mesh.vertices.len()) {
@@ -200,7 +211,8 @@ impl GpuMesh {
 	}
 
 	/// Uploads `mesh` using CPU-derived metadata already computed ahead of GPU creation.
-	pub(super) fn upload_prewarmed(
+	#[doc(hidden)]
+	pub fn upload_prewarmed(
 		gpu: &Gpu,
 		label: &str,
 		mesh: &CpuMesh,
@@ -222,6 +234,7 @@ impl GpuMesh {
 		let bytes = (std::mem::size_of_val(mesh.vertices.as_slice()) + std::mem::size_of_val(mesh.indices.as_slice())) as u64;
 		// staged until a submission carries them, as queued writes are
 		gpu.uploaded(bytes);
+		let counted = gpu.count_held(bytes, [Owned::Buffer(vertex_buffer.clone()), Owned::Buffer(index_buffer.clone())]).into_iter().collect();
 		Self {
 			vertex_buffer,
 			index_buffer,
@@ -229,6 +242,7 @@ impl GpuMesh {
 			high_quality: mesh.high_quality,
 			bounds: mesh.bounds,
 			drawn: mesh.bounds,
+			lod_bounds: mesh.lod_bounds(),
 			hollow,
 			shadow_clusters,
 			bind: None,
@@ -237,6 +251,7 @@ impl GpuMesh {
 			bytes,
 			proof: StampProof::Remote,
 			_pooled: None,
+			counted,
 		}
 	}
 }
@@ -253,6 +268,8 @@ pub struct GpuTexture {
 	pub dxt5nm: bool,
 	/// A two-channel (BC5) normal map: X in red, Y in green, Z reconstructed.
 	pub normal_rg: bool,
+	/// A map of one number a texel lies in its green (BC1, `r_object_image::rough_level`), not its red.
+	pub in_green: bool,
 	/// Its levels' bytes, all of them
 	pub full_bytes: u64,
 	/// What the GPU holds of it (`None`: nothing yet, a texture on disk not asked for)
@@ -266,6 +283,8 @@ pub struct GpuTexture {
 	/// What is drawn in this texture's place for now: why, as a render reports it. Kept as a failure is, for
 	/// [`FAILURE_TTL`], and never written to disk. None for a texture that is the asset's own.
 	pub stand_in: Option<Arc<str>>,
+	/// [`GpuTexture::mean`], once asked for
+	mean: OnceLock<Option<f32>>,
 }
 
 /// The levels of a texture the GPU holds: its level `base` down to its coarsest, as a texture of
@@ -276,6 +295,9 @@ pub struct Held {
 	pub view: wgpu::TextureView,
 	pub base: u32,
 	pub bytes: u64,
+	/// What counts them ([`Gpu::count_held`])
+	#[doc(hidden)]
+	pub _counted: Option<Arc<HeldBytes>>,
 }
 
 impl Drop for GpuTexture {
@@ -289,24 +311,22 @@ impl Drop for GpuTexture {
 pub use super::texels::TextureUse;
 
 impl GpuTexture {
-	/// `image` as [`GpuTexture::upload`] puts it on the GPU: block-compressed as it is where the device
-	/// takes BC and its size is whole blocks, else expanded to RGBA8.
-	pub fn uploadable<'a>(gpu: &Gpu, image: &'a r_object_image::Image) -> std::borrow::Cow<'a, r_object_image::Image> {
-		super::texels::uploadable(image, gpu.supports_bc())
+	/// The bytes [`GpuTexture::upload`] writes of `image`, known before anything is expanded.
+	#[doc(hidden)]
+	pub fn upload_bytes(gpu: &Gpu, image: &r_object_image::Image) -> u64 {
+		super::texels::uploaded_bytes(image, Self::keeps_blocks(gpu, image))
+	}
+
+	/// Whether `image`'s blocks go up as they are (`false`: as texels, if it has blocks)
+	fn keeps_blocks(gpu: &Gpu, image: &r_object_image::Image) -> bool {
+		gpu.supports_bc() && super::texels::drawn_format(image.format, image.dxt5nm, gpu.is_software()) == image.format
 	}
 
 	pub fn upload(gpu: &Gpu, label: &str, image: &r_object_image::Image, usage: TextureUse) -> Result<Self> {
-		use r_object_image::PixelFormat;
-		let image = &*Self::uploadable(gpu, image);
-		if image.format != PixelFormat::Rgba8 && image.format.block_bytes().is_none() {
-			return Err(anyhow!("{label}: unsupported pixel format {:?}", image.format));
-		}
+		let image = &*super::texels::uploadable(image, Self::keeps_blocks(gpu, image));
 		let format = texture_format(image.format);
 		let levels = image.levels.len().max(1) as u32;
-		let max_dimension = gpu.device.limits().max_texture_dimension_2d;
-		if image.width == 0 || image.height == 0 || image.width > max_dimension || image.height > max_dimension {
-			return Err(anyhow!("{label}: texture size {}x{} unsupported", image.width, image.height));
-		}
+		check_size(gpu, label, image.width, image.height)?;
 		let size = wgpu::Extent3d { width: image.width, height: image.height, depth_or_array_layers: 1 };
 		let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
 			label: Some(label),
@@ -345,18 +365,38 @@ impl GpuTexture {
 		}
 		gpu.uploaded(bytes);
 		let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-		Ok(Self::whole(texture, view, image.width, image.height, [image.has_alpha, image.dxt5nm, usage.is_normal() && image.format == r_object_image::PixelFormat::Bc5], bytes))
+		let _counted = gpu.count_held(bytes, [Owned::Texture(texture.clone())]);
+		let flags = [image.has_alpha, image.dxt5nm, usage.is_normal() && image.format == r_object_image::PixelFormat::Bc5];
+		let mut whole = Self::holding(Held { texture, view, base: 0, bytes, _counted }, image.width, image.height, flags);
+		if let Some(coarsest) = image.levels.last().filter(|_| usage == TextureUse::Scalar) {
+			let size = |full: u32| (full >> (levels - 1)).max(1);
+			whole.mean = OnceLock::from(Some(red_mean(image.format, size(image.width), size(image.height), coarsest.clone())));
+		}
+		Ok(whole)
+	}
+
+	/// Refuses a texture opened from its kept file as [`GpuTexture::upload`] refuses one: by its full size.
+	#[doc(hidden)]
+	pub fn fits(&self, gpu: &Gpu) -> Result<()> {
+		check_size(gpu, self.source.as_ref().map_or("texture", |source| &source.label), self.width, self.height)
 	}
 
 	/// A texture the GPU holds whole: `[has_alpha, dxt5nm, normal_rg]`, its levels' bytes.
-	pub fn whole(texture: wgpu::Texture, view: wgpu::TextureView, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3], bytes: u64) -> Self {
-		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes: bytes, held: parking_lot::RwLock::new(Some(Held { texture, view, base: 0, bytes })), source: None, id: 0, proof: StampProof::Remote, stand_in: None }
+	pub fn whole(texture: wgpu::Texture, view: wgpu::TextureView, width: u32, height: u32, flags: [bool; 3], bytes: u64) -> Self {
+		Self::holding(Held { texture, view, base: 0, bytes, _counted: None }, width, height, flags)
+	}
+
+	fn holding(held: Held, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3]) -> Self {
+		let in_green = held.texture.format() == wgpu::TextureFormat::Bc1RgbaUnorm;
+		Self { width, height, has_alpha, dxt5nm, normal_rg, in_green, full_bytes: held.bytes, held: parking_lot::RwLock::new(Some(held)), source: None, id: 0, proof: StampProof::Remote, stand_in: None, mean: OnceLock::new() }
 	}
 
 	/// A texture whose levels are read from `source` once asked for, with its slot in the residency
 	/// feedback.
-	pub(super) fn on_disk(source: super::texture_files::Source, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3], full_bytes: u64) -> Self {
-		Self { width, height, has_alpha, dxt5nm, normal_rg, full_bytes, held: parking_lot::RwLock::new(None), source: Some(source), id: super::residency::take_id(), proof: StampProof::Remote, stand_in: None }
+	#[doc(hidden)]
+	pub fn on_disk(source: super::texture_files::Source, width: u32, height: u32, [has_alpha, dxt5nm, normal_rg]: [bool; 3], full_bytes: u64) -> Self {
+		let in_green = source.format == r_object_image::PixelFormat::Bc1;
+		Self { width, height, has_alpha, dxt5nm, normal_rg, in_green, full_bytes, held: parking_lot::RwLock::new(None), source: Some(source), id: super::residency::take_id(), proof: StampProof::Remote, stand_in: None, mean: OnceLock::new() }
 	}
 
 	/// What the GPU holds of it now.
@@ -364,13 +404,22 @@ impl GpuTexture {
 		self.held.read().clone()
 	}
 
+	/// How rough or metallic a material's map is as a whole: the average of its red channel, 0 to 1, as its coarsest level holds it (each level
+	/// averages the one before, down to one texel). None for one that went up as anything else, or whose level can't be read.
+	#[doc(hidden)]
+	pub fn mean(&self) -> Option<f32> {
+		*self.mean.get_or_init(|| self.source.as_ref().and_then(super::texture_files::Source::mean))
+	}
+
 	/// Where its levels are read from, when the GPU may hold fewer than all.
-	pub(super) fn source(&self) -> Option<&super::texture_files::Source> {
+	#[doc(hidden)]
+	pub fn source(&self) -> Option<&super::texture_files::Source> {
 		self.source.as_ref()
 	}
 
 	/// Reallocates heap strings on the calling thread so parallel prewarm worker pages are not pinned.
-	pub(super) fn repack_strings(&mut self) {
+	#[doc(hidden)]
+	pub fn repack_strings(&mut self) {
 		if let Some(source) = self.source.as_mut() {
 			source.repack_strings();
 		}
@@ -384,7 +433,8 @@ impl GpuTexture {
 
 	/// `held` (read from its source, its copies submitted) is what it holds now, unless it holds finer
 	/// levels already.
-	pub(super) fn hold(&self, held: Held) {
+	#[doc(hidden)]
+	pub fn hold(&self, held: Held) {
 		let mut current = self.held.write();
 		if current.as_ref().is_none_or(|current| current.base > held.base) {
 			*current = Some(held);
@@ -439,6 +489,22 @@ impl GpuTexture {
 	}
 }
 
+/// Refuses a texture larger than the device takes, or of no size.
+fn check_size(gpu: &Gpu, label: &str, width: u32, height: u32) -> Result<()> {
+	let most = gpu.device.limits().max_texture_dimension_2d;
+	anyhow::ensure!((1..=most).contains(&width) && (1..=most).contains(&height), "{label}: texture size {width}x{height} unsupported");
+	Ok(())
+}
+
+/// The average of the red channel of a level's texels, 0 to 1.
+pub(super) fn red_mean(format: r_object_image::PixelFormat, width: u32, height: u32, level: Vec<u8>) -> f32 {
+	let mut image = r_object_image::Image::from_rgba8(width, height, level);
+	image.format = format;
+	let image = r_object_image::to_rgba8(&image);
+	let channel = usize::from(format == r_object_image::PixelFormat::Bc1);
+	image.levels[0].chunks_exact(4).map(|texel| texel[channel] as f32).sum::<f32>() / (width * height) as f32 / 255.0
+}
+
 /// The texture format a pixel format uploads as (raw UNORM: the shader decodes colour itself).
 pub fn texture_format(format: r_object_image::PixelFormat) -> wgpu::TextureFormat {
 	use r_object_image::PixelFormat;
@@ -486,9 +552,6 @@ pub struct LoadOutcome<V> {
 	/// When `false` (e.g. a local file moved while being read), `value` is returned to the caller
 	/// for this draw alone without keeping it in the cache or handing it to concurrent waiters.
 	pub keep: bool,
-	/// True when an offline view fell back to a substitute (never promoted into the shared cache;
-	/// increments `offline_errors`).
-	pub offline_fallback: bool,
 }
 
 /// Failure from a verified cache load: `Cached` is remembered for [`FAILURE_TTL`], while
@@ -498,9 +561,38 @@ pub enum LoadError {
 	Uncached(anyhow::Error),
 }
 
+impl LoadError {
+	#[doc(hidden)]
+	pub fn into_inner(self) -> anyhow::Error {
+		match self {
+			LoadError::Cached(error) | LoadError::Uncached(error) => error,
+		}
+	}
+
+	/// `error`, which goes by `other` unless it is of an upload that had no room ([`super::gpu::NoRoom`]).
+	#[doc(hidden)]
+	pub fn or_no_room(error: anyhow::Error, other: fn(anyhow::Error) -> LoadError) -> LoadError {
+		match error.downcast_ref::<super::gpu::NoRoom>() {
+			Some(super::gpu::NoRoom::Yet) => LoadError::Uncached(error),
+			Some(super::gpu::NoRoom::Ever { .. } | super::gpu::NoRoom::Full { .. }) => LoadError::Cached(error),
+			None => other(error),
+		}
+	}
+}
+
+/// Room for the uploads before it is there in a moment; for one past their whole budget it never is, nor on a full GPU.
+impl From<super::gpu::NoRoom> for LoadError {
+	fn from(error: super::gpu::NoRoom) -> Self {
+		match error {
+			super::gpu::NoRoom::Yet => LoadError::Uncached(error.into()),
+			super::gpu::NoRoom::Ever { .. } | super::gpu::NoRoom::Full { .. } => LoadError::Cached(error.into()),
+		}
+	}
+}
+
 enum CellState<V> {
 	Cached(Arc<V>),
-	/// Leader returned an uncached value (moving local file or offline fallback); waiters retry.
+	/// Leader returned an uncached value (moving local file); waiters retry.
 	Uncached,
 	CachedErr(String),
 	/// Leader hit a transient uncached failure; waiters retry.
@@ -521,24 +613,25 @@ impl<V> Clone for CellState<V> {
 struct Entry<V> {
 	cell: Arc<OnceLock<CellState<V>>>,
 	last_used: u64,
-	created: std::time::Instant,
+	created: web_time::Instant,
 	/// One past the tick of the last lookup that found it ([`Cache::get`], [`Cache::ready`]); 0: none has
 	asked: u64,
 }
 
 impl<V: Weighed> Entry<V> {
-	/// A stand-in ([`Weighed::stand_in`]): retried after [`FAILURE_TTL`], as a failure is.
+	/// A stand-in ([`Weighed::stand_in`]): retried after `failure_ttl` ([`FAILURE_TTL`]), as a failure is.
 	fn holds_stand_in(&self) -> bool {
 		matches!(self.cell.get(), Some(CellState::Cached(value)) if value.stand_in())
 	}
 
-	fn stale_stand_in(&self) -> bool {
-		self.holds_stand_in() && self.created.elapsed() > FAILURE_TTL
+	fn stale_stand_in(&self, failure_ttl: std::time::Duration) -> bool {
+		self.holds_stand_in() && self.created.elapsed() > failure_ttl
 	}
 }
 
 /// How long a failed load is remembered before the next request retries it.
-const FAILURE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+#[doc(hidden)]
+pub const FAILURE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// A keyed cache with load de-duplication and an LRU byte budget.
 pub struct Cache<K, V> {
@@ -550,14 +643,16 @@ pub struct Cache<K, V> {
 	offline: Mutex<HashMap<K, Entry<V>>>,
 	tick: AtomicU64,
 	budget: u64,
+	/// [`FAILURE_TTL`]
+	failure_ttl: std::time::Duration,
 	pub hits: AtomicU64,
 	pub misses: AtomicU64,
-	/// Failures let go of before [`FAILURE_TTL`] ([`Cache::shrink_to`]): their next request retries them
+	/// Failures let go of before [`FAILURE_TTL`] ([`Cache::shrink_to`], [`Cache::forget_failures`]): their next request retries them
 	dropped_failures: AtomicU64,
 	/// Offline-view failures let go of or superseded by a later online success
 	dropped_offline_failures: AtomicU64,
-	/// Offline-view misses or isolated fallbacks seen so far, so callers can tell when an offline
-	/// prepare took a silent fallback path even if no user-visible `missing` entry was recorded.
+	/// Offline-view misses seen so far, so callers can tell when an offline prepare took a silent
+	/// fallback path even if no user-visible `missing` entry was recorded.
 	offline_errors: AtomicU64,
 }
 
@@ -568,6 +663,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 			offline: Mutex::new(HashMap::new()),
 			tick: AtomicU64::new(0),
 			budget,
+			failure_ttl: crate::testing::kept_for(FAILURE_TTL),
 			hits: AtomicU64::new(0),
 			misses: AtomicU64::new(0),
 			dropped_failures: AtomicU64::new(0),
@@ -576,28 +672,23 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		}
 	}
 
-	/// Monotonic count of offline-view misses and isolated fallbacks seen by this cache.
+	/// Monotonic count of offline-view misses seen by this cache.
 	pub fn offline_errors(&self) -> u64 {
 		self.offline_errors.load(Ordering::Relaxed)
 	}
 
 	/// When the first failure it remembers now is retried (`None`: it remembers none), and
 	/// [`Cache::dropped_failures`]: what a preparation shaped by its failures may stand for a fresh one
-	/// until (render::prepared::Failures).
-	pub fn failures(&self) -> (Option<std::time::Instant>, u64) {
-		self.failures_for(false)
-	}
-
-	/// Like [`Cache::failures`], including isolated offline-view failures when `offline_view` is `true`.
-	pub fn failures_for(&self, offline_view: bool) -> (Option<std::time::Instant>, u64) {
-		let now = std::time::Instant::now();
+	/// until (render::prepared::Failures). Isolated offline-view failures count when `offline_view` is `true`.
+	pub fn failures_for(&self, offline_view: bool) -> (Option<web_time::Instant>, u64) {
+		let now = web_time::Instant::now();
 		let mut first = {
 			let entries = self.entries.lock();
-			entries.values().filter(|entry| matches!(entry.cell.get(), Some(CellState::CachedErr(_))) || entry.holds_stand_in()).map(|entry| entry.created + FAILURE_TTL).filter(|retried| *retried > now).min()
+			entries.values().filter(|entry| matches!(entry.cell.get(), Some(CellState::CachedErr(_))) || entry.holds_stand_in()).map(|entry| entry.created + self.failure_ttl).filter(|retried| *retried > now).min()
 		};
 		if offline_view {
 			let offline = self.offline.lock();
-			let offline_first = offline.values().filter(|entry| matches!(entry.cell.get(), Some(CellState::CachedErr(_)))).map(|entry| entry.created + FAILURE_TTL).filter(|retried| *retried > now).min();
+			let offline_first = offline.values().filter(|entry| matches!(entry.cell.get(), Some(CellState::CachedErr(_)))).map(|entry| entry.created + self.failure_ttl).filter(|retried| *retried > now).min();
 			first = match (first, offline_first) {
 				(Some(a), Some(b)) => Some(a.min(b)),
 				(a, b) => a.or(b),
@@ -606,7 +697,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		(first, self.dropped_failures_for(offline_view))
 	}
 
-	/// How many failures it has let go of before their time ([`Cache::shrink_to`]).
+	/// How many failures it has let go of before their time ([`Cache::shrink_to`], [`Cache::forget_failures`]).
 	pub fn dropped_failures(&self) -> u64 {
 		self.dropped_failures.load(Ordering::Relaxed)
 	}
@@ -622,24 +713,18 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		self.get_or_load_for(key, false, load)
 	}
 
+	/// [`Cache::get_or_load`] for a `load` that says of a failure whether to keep it.
+	#[doc(hidden)]
+	pub fn get_or_try(&self, key: &K, load: impl FnOnce() -> std::result::Result<V, LoadError>) -> Result<Arc<V>> {
+		self.load_checked(key, false, || load().map(|value| LoadOutcome { value, keep: true }))
+	}
+
 	/// Like [`Cache::get_or_load`], isolating misses when `offline_view` is `true` (an offline view
 	/// on an online service): successes share the main cache in both directions, while offline
 	/// in-flight loads and [`FAILURE_TTL`] failures stay in `offline` so they deduplicate across
 	/// concurrent offline threads and repeat frames without poisoning online loads.
 	pub fn get_or_load_for(&self, key: &K, offline_view: bool, load: impl FnOnce() -> Result<V>) -> Result<Arc<V>> {
-		self.load_checked(key, offline_view, || load().map(|value| LoadOutcome { value, keep: true, offline_fallback: false }).map_err(LoadError::Cached))
-	}
-
-	/// Like [`Cache::get_or_load_for`], where `load` also signals `offline_fallback` (`true` when an
-	/// offline view fell back to a substitute for what it could not fetch). An `offline_fallback` value is returned to the caller without promoting it into the
-	/// shared cache or keeping GPU bytes in `offline`, and increments [`Cache::offline_errors`].
-	#[cfg(test)]
-	pub fn get_or_load_isolated(&self, key: &K, offline_view: bool, load: impl FnOnce() -> Result<(V, bool)>) -> Result<Arc<V>> {
-		self.load_checked(key, offline_view, || {
-			load()
-				.map(|(value, offline_fallback)| LoadOutcome { value, keep: !offline_fallback, offline_fallback })
-				.map_err(LoadError::Cached)
-		})
+		self.load_checked(key, offline_view, || load().map(|value| LoadOutcome { value, keep: true }).map_err(LoadError::Cached))
 	}
 
 	/// Like [`Cache::get_or_load_for`], where `load` proves whether its result may be kept under
@@ -675,14 +760,14 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 				{
 					let mut entries = self.entries.lock();
 					if let Some(entry) = entries.get_mut(key) {
-						let stale = entry.stale_stand_in();
+						let stale = entry.stale_stand_in(self.failure_ttl);
 						match entry.cell.get() {
 							Some(CellState::Cached(value)) if !stale => {
 								entry.last_used = tick;
 								self.hits.fetch_add(1, Ordering::Relaxed);
 								return Ok(value.clone());
 							}
-							Some(CellState::CachedErr(error)) if entry.created.elapsed() <= FAILURE_TTL => {
+							Some(CellState::CachedErr(error)) if entry.created.elapsed() <= self.failure_ttl => {
 								entry.last_used = tick;
 								self.hits.fetch_add(1, Ordering::Relaxed);
 								return Err(anyhow!(error.clone()));
@@ -694,19 +779,18 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 				let cell = {
 					let mut offline = self.offline.lock();
 					match offline.get_mut(key) {
-						Some(entry) if !matches!(entry.cell.get(), Some(CellState::Uncached | CellState::UncachedErr)) && !(matches!(entry.cell.get(), Some(CellState::CachedErr(_))) && entry.created.elapsed() > FAILURE_TTL) => {
+						Some(entry) if !(matches!(entry.cell.get(), Some(CellState::Uncached | CellState::UncachedErr)) || matches!(entry.cell.get(), Some(CellState::CachedErr(_))) && entry.created.elapsed() > self.failure_ttl) => {
 							entry.last_used = tick;
 							entry.cell.clone()
 						}
 						_ => {
 							let cell = Arc::new(OnceLock::new());
-							offline.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: std::time::Instant::now(), asked: 0 });
+							offline.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: web_time::Instant::now(), asked: 0 });
 							cell
 						}
 					}
 				};
 				let mut loaded = false;
-				let mut offline_fallback = false;
 				let mut uncached_value: Option<Arc<V>> = None;
 				let mut uncached_error: Option<anyhow::Error> = None;
 				let state = cell
@@ -714,9 +798,8 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 						loaded = true;
 						match (load.take().expect("leader runs load once"))() {
 							Ok(outcome) => {
-								offline_fallback = outcome.offline_fallback;
 								let value = Arc::new(outcome.value);
-								if outcome.keep && !outcome.offline_fallback {
+								if outcome.keep {
 									CellState::Cached(value)
 								} else {
 									uncached_value = Some(value);
@@ -745,12 +828,12 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 								let mut entries = self.entries.lock();
 								match entries.get(key) {
 									None => {
-										entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: std::time::Instant::now(), asked: 0 });
+										entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: web_time::Instant::now(), asked: 0 });
 										false
 									}
 									Some(entry) => match entry.cell.get() {
 										Some(CellState::CachedErr(_) | CellState::Uncached | CellState::UncachedErr) => {
-											entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: std::time::Instant::now(), asked: 0 });
+											entries.insert(key.clone(), Entry { cell: shared, last_used: tick, created: web_time::Instant::now(), asked: 0 });
 											false
 										}
 										// An online load is in flight: keep our Ok cell in `offline` until online
@@ -766,7 +849,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 									offline.remove(key);
 								}
 							}
-							self.evict();
+							self.fit();
 						}
 						return Ok(value);
 					}
@@ -777,12 +860,9 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 						}
 						drop(offline);
 						if loaded {
-							if offline_fallback {
-								self.offline_errors.fetch_add(1, Ordering::Relaxed);
-							}
 							return Ok(uncached_value.expect("leader produced uncached value"));
 						}
-						// Waiter: retry with our own `load` instead of taking a moving/fallback value.
+						// Waiter: retry with our own `load` instead of taking a moving value.
 						continue;
 					}
 					CellState::CachedErr(error) => {
@@ -807,13 +887,13 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 				let mut entries = self.entries.lock();
 				// a hit neither clones the key nor allocates while the lock is held
 				match entries.get_mut(key) {
-					Some(entry) if !matches!(entry.cell.get(), Some(CellState::Uncached | CellState::UncachedErr)) && !(matches!(entry.cell.get(), Some(CellState::CachedErr(_))) && entry.created.elapsed() > FAILURE_TTL) && !entry.stale_stand_in() => {
+					Some(entry) if !(matches!(entry.cell.get(), Some(CellState::Uncached | CellState::UncachedErr)) || entry.stale_stand_in(self.failure_ttl) || matches!(entry.cell.get(), Some(CellState::CachedErr(_))) && entry.created.elapsed() > self.failure_ttl) => {
 						entry.last_used = tick;
 						entry.cell.clone()
 					}
 					_ => {
 						let cell = Arc::new(OnceLock::new());
-						entries.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: std::time::Instant::now(), asked: 0 });
+						entries.insert(key.clone(), Entry { cell: cell.clone(), last_used: tick, created: web_time::Instant::now(), asked: 0 });
 						cell
 					}
 				}
@@ -855,7 +935,7 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 						{
 							self.dropped_offline_failures.fetch_add(1, Ordering::Relaxed);
 						}
-						self.evict();
+						self.fit();
 					}
 					return Ok(value);
 				}
@@ -898,7 +978,8 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 
 	/// Inserts a pre-verified cached value directly (e.g. from [`super::prewarm::CpuPrewarm`]) if
 	/// `key` is not already present in the shared cache.
-	pub(super) fn insert_cached(&self, key: K, value: V) {
+	#[doc(hidden)]
+	pub fn insert_cached(&self, key: K, value: V) {
 		let tick = self.tick.fetch_add(1, Ordering::Relaxed);
 		let mut entries = self.entries.lock();
 		if entries.contains_key(&key) {
@@ -906,13 +987,14 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		}
 		let cell = Arc::new(OnceLock::new());
 		let _ = cell.set(CellState::Cached(Arc::new(value)));
-		entries.insert(key, Entry { cell, last_used: tick, created: std::time::Instant::now(), asked: 0 });
+		entries.insert(key, Entry { cell, last_used: tick, created: web_time::Instant::now(), asked: 0 });
 	}
 
 	/// A failed load that a synchronous lookup would still return without starting a new load.
-	pub(super) fn failed(&self, key: &K) -> bool {
+	#[doc(hidden)]
+	pub fn failed(&self, key: &K) -> bool {
 		self.entries.lock().get(key).is_some_and(|entry| {
-			matches!(entry.cell.get(), Some(CellState::CachedErr(_))) && entry.created.elapsed() <= FAILURE_TTL
+			matches!(entry.cell.get(), Some(CellState::CachedErr(_))) && entry.created.elapsed() <= self.failure_ttl
 		})
 	}
 
@@ -922,7 +1004,8 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 	}
 
 	/// A completed lookup only. In particular an occupied cell may still be loading.
-	pub(super) fn ready(&self, key: &K) -> Option<Result<Arc<V>>> {
+	#[doc(hidden)]
+	pub fn ready(&self, key: &K) -> Option<Result<Arc<V>>> {
 		self.lookup(key, true)
 	}
 
@@ -930,12 +1013,12 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		let tick = self.tick.fetch_add(1, Ordering::Relaxed);
 		let mut entries = self.entries.lock();
 		let entry = entries.get_mut(key)?;
-		if entry.stale_stand_in() {
+		if entry.stale_stand_in(self.failure_ttl) {
 			return None;
 		}
 		let value = match entry.cell.get()? {
 			CellState::Cached(value) => Ok(value.clone()),
-			CellState::CachedErr(error) if failures && entry.created.elapsed() <= FAILURE_TTL => Err(anyhow!(error.clone())),
+			CellState::CachedErr(error) if failures && entry.created.elapsed() <= self.failure_ttl => Err(anyhow!(error.clone())),
 			_ => return None,
 		};
 		entry.last_used = tick;
@@ -945,15 +1028,30 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 	}
 
 	/// Where [`Cache::asked_since`] begins: the lookups from now on.
-	pub(super) fn mark(&self) -> u64 {
+	#[doc(hidden)]
+	pub fn mark(&self) -> u64 {
 		self.tick.load(Ordering::Relaxed)
 	}
 
 	/// The values a lookup has found since `mark` ([`Cache::mark`]), each with when it was loaded: what the draws
 	/// that look their values up (a window's) drew with, whoever loaded it.
-	pub(super) fn asked_since(&self, mark: u64) -> Vec<(K, std::time::Instant)> {
+	#[doc(hidden)]
+	pub fn asked_since(&self, mark: u64) -> Vec<(K, web_time::Instant)> {
 		let entries = self.entries.lock();
 		entries.iter().filter(|(_, entry)| entry.asked > mark && matches!(entry.cell.get(), Some(CellState::Cached(_))) && !entry.holds_stand_in()).map(|(key, entry)| (key.clone(), entry.created)).collect()
+	}
+
+	/// Forgets the loads that failed and what stands in for one, so that the next request for each tries it again.
+	/// They count as let go of ([`Cache::dropped_failures`]): what was made without them, a live view's preparation among it, is made again.
+	pub fn forget_failures(&self) {
+		let forget = |entries: &Mutex<HashMap<K, Entry<V>>>, count: &AtomicU64| {
+			let mut entries = entries.lock();
+			let before = entries.len();
+			entries.retain(|_, entry| !matches!(entry.cell.get(), Some(CellState::CachedErr(_))) && !entry.holds_stand_in());
+			count.fetch_add((before - entries.len()) as u64, Ordering::Relaxed);
+		};
+		forget(&self.entries, &self.dropped_failures);
+		forget(&self.offline, &self.dropped_offline_failures);
 	}
 
 	pub fn bytes(&self) -> u64 {
@@ -984,10 +1082,6 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 		self.entries.lock().len()
 	}
 
-	fn evict(&self) {
-		self.shrink_to(self.budget);
-	}
-
 	/// Back within the budget: what renders held past it and have let go of since.
 	pub fn fit(&self) -> u64 {
 		self.shrink_to(self.budget)
@@ -1003,8 +1097,8 @@ impl<K: Eq + Hash + Clone, V: Weighed> Cache<K, V> {
 			let mut offline = self.offline.lock();
 			let mut dropped = 0u64;
 			offline.retain(|_, entry| match entry.cell.get() {
-				Some(CellState::CachedErr(_)) if budget == 0 || entry.created.elapsed() > FAILURE_TTL => {
-					if entry.created.elapsed() <= FAILURE_TTL {
+				Some(CellState::CachedErr(_)) if budget == 0 || entry.created.elapsed() > self.failure_ttl => {
+					if entry.created.elapsed() <= self.failure_ttl {
 						dropped += 1;
 					}
 					false
@@ -1073,30 +1167,30 @@ mod tests {
 		assert_eq!(cache.len(), 0);
 	}
 
-	/// A failure is remembered until FAILURE_TTL after its load began (`failures`), and one the budget
+	/// A failure is remembered until FAILURE_TTL after its load began (`failures_for`), and one the budget
 	/// lets go of before then is counted.
 	#[test]
 	fn failures_are_remembered_until_retried_and_counted_when_let_go_of() {
 		let cache: Cache<u32, Blob> = Cache::new(100);
-		assert_eq!(cache.failures(), (None, 0));
-		let before = std::time::Instant::now();
+		assert_eq!(cache.failures_for(false), (None, 0));
+		let before = web_time::Instant::now();
 		assert!(cache.get_or_load(&1, || Err(anyhow!("refused"))).is_err());
-		let (retried, dropped) = cache.failures();
+		let (retried, dropped) = cache.failures_for(false);
 		let retried = retried.expect("the failure remembered");
-		assert!(retried >= before + FAILURE_TTL && retried <= std::time::Instant::now() + FAILURE_TTL);
+		assert!(retried >= before + cache.failure_ttl && retried <= std::time::Instant::now() + cache.failure_ttl);
 		assert_eq!(dropped, 0);
 		assert!(cache.get_or_load(&1, || panic!("retried while remembered")).is_err());
 		// past the budget, the least recently used go first: the failure, then the older blob
 		cache.get_or_load(&2, || Ok(Blob(80))).unwrap();
 		cache.get_or_load(&3, || Ok(Blob(40))).unwrap();
 		cache.fit();
-		assert_eq!(cache.failures(), (None, 1), "let go of, and counted");
+		assert_eq!(cache.failures_for(false), (None, 1), "let go of, and counted");
 		assert!(cache.get(&2).is_none() && cache.get(&3).is_some());
 	}
 
 	#[test]
 	fn nonblocking_lookups_never_join_a_load_and_retry_expired_failures() {
-		let cache: Cache<u32, Blob> = Cache::new(100);
+		let cache: Cache<u32, Blob> = Cache { failure_ttl: FAILURE_TTL, ..Cache::new(100) };
 		let result = cache.get_or_load(&1, || {
 			assert!(cache.ready(&1).is_none());
 			Err(anyhow!("refused"))
@@ -1114,7 +1208,7 @@ mod tests {
 		let cache: Cache<u32, Blob> = Cache::new(100);
 		assert!(cache.get_or_load_for(&1, true, || Err(anyhow!("offline and not cached"))).is_err());
 		// Online sees no cached failure, while repeated offline lookups hit the offline failure cache.
-		assert_eq!(cache.failures(), (None, 0), "offline-view failure must not appear in online failures");
+		assert_eq!(cache.failures_for(false), (None, 0), "offline-view failure must not appear in online failures");
 		assert!(cache.failures_for(true).0.is_some(), "offline-view failure is remembered for offline callers");
 		assert!(cache.get_or_load_for(&1, true, || panic!("offline failure should be cached")).is_err());
 		// Online fetch succeeds, shares the value with offline, and clears the stale offline failure.
@@ -1186,14 +1280,14 @@ mod tests {
 					.load_checked(&1, false, || {
 						entered.wait();
 						release.wait();
-						Ok(LoadOutcome { value: Blob(99), keep: false, offline_fallback: false })
+						Ok(LoadOutcome { value: Blob(99), keep: false })
 					})
 					.unwrap()
 			});
 			entered.wait();
 			let waiter = scope.spawn(|| {
 				cache
-					.load_checked(&1, false, || Ok(LoadOutcome { value: Blob(42), keep: true, offline_fallback: false }))
+					.load_checked(&1, false, || Ok(LoadOutcome { value: Blob(42), keep: true }))
 					.unwrap()
 			});
 			// Let the waiter attach to the leader's in-flight cell before releasing the leader.

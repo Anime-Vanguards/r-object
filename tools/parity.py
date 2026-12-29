@@ -5,19 +5,28 @@ next to the previous report's.
     python tools/parity.py [name ...]
 """
 
+import glob
 import json
 import os
 import subprocess
 import sys
 
-R_OBJECT = os.path.join("target", "release", "r-object.exe")
-# Studio's rigs, from the content folder r-object reads (R_OBJECT_ROBLOX_CONTENT: Studio's `content` folder)
-STUDIO_AVATAR = os.path.join(os.environ.get("R_OBJECT_ROBLOX_CONTENT", "content"), "avatar", "characterR15.rbxm")
+R_OBJECT = os.path.join("target", "release", "r-object.exe" if os.name == "nt" else "r-object")
+
+
+def studio_rig(name):
+	"""A rig of Studio's: from the `content` folder R_OBJECT_ROBLOX_CONTENT names, as r-object reads it, else from the newest Studio
+	installed (every update puts it in a folder of another name). None without either."""
+	content = os.environ.get("R_OBJECT_ROBLOX_CONTENT")
+	folders = [content] if content else glob.glob(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Roblox", "Versions", "*", "content"))
+	rigs = [path for path in (os.path.join(folder, "avatar", name) for folder in folders) if os.path.exists(path)]
+	return max(rigs, key=os.path.getmtime, default=None)
+
 
 # name: (input, eye, look direction, fov); None: the default views (or the views named after "@")
 CLOSE_UPS = {
-	"r15": (STUDIO_AVATAR, None, None, None),
-	"r6": (STUDIO_AVATAR.replace("characterR15.rbxm", "character.rbxm"), None, None, None),
+	"r15": (studio_rig("characterR15.rbxm"), None, None, None),
+	"r6": (studio_rig("character.rbxm"), None, None, None),
 	# the Linked Sword, the Valkyrie Helm, the Dominus Empyreus, the classic red cap
 	"catalog-sword": ("125013769@iso", None, None, None),
 	"catalog-valkyrie": ("1365767@iso", None, None, None),
@@ -35,6 +44,9 @@ def main():
 	names = sys.argv[1:] or list(CLOSE_UPS)
 	for name in names:
 		source, eye, look, fov = CLOSE_UPS[name]
+		if source is None:
+			print(f"{name}: skipped, no Studio found with its rig (R_OBJECT_ROBLOX_CONTENT: Studio's `content` folder)")
+			continue
 		source, _, views = source.partition("@")
 		out = os.path.join("out", "compare", name)
 		report = os.path.join(out, "report.json")

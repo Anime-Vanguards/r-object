@@ -194,13 +194,17 @@ fn preserve_property(name: &str) -> bool {
 			| "LightingStyle"
 			| "PrioritizeLightingQuality"
 			| "Source"
+			// a Humanoid that holds none is at its MaxHealth, not at the class's 100
+			| "Health"
+			| "Health_XML"
 	) || name.ends_with("Content")
 		|| name.ends_with("AssetId")
 }
 
 /// Removes reflection-default and non-visual properties from a normalized non-GUI instance so
 /// `Live::document` does not retain hundreds of thousands of redundant `Variant` values while parked.
-pub(crate) fn strip_default_properties(instance: &mut rbx_dom_weak::Instance) {
+#[doc(hidden)]
+pub fn strip_default_properties(instance: &mut rbx_dom_weak::Instance) {
 	let class = instance.class;
 	let class_str = class.as_str();
 	if !can_strip_defaults(class_str) {
@@ -219,7 +223,8 @@ pub(crate) fn strip_default_properties(instance: &mut rbx_dom_weak::Instance) {
 		if non_visual_property(name_str) {
 			return false;
 		}
-		if preserve_property(name_str) {
+		// An explicit body colour, even the default, takes priority over its BrickColor.
+		if preserve_property(name_str) || (class_str == "BodyColors" && name_str.ends_with("Color3")) {
 			return true;
 		}
 		super::props::default(class, name) != Some(value)
@@ -391,6 +396,9 @@ pub struct TypedDeltaFrame {
 	/// The terrain's chunks whose cells changed, one that emptied as Air, and every slot's entry ([`super::terrain::Voxels::encode`]'s
 	/// form)
 	pub terrain: Option<Vec<u8>>,
+	/// The recorder's format, which its typed takes don't hold: the host gives it (r-engine's `PLAYBACK_VERSION`,
+	/// [`super::Playback::playback_version`]) with the recording's first take, and with the later ones or not. None on every take is version 1
+	pub playback_version: Option<u32>,
 }
 
 /// O(1) mapping from stable recorder `record_id`s to live `WeakDom` referents, scene paths, and motion track indices.
@@ -625,7 +633,7 @@ impl RecordTable {
 						at: *at as f32,
 						target: target_path,
 						class: Some(class.to_string()),
-						emit: Some(Emit::Count(*emit as u32)),
+						emit: Some(Emit::Count(u32::try_from(*emit).unwrap_or(u32::MAX))),
 						cframe: cframe.map(|c| c.iter().map(|&v| v as f32).collect()),
 						part_size: part_size.map(|s| [s[0] as f32, s[1] as f32, s[2] as f32]),
 						..Default::default()
@@ -664,15 +672,8 @@ impl RecordTable {
 		}
 	}
 
-	/// Converts one [`TypedDeltaMotion`] entry's key slice into `playback::MotionKey`s.
-	pub fn motion_keys(&self, frame: &TypedDeltaFrame, entry: &TypedDeltaMotion) -> Vec<MotionKey> {
-		let mut out = Vec::with_capacity(entry.keys_len as usize);
-		self.extend_motion_keys(frame, entry, &mut out);
-		out
-	}
-
-	/// Appends one [`TypedDeltaMotion`] entry's keys directly into `dst` without an intermediate `Vec`,
-	/// returning the maximum key timestamp appended (or `f32::NEG_INFINITY` if empty).
+	/// Appends one [`TypedDeltaMotion`] entry's keys as `playback::MotionKey`s directly into `dst` without an
+	/// intermediate `Vec`, returning the maximum key timestamp appended (or `f32::NEG_INFINITY` if empty).
 	pub fn extend_motion_keys(&self, frame: &TypedDeltaFrame, entry: &TypedDeltaMotion, dst: &mut Vec<MotionKey>) -> f32 {
 		let start = entry.keys_start as usize;
 		let end = start + entry.keys_len as usize;
@@ -833,6 +834,8 @@ mod tests {
 				TypedDeltaAction::Set { at: 0.01667, target: TypedDeltaTarget::Record(0), property: ustr("Transparency"), value: TypedDeltaValue::Float(0.5) },
 				TypedDeltaAction::Set { at: 0.01667, target: TypedDeltaTarget::Record(0), property: ustr("TeamColor"), value: TypedDeltaValue::Int(21) },
 				TypedDeltaAction::Set { at: 0.01667, target: TypedDeltaTarget::Record(2), property: ustr("Enabled"), value: TypedDeltaValue::Bool(false) },
+				// more than a count holds: the most it can, not what is left after wrapping
+				TypedDeltaAction::Emit { at: 0.01667, record_id: 1, class: ustr("ParticleEmitter"), emit: u64::from(u32::MAX) + 3, cframe: None, part_size: None },
 			],
 			motion: vec![TypedDeltaMotion { record_id: 0, physics_from: None, keys_start: 0, keys_len: 1 }],
 			motion_keys: vec![TypedDeltaMotionKey { at: 0.01667, cframe: [1.0, 2.0, 3.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }],
@@ -849,12 +852,14 @@ mod tests {
 		assert!(table.referent(2).is_none());
 		let mut actions = Vec::new();
 		table.convert_actions(&frame, false, &mut actions);
-		assert_eq!(actions.len(), 2);
+		assert_eq!(actions.len(), 3);
 		assert_eq!(actions[0].target, "A");
 		assert_eq!(actions[0].set.get("Transparency"), Some(&json!(0.5)));
 		assert_eq!(actions[1].target, "A");
 		assert_eq!(actions[1].set.get("TeamColor").and_then(Json::as_u64), Some(21));
-		let keys = table.motion_keys(&frame, &frame.motion[0]);
+		assert!(matches!(actions[2].emit, Some(Emit::Count(u32::MAX))));
+		let mut keys = Vec::new();
+		table.extend_motion_keys(&frame, &frame.motion[0], &mut keys);
 		assert_eq!(keys.len(), 1);
 		assert_eq!(keys[0].cframe[0], 1.0);
 		let cam = RecordTable::camera_keys(&frame);

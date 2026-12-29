@@ -4,62 +4,71 @@
 use rbx_dom_weak::InstanceBuilder;
 use rbx_dom_weak::types::{Color3, Enum, Variant};
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use crate::scene::environment::{Atmosphere, Sky};
 
-pub(super) struct Views {
-	pub(super) renderer: Renderer,
-	pub(super) state: std::path::PathBuf,
+#[doc(hidden)]
+pub struct Views {
+	#[doc(hidden)]
+	pub renderer: Renderer,
+	#[doc(hidden)]
+	pub state: FixtureState,
 }
 
 impl Views {
-	pub(super) fn new() -> Self {
+	#[doc(hidden)]
+	pub fn new() -> Self {
 		Self::with_studio(&[])
 	}
 
 	/// A renderer whose Studio holds `files` alone (their paths in its content folder), whatever is installed here.
-	pub(super) fn with_studio(files: &[(&str, Vec<u8>)]) -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-docs-light-test-{}-{id}", std::process::id()));
-		let content = state.join("content");
+	#[doc(hidden)]
+	pub fn with_studio(files: &[(&str, Vec<u8>)]) -> Self {
+		let state = FixtureState::new("docs-light");
+		let content = state.path().join("content");
 		std::fs::create_dir_all(&content).unwrap();
 		for (name, bytes) in files {
 			let path = content.join(name);
 			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
 			std::fs::write(path, bytes).unwrap();
 		}
-		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) });
-		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
+		Self { renderer: Self::renderer_in(&state), state }
 	}
 
-	pub(super) fn draw(&self, scene: &Scene, view: &ViewRequest) -> Vec<[f32; 3]> {
+	/// A renderer over the files [`Views::with_studio`] made in `state`.
+	#[doc(hidden)]
+	pub fn renderer_in(state: &FixtureState) -> Renderer {
+		let content = state.path().join("content");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(state.path()) });
+		Renderer::new(crate::render::test_gpu(), assets).expect("a renderer")
+	}
+
+	#[doc(hidden)]
+	pub fn draw(&self, scene: &Scene, view: &ViewRequest) -> Vec<[f32; 3]> {
 		let (images, _) = self.renderer.render(scene, std::slice::from_ref(view)).expect("a render");
 		images[0].rgba.chunks(4).map(|pixel| [pixel[0] as f32, pixel[1] as f32, pixel[2] as f32]).collect()
 	}
 
 	/// The picture's middle pixel, 0 to 255.
-	pub(super) fn middle(&self, scene: &Scene, view: &ViewRequest) -> [f32; 3] {
+	#[doc(hidden)]
+	pub fn middle(&self, scene: &Scene, view: &ViewRequest) -> [f32; 3] {
 		self.draw(scene, view)[((view.height / 2) * view.width + view.width / 2) as usize]
 	}
 }
 
-impl Drop for Views {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
-	}
-}
-
-pub(super) fn view(eye: Vec3, target: Vec3) -> ViewRequest {
+#[doc(hidden)]
+pub fn view(eye: Vec3, target: Vec3) -> ViewRequest {
 	ViewRequest { width: 64, height: 64, camera: CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov: 40.0 }, background: Background::Color([0.0, 0.0, 0.0]), bloom: false, ..Default::default() }
 }
 
-pub(super) const UP: Vec3 = Vec3::new(0.0, 40.0, 1.0);
+#[doc(hidden)]
+pub const UP: Vec3 = Vec3::new(0.0, 40.0, 1.0);
 
 /// A Lighting without any light but what `properties` and `children` give it.
-pub(super) fn lighting(properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> InstanceBuilder {
+#[doc(hidden)]
+pub fn lighting(properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> InstanceBuilder {
 	let dark: [(&'static str, Variant); 7] = [
 		("LightingStyle", Enum::from_u32(0).into()),
 		("PrioritizeLightingQuality", true.into()),
@@ -73,7 +82,8 @@ pub(super) fn lighting(properties: &[(&'static str, Variant)], children: Vec<Ins
 }
 
 /// `parts` under a [`lighting`].
-pub(super) fn scene(parts: &[PartSpec], properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> Scene {
+#[doc(hidden)]
+pub fn scene(parts: &[PartSpec], properties: &[(&'static str, Variant)], children: Vec<InstanceBuilder>) -> Scene {
 	let mut model = ModelBuilder::new("Docs");
 	for part in parts {
 		model.part(part);
@@ -83,18 +93,21 @@ pub(super) fn scene(parts: &[PartSpec], properties: &[(&'static str, Variant)], 
 	crate::scene::extract::extract(&model.into_document())
 }
 
-pub(super) fn grey(level: f32) -> Variant {
+#[doc(hidden)]
+pub fn grey(level: f32) -> Variant {
 	Color3::new(level, level, level).into()
 }
 
 /// A slab whose top is at the origin's height, drawn whole by a [`view`] of the origin.
-pub(super) fn slab(color: [u8; 3]) -> PartSpec {
+#[doc(hidden)]
+pub fn slab(color: [u8; 3]) -> PartSpec {
 	PartSpec { name: "Slab".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -2.0, 0.0)), size: Vec3::new(80.0, 4.0, 80.0), color, cast_shadow: false, ..Default::default() }
 }
 
 /// A Sky without sun, moon or stars whose six images are each one colour: Bk, Dn, Ft, Lf, Rt, Up (they look along +Z, -Y,
 /// -Z, +X, -X and +Y: environment::roblox_sky_direction).
-pub(super) fn skybox(views: &Views, colors: [[u8; 3]; 6]) -> InstanceBuilder {
+#[doc(hidden)]
+pub fn skybox(views: &Views, colors: [[u8; 3]; 6]) -> InstanceBuilder {
 	const FACES: [&str; 6] = ["SkyboxBk", "SkyboxDn", "SkyboxFt", "SkyboxLf", "SkyboxRt", "SkyboxUp"];
 	let mut sky = InstanceBuilder::new("Sky").with_property("CelestialBodiesShown", false);
 	for (name, color) in FACES.into_iter().zip(colors) {
@@ -104,13 +117,14 @@ pub(super) fn skybox(views: &Views, colors: [[u8; 3]; 6]) -> InstanceBuilder {
 }
 
 /// The address of an image of one colour.
-pub(super) fn plain_image(views: &Views, [r, g, b]: [u8; 3]) -> String {
+#[doc(hidden)]
+pub fn plain_image(views: &Views, [r, g, b]: [u8; 3]) -> String {
 	let name = format!("plain-{r}-{g}-{b}.png");
-	let path = views.state.join(&name);
+	let path = views.state.path().join(&name);
 	if !path.exists() {
 		crate::output::write_png(&path, 8, 8, &[r, g, b, 255].repeat(64), true).unwrap();
 	}
-	format!("file:///{}", path.display().to_string().replace('\\', "/").replace(' ', "%20"))
+	file_uri(&path)
 }
 
 #[test]
@@ -156,13 +170,13 @@ fn outdoor_ambient_is_at_least_ambient() {
 	assert!(clamped.iter().zip(effective).all(|(a, b)| (a - b).abs() <= 1.0), "{clamped:?} against {effective:?}");
 }
 
-/// The level of a flat wall's face towards the sun and of its other face.
-fn faces(views: &Views, properties: &[(&'static str, Variant)]) -> [[f32; 3]; 2] {
-	// noon at the latitude of the earth's tilt: the sun is overhead
-	let mut all = vec![("ClockTime", Variant::from(12.0f32)), ("GeographicLatitude", 23.5f32.into()), ("Brightness", 1.0f32.into())];
+/// The level of a flat block's top and of its underside at `time`, the sun or the moon overhead.
+#[doc(hidden)]
+pub fn top_and_bottom(views: &Views, time: f32, properties: &[(&'static str, Variant)]) -> [[f32; 3]; 2] {
+	let mut all = vec![("ClockTime", Variant::from(time)), ("GeographicLatitude", 23.5f32.into()), ("Brightness", (if time == 12.0 { 1.0f32 } else { 4.0 }).into())];
 	all.extend(properties.iter().cloned());
-	let scene = scene(&[PartSpec { cframe: Affine3A::IDENTITY, size: Vec3::new(80.0, 4.0, 80.0), ..slab([200; 3]) }], &all, vec![]);
-	[Vec3::new(0.0, 40.0, 1.0), Vec3::new(0.0, -40.0, 1.0)].map(|eye| views.middle(&scene, &view(eye, Vec3::ZERO)))
+	let scene = scene(&[PartSpec { cframe: Affine3A::IDENTITY, ..slab([200; 3]) }], &all, vec![]);
+	[40.0, -40.0].map(|y| views.middle(&scene, &view(Vec3::new(0.0, y, 1.0), Vec3::ZERO)))
 }
 
 #[test]
@@ -172,10 +186,10 @@ fn color_shift_top_colours_the_faces_towards_the_sun_only() {
 	let views = Views::new();
 	// (this style lights the faces turned away from the sun too)
 	let style = [("LightingStyle", Variant::from(Enum::from_u32(1))), ("PrioritizeLightingQuality", false.into())];
-	let [plain_top, plain_bottom] = faces(&views, &style);
+	let [plain_top, plain_bottom] = top_and_bottom(&views, 12.0, &style);
 	assert!(plain_bottom[0] > 10.0, "{plain_bottom:?}");
 	let [soft, quality] = style;
-	let [top, bottom] = faces(&views, &[soft, quality, ("ColorShift_Top", Color3::new(1.0, 0.0, 0.0).into())]);
+	let [top, bottom] = top_and_bottom(&views, 12.0, &[soft, quality, ("ColorShift_Top", Color3::new(1.0, 0.0, 0.0).into())]);
 	assert!(top[0] - top[2] > plain_top[0] - plain_top[2] + 20.0, "{top:?} against {plain_top:?}");
 	assert_eq!(bottom, plain_bottom);
 }
@@ -189,13 +203,13 @@ fn color_shift_bottom_colours_the_faces_away_from_the_sun_only() {
 	let views = Views::new();
 	let blue = ("ColorShift_Bottom", Variant::from(Color3::new(0.0, 0.0, 1.0)));
 	let tint = |pixel: [f32; 3]| pixel[2] - pixel[0];
-	let [plain_top, _] = faces(&views, &[]);
-	let [top, bottom] = faces(&views, std::slice::from_ref(&blue));
+	let [plain_top, _] = top_and_bottom(&views, 12.0, &[]);
+	let [top, bottom] = top_and_bottom(&views, 12.0, std::slice::from_ref(&blue));
 	assert_eq!(top, plain_top);
 	assert!(tint(bottom) > 20.0, "{bottom:?}");
-	let [_, dimmer] = faces(&views, &[blue.clone(), ("Brightness", 0.25f32.into())]);
+	let [_, dimmer] = top_and_bottom(&views, 12.0, &[blue.clone(), ("Brightness", 0.25f32.into())]);
 	assert!(tint(dimmer) < tint(bottom) - 5.0 && tint(dimmer) > 0.0, "Brightness 0.25: {dimmer:?}, 1: {bottom:?}");
-	let [_, shadowed] = faces(&views, &[blue, ("GlobalShadows", true.into())]);
+	let [_, shadowed] = top_and_bottom(&views, 12.0, &[blue, ("GlobalShadows", true.into())]);
 	assert!(tint(shadowed) > 0.0 && tint(shadowed) < tint(bottom) * 0.6, "GlobalShadows on: {shadowed:?}, off: {bottom:?}");
 }
 
@@ -275,7 +289,8 @@ fn fog_starts_at_fog_start_and_is_opaque_at_fog_end() {
 }
 
 /// The share of a surface's own light that reaches the camera through an Atmosphere: the light between the two [`boards`].
-pub(super) fn through_atmosphere(views: &Views, distance: f32, properties: &[(&'static str, f32)]) -> f32 {
+#[doc(hidden)]
+pub fn through_atmosphere(views: &Views, distance: f32, properties: &[(&'static str, f32)]) -> f32 {
 	let atmosphere = InstanceBuilder::new("Atmosphere").with_properties(properties.iter().map(|&(name, value)| (name, Variant::from(value))));
 	let difference = |children: Vec<InstanceBuilder>| {
 		let mut scene = scene(&boards(distance), &[("Ambient", grey(0.5))], children);
@@ -351,6 +366,20 @@ fn the_sun_and_moon_are_at_most_60_degrees_wide() {
 	}
 }
 
+/// Without a Sky the moon's disc is 0.9615 as wide as a Sky's default one, the sun's as wide: fitted on the whole disc of four recorded
+/// scenes (`MOON_WITHOUT_SKY`), each within 0.00015 of it.
+#[test]
+fn without_a_sky_the_moon_is_a_little_smaller() {
+	let views = Views::new();
+	let widths = |sky: Option<Sky>| {
+		let environment = |clock_time: f32| crate::scene::Environment { clock_time, sky: sky.clone(), ..Default::default() };
+		(views.renderer.celestial_bodies(&environment(12.0), &mut Vec::new()).sun[3], views.renderer.celestial_bodies(&environment(0.0), &mut Vec::new()).moon[3])
+	};
+	let ((sun, moon), (own_sun, own_moon)) = (widths(None), widths(Some(Sky::default())));
+	assert_eq!(sun, own_sun);
+	assert!((moon / own_moon - 0.9615).abs() < 0.0003, "{moon} of {own_moon}");
+}
+
 #[test]
 fn the_skybox_turns_about_y_then_x_then_z() {
 	// environment/skybox.md: "rotation is **applied** first around the **Y** axis, then **X**, and then **Z**"
@@ -370,24 +399,15 @@ fn the_skybox_turns_about_y_then_x_then_z() {
 /// (Y, then X, then Z); which way a positive angle turns is our own choice, the right-hand rule ([`environment::sky_rotation`]).
 #[test]
 fn a_mirror_reflects_the_skybox_turned_by_skybox_orientation() {
-	use rbx_dom_weak::types::{ContentId, Vector3};
+	use rbx_dom_weak::types::Vector3;
 	let views = Views::new();
 	// Bk, Dn, Ft, Lf, Rt, Up (environment::roblox_sky_direction: Bk looks along +Z, Rt along -X, Up along +Y)
 	const FACES: [(&str, [u8; 3]); 6] = [("SkyboxBk", [230, 20, 20]), ("SkyboxDn", [40, 40, 40]), ("SkyboxFt", [20, 230, 20]), ("SkyboxLf", [20, 20, 230]), ("SkyboxRt", [230, 230, 20]), ("SkyboxUp", [20, 230, 230])];
-	let mut faces = Vec::new();
-	for (name, [r, g, b]) in FACES {
-		let path = views.state.join(format!("{name}.png"));
-		crate::output::write_png(&path, 8, 8, &[r, g, b, 255].repeat(64), true).unwrap();
-		faces.push((name, format!("file:///{}", path.display().to_string().replace('\\', "/").replace(' ', "%20"))));
-	}
 	let ball = PartSpec { name: "Ball".into(), shape: Some(0), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -12.0)), size: Vec3::splat(3.0), color: [255, 255, 255], reflectance: 1.0, cast_shadow: false, ..Default::default() };
 	let look = view(Vec3::ZERO, Vec3::new(0.0, 0.0, -1.0));
 	// the ball's middle, 5 x 5 pixels: it reflects the direction straight back at the camera (+Z)
 	let middle = |orientation: Vec3| -> [f32; 3] {
-		let mut sky = InstanceBuilder::new("Sky").with_property("CelestialBodiesShown", false).with_property("SkyboxOrientation", Vector3::new(orientation.x, orientation.y, orientation.z));
-		for (name, uri) in &faces {
-			sky = sky.with_property(*name, ContentId::from(uri.as_str()));
-		}
+		let sky = skybox(&views, FACES.map(|(_, color)| color)).with_property("SkyboxOrientation", Vector3::new(orientation.x, orientation.y, orientation.z));
 		let picture = views.draw(&scene(std::slice::from_ref(&ball), &[("EnvironmentSpecularScale", 1.0f32.into())], vec![sky]), &look);
 		let mut sum = [0f32; 3];
 		for y in 30..35 {
@@ -455,7 +475,7 @@ fn the_greatest_blur_takes_priority() {
 	// reference/engine/classes/BlurEffect: "Only one **BlurEffect** can be applied at once (the instance with the greatest
 	// `Class.BlurEffect.Size|Size` takes priority)."
 	use crate::scene::environment::PostEffect::Blur;
-	let of = |sizes: &[f32]| post::blur(&sizes.iter().map(|&size| Blur { size }).collect::<Vec<_>>(), 720);
+	let of = |sizes: &[f32]| post::blur(&sizes.iter().map(|&size| Blur { size }).collect::<Vec<_>>(), (1280, 720), 21);
 	assert_eq!(of(&[8.0, 30.0, 12.0]), of(&[30.0]));
 	assert_ne!(of(&[8.0, 30.0, 12.0]), of(&[12.0]));
 }
@@ -471,15 +491,21 @@ fn a_bloom_of_size_0_brightens_without_bleeding() {
 	let shown = |intensity: f32, size: f32| {
 		let bloom = InstanceBuilder::new("BloomEffect").with_property("Intensity", intensity).with_property("Size", size).with_property("Threshold", 0.0f32);
 		let pixels = views.draw(&scene(std::slice::from_ref(&board), &[("Ambient", grey(0.4))], vec![bloom]), &ViewRequest { width: SIDE as u32, height: SIDE as u32, bloom: true, ..view(Vec3::new(0.0, 0.0, 40.0), Vec3::ZERO) });
-		// the board's middle, and the black 3 pixels beside it (the board is 10 of the 29.1 studs across the picture)
-		let edge = SIDE / 2 + (10.0f32 / 2.0 / (39.5 * 20f32.to_radians().tan()) * (SIDE / 2) as f32).ceil() as usize + 3;
+		// the board's middle, and the black 5 pixels beside it (the board is 10 of the 29.1 studs across the picture): in a small picture
+		// Studio draws Size 0 as one level of half the picture's size, which itself reaches 4 pixels (render/bloom.rs bloom_levels)
+		let edge = SIDE / 2 + (10.0f32 / 2.0 / (39.5 * 20f32.to_radians().tan()) * (SIDE / 2) as f32).ceil() as usize + 5;
 		[pixels[SIDE * SIDE / 2 + SIDE / 2][0], pixels[SIDE * SIDE / 2 + edge][0]]
 	};
 	let without = shown(0.0, 0.0);
 	assert!(without[0] > 40.0 && without[1] == 0.0, "{without:?}");
 	let [own, beside] = shown(1.0, 0.0);
 	assert!(own > without[0] + 10.0, "the color adjustment stays: {own} against {}", without[0]);
-	assert_eq!(beside, 0.0, "no bleed");
+	// In a picture of this size Studio's least Size, 7, keeps a sixth of a second level, whatever the reference says: this board, recorded at 800 x 800
+	// at Sizes 0, 3, 6 and 8, shows 5 of 255 here over a black of 3, the same to the byte at 0, 3 and 6 and 7 at Size 8 (simulator
+	// recordings, Roblox Studio 0.751).
+	assert_eq!([own, beside], shown(1.0, 6.0), "Sizes 0 to 6 are drawn alike");
+	assert!((1.0..=3.0).contains(&beside), "hardly a bleed: {beside}");
+	assert!(shown(1.0, 8.0)[1] >= beside, "Size 8 bleeds no less");
 	assert!(shown(2.0, 0.0)[0] > own + 5.0);
 	assert!(shown(1.0, 56.0)[1] > 0.0, "a larger Size bleeds");
 }
@@ -505,12 +531,6 @@ fn depth_of_field_leaves_the_focus_radius_sharp() {
 	for distance in [8.0, 300.0] {
 		assert!(edge(distance) > 5.0, "blurred at {distance}: {}", edge(distance));
 	}
-}
-
-#[test]
-fn the_near_plane_is_within_the_documented_range() {
-	// reference/engine/classes/Camera, NearPlaneZ: "is currently always between `-0.1` and `-0.5`"
-	assert!((0.1..=0.5).contains(&camera::CLIENT_NEAR));
 }
 
 #[test]

@@ -1,6 +1,7 @@
-// Prints the instances under a dotted path of a model file with their properties (one line each,
+// Prints the instances under a path of a model file (as vfx_census prints it and `--select` takes it) with their properties (one line each,
 // sequences and long values shortened), for reading what an effect is made of:
 //   cargo run -p r-object --release --example tools -- vfx_dump <file> <dotted path> [class filter]
+use r_object::scene::load::{push_segment, split_path};
 use rbx_dom_weak::types::Variant;
 
 fn short(value: &Variant) -> String {
@@ -12,12 +13,15 @@ fn short_in(value: &Variant, dom: Option<&rbx_dom_weak::WeakDom>) -> String {
 	if let (Variant::Ref(referent), Some(dom)) = (value, dom) {
 		let mut names = Vec::new();
 		let mut current = *referent;
-		while let Some(instance) = dom.get_by_ref(current) {
-			names.push(instance.name.clone());
+		while let Some(instance) = dom.get_by_ref(current).filter(|_| current != dom.root_ref()) {
+			names.push(instance.name.as_str());
 			current = instance.parent();
 		}
-		names.reverse();
-		return if names.is_empty() { "none".into() } else { format!("ref {}", names.join(".")) };
+		let mut path = String::new();
+		for name in names.iter().rev() {
+			push_segment(&mut path, name);
+		}
+		return if path.is_empty() { "none".into() } else { format!("ref {path}") };
 	}
 	let text = match value {
 		Variant::NumberSequence(sequence) => sequence.keypoints.iter().map(|key| if key.envelope.abs() > 1e-6 { format!("{:.3}:{:.3}±{:.3}", key.time, key.value, key.envelope) } else { format!("{:.3}:{:.3}", key.time, key.value) }).collect::<Vec<_>>().join(" "),
@@ -34,7 +38,8 @@ fn short_in(value: &Variant, dom: Option<&rbx_dom_weak::WeakDom>) -> String {
 		Variant::Content(content) => format!("{content:?}"),
 		other => format!("{other:?}"),
 	};
-	if text.len() > 160 { format!("{}…", &text[..text.char_indices().nth(160).map(|(index, _)| index).unwrap_or(text.len())]) } else { text }
+	let shown = crate::clipped(&text, 160);
+	if shown.len() < text.len() { format!("{shown}…") } else { text }
 }
 
 pub fn main() -> anyhow::Result<()> {
@@ -45,7 +50,7 @@ pub fn main() -> anyhow::Result<()> {
 	let document = r_object::scene::load::read_file(std::path::Path::new(&path))?;
 	let dom = &document.dom;
 	let mut current = dom.root_ref();
-	for segment in dotted.split('.') {
+	for segment in split_path(&dotted)? {
 		current = dom.get_by_ref(current).and_then(|instance| instance.children().iter().copied().find(|&child| dom.get_by_ref(child).is_some_and(|child| child.name == segment))).ok_or_else(|| anyhow::anyhow!("no {segment:?}"))?;
 	}
 	let mut stack = vec![(current, 0usize)];

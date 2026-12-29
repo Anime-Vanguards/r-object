@@ -13,42 +13,16 @@ use super::character::{Character, Characters};
 use super::load::Document;
 use super::{Decal, Environment, Geometry, Highlight, Light, LightKind, MaterialVariant, Materials, Part, Scene, SurfaceAppearance, Tiling, props};
 
-pub(crate) mod kept;
+#[doc(hidden)]
+pub use r_object_scene::scene::extract::in_scene;
+pub(crate) use in_scene::{material_variant_name, truss_style, uses_2022, walk_stops};
+use in_scene::part_size;
+
+#[doc(hidden)]
+pub mod kept;
 
 /// `Enum.MeshType` values
-pub mod mesh_type {
-	pub const HEAD: u32 = 0;
-	pub const TORSO: u32 = 1;
-	pub const WEDGE: u32 = 2;
-	pub const SPHERE: u32 = 3;
-	pub const CYLINDER: u32 = 4;
-	pub const FILE_MESH: u32 = 5;
-	pub const BRICK: u32 = 6;
-	pub const PRISM: u32 = 7;
-	pub const PYRAMID: u32 = 8;
-	pub const PARALLEL_RAMP: u32 = 9;
-	pub const RIGHT_ANGLE_RAMP: u32 = 10;
-	pub const CORNER_WEDGE: u32 = 11;
-	/// Not an `Enum.MeshType`: a CylinderMesh, the cylinder of the mesh's box standing along its Y, round at the
-	/// smaller of its X and Z, where MeshType Cylinder lies along X (board meshes/cylindermesh: a Roblox client
-	/// draws a 2-stud part at Scale (1, 1.5, 1) as a cylinder 3 tall and 2 across)
-	pub const CYLINDER_MESH: u32 = 0x100;
-	/// Not an `Enum.MeshType`: a BlockMesh, drawn as a SpecialMesh of MeshType Brick is, but without the part's surface types
-	/// (studs), which a Brick SpecialMesh shows (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890: on Plastic
-	/// parts with studs on top, the Brick's top has them, the BlockMesh's none)
-	pub const BLOCK_MESH: u32 = 0x101;
-	/// Not an `Enum.MeshType` either: a SpecialMesh whose file stores a value the enum has no item for, drawn as its
-	/// mesh's box
-	pub const UNKNOWN: u32 = u32::MAX;
-
-	/// Whether a SpecialMesh's type draws nothing at all: Prism, Pyramid, ParallelRamp and RightAngleRamp, which the docs list as
-	/// deprecated (reference/engine/enums/MeshType), show no mesh and cast no shadow in Studio, where CornerWedge, deprecated too,
-	/// still draws its corner wedge (automation/3d-surface/audit-special-mesh/2026-12-18-182125-c03890: grey Plastic parts of
-	/// 4 studs; the floor and the shadows of the row behind show where each would stand).
-	pub fn draws_nothing(geometry: &crate::scene::Geometry) -> bool {
-		matches!(geometry, crate::scene::Geometry::Special { mesh_type: PRISM | PYRAMID | PARALLEL_RAMP | RIGHT_ANGLE_RAMP, .. })
-	}
-}
+pub use r_object_scene::scene::extract::mesh_type;
 
 /// Studio draws at most this many Highlights at once, the first in the file's order
 /// (vfx-highlight-many: 300 highlighted cubes, the first 255 drawn; vfx-highlight-cap: all 40 of 40,
@@ -57,14 +31,28 @@ const MAX_HIGHLIGHTS: usize = 255;
 
 /// `Enum.Material` values
 const SMOOTH_PLASTIC: u32 = 272;
-pub(crate) const GLASS: u32 = 1568;
+const PLASTIC: u32 = 256;
+const NEON: u32 = 288;
+#[doc(hidden)]
+pub const GLASS: u32 = 1568;
 const FORCEFIELD: u32 = 1584;
+
+/// Whether nothing of a part is drawn while it casts ([`super::Part::shadow_only`]): one with the [`super::SHADOW_ONLY`] attribute, or one of
+/// Material ForceField whose Transparency is NaN. In Studio such a part shows nothing and its shadow is an opaque part's (board
+/// tricks/caster-forcefield-t-nan, two Edit takes), where a part of another Material shows as at 0 (`props::transparency`).
+/// Not measured: whether its Decals and Textures show.
+fn shadow_only(instance: &Instance) -> bool {
+	props::attribute_flag(instance, super::SHADOW_ONLY)
+		|| (props::enum_value(instance, "Material", 256) == FORCEFIELD && props::f32(instance, "Transparency", 0.0).is_nan())
+}
 
 /// What marks a layered clothing item's warning in the walk, until [`noted`] sums them up.
 const UNFITTED: &str = " (layered clothing item, unfitted)";
+/// The warning of a place without a MaterialService.
+const NO_MATERIAL_SERVICE: &str = "the place has no MaterialService: its parts draw with the pre-2022 materials, as Roblox loads such a file (a MaterialService with Use2022Materials on draws the 2022 ones)";
 
 pub fn extract(document: &Document) -> Scene {
-	noted(document, extract_roots(document, &document.roots))
+	noted(document, extract_roots(document, &document.held_roots()))
 }
 
 /// A scene of the whole document with what reading its file left out ([`Document::notes`]) ahead of
@@ -83,12 +71,24 @@ fn noted(document: &Document, mut scene: Scene) -> Scene {
 		None => true,
 	});
 	if let Some(first) = unfitted.first() {
-		let (what, them, they) = match unfitted.len() {
-			1 => (format!("{first}: layered clothing"), "it", "it"),
-			count => (format!("{count} layered clothing items ({first} and {} more)", count - 1), "them", "they"),
-		};
-		scene.warnings.push(format!("{what} not fitted to the body as Roblox fits it: r-object draws {them} as made, so {they} may hide inside the body or stand off it"));
+		scene.warnings.push(unfitted_warning(first, unfitted.len()));
 	}
+	add_starter_guis(document, &mut scene);
+	finish_name_tags(document, &mut scene, || Arc::new(super::guis::occluders(document, &document.held_roots())));
+	scene
+}
+
+/// The warning of a scene's `count` layered clothing items, `first` the first of them.
+fn unfitted_warning(first: &str, count: usize) -> String {
+	let (what, them, they) = match count {
+		1 => (format!("{first}: layered clothing"), "it", "it"),
+		count => (format!("{count} layered clothing items ({first} and {} more)", count - 1), "them", "they"),
+	};
+	format!("{what} not fitted to the body as Roblox fits it: r-object draws {them} as made, so {they} may hide inside the body or stand off it")
+}
+
+/// Adds the StarterGui's ScreenGuis to `scene`'s GUIs.
+fn add_starter_guis(document: &Document, scene: &mut Scene) {
 	for &referent in document.starter_guis() {
 		if let Some(instance) = document.dom.get_by_ref(referent)
 			&& instance.class == "ScreenGui"
@@ -97,20 +97,23 @@ fn noted(document: &Document, mut scene: Scene) -> Scene {
 			scene.guis.push(gui);
 		}
 	}
-	// what can hide a name tag: the parts a ray hits, read once for all of them; and whom the tags are
-	// drawn for: the local player a recording names, its character as the document holds it at this moment
-	if scene.guis.iter().any(|gui| matches!(gui.kind, super::guis::GuiKind::NameTag(_))) {
-		let occluders = Arc::new(super::guis::occluders(document, &document.roots));
-		let viewer = super::guis::viewer(document).map(Arc::new);
-		for gui in &mut scene.guis {
-			super::guis::tag_team(document, gui, &mut scene.warnings);
-			if let super::guis::GuiKind::NameTag(tag) = &mut gui.kind {
-				tag.occluders = occluders.clone();
-				tag.viewer = viewer.clone();
-			}
+}
+
+/// Gives `scene`'s name tags what can hide one: the parts a ray hits, read once for all of them (`occluders`); and whom
+/// they are drawn for: the local player a recording names, its character as the document holds it at this moment.
+fn finish_name_tags(document: &Document, scene: &mut Scene, occluders: impl FnOnce() -> Arc<Vec<super::guis::Occluder>>) {
+	if !scene.guis.iter().any(|gui| matches!(gui.kind, super::guis::GuiKind::NameTag(_))) {
+		return;
+	}
+	let occluders = occluders();
+	let viewer = super::guis::viewer(document).map(Arc::new);
+	for gui in &mut scene.guis {
+		super::guis::tag_team(document, gui, &mut scene.warnings);
+		if let super::guis::GuiKind::NameTag(tag) = &mut gui.kind {
+			tag.occluders = occluders.clone();
+			tag.viewer = viewer.clone();
 		}
 	}
-	scene
 }
 
 /// What a walk through one of the document's roots adds to a scene ([`extract_reusing`]): its
@@ -129,8 +132,11 @@ struct Piece {
 	warnings: Vec<String>,
 	part_indices: Vec<(Ref, usize)>,
 	invisible_glass: Vec<(Ref, Part)>,
-	highlights: Vec<Ref>,
-	any_highlights: Vec<Ref>,
+	/// each with whether it is Enabled
+	highlights: Vec<(Ref, bool)>,
+	/// Whether the stretch was in a PlayerGui, for one with a world GUI that holds a ViewportFrame: what such a frame draws goes by
+	/// where the GUI is ([`super::guis::in_player_gui`]), and what is above the stretch may have moved since
+	in_player_gui: Option<bool>,
 }
 
 /// A stretch of a walk ([`RootReuse`]): one instance alone (a touched root's or container's own step,
@@ -165,6 +171,8 @@ struct FrameChanges {
 	leaves: FastMap<Ref, Signature>,
 	/// Containers whose Name or Parent changed this frame (invalidates cached ancestor paths).
 	dirty_ancestors: FastSet<Ref>,
+	/// The moment reparents something.
+	reparented: bool,
 	/// Parents that gained or lost a Humanoid this frame.
 	extra_humanoid_parents: FastSet<Ref>,
 	/// Leaf parts that had a child reparented into them this frame (must walk children normally).
@@ -173,16 +181,44 @@ struct FrameChanges {
 	joints_hold: bool,
 }
 
+/// What a switch that reuses work between frames is set to ([`scene_reuse`], and a clip's frames, video.rs).
+#[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Reuse {
+	On,
+	Off,
+	Check,
+}
+
+/// Whether the frames of a clip or a costed timeline reuse the extraction of the roots their playback never changes
+/// (`R_OBJECT_SCENE_REUSE`: `off`, or `check`: compare every frame's scene with its whole extraction).
+#[doc(hidden)]
+pub fn scene_reuse() -> Reuse {
+	static REUSE: std::sync::OnceLock<Reuse> = std::sync::OnceLock::new();
+	*REUSE.get_or_init(|| match std::env::var("R_OBJECT_SCENE_REUSE").as_deref() {
+		Ok("off") => Reuse::Off,
+		Ok("check") => Reuse::Check,
+		_ => Reuse::On,
+	})
+}
+
 /// A clip's document's walk cut into stretches, the entries of those that read only their own
 /// instances as last walked, and what the moment's state had changed in them then
-/// ([`extract_reusing`]).
+/// ([`extract_reusing`]). A clone goes on from what is kept so far, for a document that is a copy of this one's
+/// ([`Document::copy`]: the same referents); the stretches and the parts are shared.
+#[derive(Clone)]
 pub struct RootReuse {
-	units: Vec<Unit>,
+	stretches: Arc<Stretches>,
 	pieces: Vec<Option<(Signature, Piece)>>,
-	/// The kept stretch each instance is in
-	unit_of: FastMap<Ref, usize>,
 	/// Eligible self-contained leaf `BasePart`s inside dirty subtrees, cached by `(parent, sig)`.
 	leaf_parts: FastMap<Ref, Option<(Ref, Signature, LeafPiece)>>,
+}
+
+/// What of a [`RootReuse`] no moment changes
+struct Stretches {
+	units: Vec<Unit>,
+	/// The kept stretch each instance is in
+	unit_of: FastMap<Ref, usize>,
 	/// Maps each leaf `BasePart` and its descendants to that leaf `BasePart`'s referent.
 	leaf_of: FastMap<Ref, Ref>,
 	/// Parents that hold a `Humanoid` child in the base document (parts under them are limbs).
@@ -277,13 +313,14 @@ impl RootReuse {
 				}
 			}
 		}
-		Self { pieces: vec![None; units.len()], units, unit_of, leaf_parts, leaf_of, humanoid_parents, joints: super::bones::Joints::new(document) }
+		let pieces = vec![None; units.len()];
+		Self { stretches: Arc::new(Stretches { units, unit_of, leaf_of, humanoid_parents, joints: super::bones::Joints::new(document) }), pieces, leaf_parts }
 	}
 
 	/// The base document's joints ([`super::bones::Joints`]).
-	#[cfg(test)]
-	pub(crate) fn joints(&self) -> &super::bones::Joints {
-		&self.joints
+	#[doc(hidden)]
+	pub fn joints(&self) -> &super::bones::Joints {
+		&self.stretches.joints
 	}
 
 	/// What `undo`'s moment changed in each kept stretch and leaf part. A changed parent counts in
@@ -295,30 +332,38 @@ impl RootReuse {
 			dirty_ancestors: Default::default(),
 			extra_humanoid_parents: Default::default(),
 			non_leaf: Default::default(),
-			joints_hold: self.joints.hold(undo.changes()),
+			reparented: false,
+			joints_hold: self.stretches.joints.hold(undo.changes()),
 		};
+		let mut characters = Characters::default();
 		for change in undo.changes() {
 			match change {
 				super::playback::Change::Property(referent, name) => {
-					if let Some(&unit) = self.unit_of.get(&referent) {
+					if let Some(&unit) = self.stretches.unit_of.get(&referent) {
 						let value = document.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name).cloned());
 						out.units.entry(unit).or_default().push((referent, name, value));
 					}
-					if let Some(&leaf) = self.leaf_of.get(&referent)
+					if let Some(&leaf) = self.stretches.leaf_of.get(&referent)
 						&& document.dom.get_by_ref(leaf).is_some_and(|instance| instance.parent().is_some())
 					{
-						let value = document.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name).cloned());
+						let instance = document.dom.get_by_ref(referent);
+						let value = instance.and_then(|instance| instance.properties.get(&name).cloned());
 						out.leaves.entry(leaf).or_default().push((referent, name, value));
+						// (an attachment that shows itself at this moment draws a sphere of its own)
+						if instance.is_some_and(super::adornments::is_visible_attachment) {
+							out.non_leaf.insert(leaf);
+						}
 					}
 					if name == "Name" && !self.leaf_parts.contains_key(&referent) {
 						out.dirty_ancestors.insert(referent);
 					}
 				}
 				super::playback::Change::Parent(referent, old) => {
+					out.reparented = true;
 					let new = document.dom.get_by_ref(referent).map(|instance| instance.parent()).unwrap_or_else(Ref::none);
-					if self.unit_of.contains_key(&referent) || self.unit_of.contains_key(&old) || self.unit_of.contains_key(&new) {
+					if self.stretches.unit_of.contains_key(&referent) || self.stretches.unit_of.contains_key(&old) || self.stretches.unit_of.contains_key(&new) {
 						let entry = (referent, rbx_dom_weak::ustr("\0Parent"), Some(rbx_dom_weak::types::Variant::Ref(new)));
-						let mut units: [Option<usize>; 3] = [self.unit_of.get(&referent).copied(), self.unit_of.get(&old).copied(), self.unit_of.get(&new).copied()];
+						let mut units: [Option<usize>; 3] = [self.stretches.unit_of.get(&referent).copied(), self.stretches.unit_of.get(&old).copied(), self.stretches.unit_of.get(&new).copied()];
 						if units[1] == units[0] {
 							units[1] = None;
 						}
@@ -337,15 +382,34 @@ impl RootReuse {
 							out.extra_humanoid_parents.insert(new);
 						}
 					}
+					// Everything under a Model is in a character or not with its Humanoid ([`Part::in_character`]), and what moves
+					// into or out of a character's Model, in a Folder say, is then too: the stretches there are other ones.
+					let humanoid = document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Humanoid");
+					let turned: &[Ref] = if humanoid {
+						&[old, new]
+					} else if !self.stretches.unit_of.contains_key(&referent) && characters.model_at(document, old).is_some() != characters.model_at(document, new).is_some() {
+						&[referent]
+					} else {
+						&[]
+					};
+					for &top in turned.iter().filter(|&&top| !humanoid || document.dom.get_by_ref(top).is_some_and(|holder| props::is_a(holder, "Model"))) {
+						out.dirty_ancestors.insert(top);
+						let mut met: FastSet<usize> = Default::default();
+						for unit in walk_all(document, top).into_iter().filter_map(|inside| self.stretches.unit_of.get(&inside).copied()) {
+							if met.insert(unit) {
+								out.units.entry(unit).or_default().push((referent, rbx_dom_weak::ustr("\0Parent"), Some(rbx_dom_weak::types::Variant::Ref(new))));
+							}
+						}
+					}
 					// Any child reparented out of or into a leaf part invalidates that leaf; a new
 					// child arriving inside a leaf also forces walking its children on this frame.
-					if let Some(&leaf) = self.leaf_of.get(&old)
+					if let Some(&leaf) = self.stretches.leaf_of.get(&old)
 						&& leaf != referent
 					{
 						let entry = (referent, rbx_dom_weak::ustr("\0Parent"), Some(rbx_dom_weak::types::Variant::Ref(new)));
 						out.leaves.entry(leaf).or_default().push(entry);
 					}
-					if let Some(&leaf) = self.leaf_of.get(&new)
+					if let Some(&leaf) = self.stretches.leaf_of.get(&new)
 						&& leaf != referent
 					{
 						out.non_leaf.insert(leaf);
@@ -360,7 +424,7 @@ impl RootReuse {
 
 	/// How many stretches of the walk are kept.
 	pub fn count(&self) -> usize {
-		self.units.iter().filter(|unit| matches!(unit, Unit::Tree { kept: true, .. })).count()
+		self.stretches.units.iter().filter(|unit| matches!(unit, Unit::Tree { kept: true, .. })).count()
 	}
 }
 
@@ -371,15 +435,8 @@ fn leaf_part_members(document: &Document, root: Ref, named_by: &FastMap<Ref, Vec
 	let mut stack = vec![root];
 	while let Some(current) = stack.pop() {
 		let instance = document.dom.get_by_ref(current)?;
-		if current != root {
-			let class = instance.class.as_str();
-			if props::class_is_a(class, "BasePart")
-				|| props::class_is_a(class, "LayerCollector")
-				|| matches!(class, "Humanoid" | "Bone" | "Highlight" | "Beam" | "Trail" | "ParticleEmitter" | "Fire" | "Smoke" | "Sparkles" | "Explosion" | "ForceField" | "MaterialVariant")
-				|| (class == "Attachment" && (instance.parent() != root || props::bool(instance, "Visible", false)))
-			{
-				return None;
-			}
+		if current != root && (kept::slot_can_emit(document, instance) || instance.class == "Bone" || instance.class == "Attachment" && instance.parent() != root) {
+			return None;
 		}
 		members.push(current);
 		stack.extend_from_slice(instance.children());
@@ -418,10 +475,18 @@ fn has_child_parts(document: &Document, referent: Ref) -> bool {
 }
 
 /// The stretches of the walk at and under `referent`, inside a touched root ([`RootReuse::new`]).
-fn expand(document: &Document, referent: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, above: bool, units: &mut Vec<Unit>) {
-	let Some(instance) = document.dom.get_by_ref(referent) else {
-		return;
-	};
+fn expand(document: &Document, root: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, above: bool, units: &mut Vec<Unit>) {
+	let mut stack = vec![root];
+	while let Some(referent) = stack.pop() {
+		if let Some(children) = expand_one(document, referent, dirty, named_by, above, units) {
+			stack.extend(children.iter().rev());
+		}
+	}
+}
+
+/// The stretch at `referent`, and what it holds when that has stretches of its own.
+fn expand_one<'a>(document: &'a Document, referent: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, above: bool, units: &mut Vec<Unit>) -> Option<&'a [Ref]> {
+	let instance = document.dom.get_by_ref(referent)?;
 	let class = instance.class.as_str();
 	// a part that is no character's limb (its look reads its model's Humanoid, clothing and body
 	// colours: scene::character): kept, touched or not (a part's children draw with it); except a
@@ -432,26 +497,23 @@ fn expand(document: &Document, referent: Ref, dirty: &FastSet<Ref>, named_by: &F
 	if part {
 		let container_dirty = dirty.contains(&referent) && has_child_parts(document, referent);
 		units.push(Unit::Tree { root: referent, kept: !above && !container_dirty && !limb() && self_contained(document, referent, Some(named_by)) });
-		return;
+		return None;
 	}
 	if !dirty.contains(&referent) {
 		if class == "Model" {
 			units.push(Unit::Tree { root: referent, kept: !above && self_contained(document, referent, Some(named_by)) });
-			return;
+			return None;
 		}
 		if class != "Folder" {
 			units.push(Unit::Tree { root: referent, kept: false });
-			return;
+			return None;
 		}
-	} else if props::class_is_a(class, "LayerCollector") {
-		// (a GUI's walk stops at it)
+	} else if walk_stops(document, referent, class) {
 		units.push(Unit::Tree { root: referent, kept: false });
-		return;
+		return None;
 	}
 	units.push(Unit::One(referent));
-	for &child in instance.children() {
-		expand(document, child, dirty, named_by, above, units);
-	}
+	Some(instance.children())
 }
 
 /// Whether nothing at or under `root` names an instance outside it, nor (with `named_by`) does
@@ -511,7 +573,7 @@ fn walk_order_skipping_leaves(document: &Document, root: Ref, leaf_parts: &FastM
 			continue;
 		};
 		out.push(referent);
-		if props::class_is_a(instance.class.as_str(), "LayerCollector") {
+		if walk_stops(document, referent, instance.class.as_str()) {
 			continue;
 		}
 		if leaf_parts.contains_key(&referent) && !non_leaf.contains(&referent) {
@@ -528,7 +590,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	};
 	let unchanged: Signature = Vec::new();
 	let signature_of = |index: usize| changes.as_ref().and_then(|c| c.units.get(&index)).unwrap_or(&unchanged);
-	let mut scene = Scene { environment: environment(document).unwrap_or_default(), setting: document.setting.as_deref().map(super::load::path_segment), play: document.play, scripted: document.scripted, ..Default::default() };
+	let mut scene = Scene { environment: environment(document).unwrap_or_default(), setting: document.setting.as_deref().map(super::load::path_segment), play: document.play, ..Default::default() };
 	scene.folder = document.relative_to.clone();
 	scene.materials = match document.material_service.and_then(|service| document.dom.get_by_ref(service)) {
 		Some(service) => read_material_service(document, service),
@@ -536,7 +598,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	};
 	// (the joints a clip's base document has, while the moment changes none)
 	let mut own = match (&reuse, &changes) {
-		(Some(reuse), Some(changes)) if changes.joints_hold => Skeletons::with_joints(&reuse.joints),
+		(Some(reuse), Some(changes)) if changes.joints_hold => Skeletons::with_joints(&reuse.stretches.joints),
 		_ => Skeletons::default(),
 	};
 	let (skeletons, parts_only) = match shared {
@@ -544,11 +606,9 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		None => (&mut own, false),
 	};
 	let mut characters = Characters::default();
-	// each drawn part's index by its referent, and the Highlights met on the way (the enabled ones,
-	// and all of them)
+	// each drawn part's index by its referent, and the Highlights met on the way, each with whether it is Enabled
 	let mut part_indices: FastMap<Ref, usize> = Default::default();
 	let mut highlights = Vec::new();
-	let mut any_highlights = Vec::new();
 	// invisible Glass parts: a Highlight still covers them (vfx-highlights: an effect's black disc is a
 	// Highlight at FillTransparency -5 on a Transparency 1 Glass sphere; on SmoothPlastic, and on
 	// invisible balls of other materials, Studio draws no Highlight; 53 of one game's 64 effect Highlights
@@ -560,7 +620,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	let unit_count = match reuse.as_ref() {
 		Some(reuse) => {
 			fallback_units = Vec::new();
-			reuse.units.len()
+			reuse.stretches.units.len()
 		}
 		None => {
 			fallback_units = roots.iter().map(|&root| Unit::Tree { root, kept: false }).collect();
@@ -571,15 +631,34 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	let mut plan: Vec<(usize, bool)> = Vec::with_capacity(unit_count);
 	let mut order = Vec::new();
 	let mut spans: Vec<(usize, usize, std::ops::Range<usize>)> = Vec::new();
-	let units: &[Unit] = reuse.as_deref().map_or(&fallback_units, |reuse| &reuse.units);
+	let units: &[Unit] = reuse.as_deref().map_or(&fallback_units, |reuse| &reuse.stretches.units);
+	// (a stretch is where the file has it: once the moment reparents anything, one now out of the world is left
+	// out, and one that a whole stretch above it now walks through)
+	let moved: Option<(FastSet<Ref>, FastSet<Ref>)> = changes.as_ref().is_some_and(|changes| changes.reparented).then(|| {
+		let trees = units.iter().filter_map(|unit| match *unit {
+			Unit::Tree { root, .. } => Some(root),
+			Unit::One(_) => None,
+		});
+		(document.roots.iter().copied().collect(), trees.collect())
+	});
+	let placed = |unit: Unit| match unit {
+		Unit::Tree { root, .. } => document.dom.get_by_ref(root).map(|root| super::guis::in_player_gui(document, root)),
+		Unit::One(_) => None,
+	};
 	for (index, &unit) in units.iter().enumerate() {
+		if let Some((roots, trees)) = &moved
+			&& let Unit::One(referent) | Unit::Tree { root: referent, .. } = unit
+			&& !stands(document, referent, roots, trees)
+		{
+			continue;
+		}
 		// a kept stretch's entries as its last walk left them, while the moment changes in it what that
 		// walk's did
 		let kept = reuse
 			.as_ref()
 			.and_then(|reuse| reuse.pieces.get(index))
 			.and_then(Option::as_ref)
-			.is_some_and(|(signature, _)| signature == signature_of(index));
+			.is_some_and(|(signature, piece)| signature == signature_of(index) && (piece.in_player_gui.is_none() || piece.in_player_gui == placed(unit)));
 		if !kept {
 			let start = order.len();
 			match unit {
@@ -589,7 +668,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 					let non_leaf = &changes.as_ref().unwrap().non_leaf;
 					walk_order_skipping_leaves(document, root, &r.leaf_parts, non_leaf, &mut order);
 				}
-				Unit::Tree { root, .. } => order.extend(walk_order(document, std::slice::from_ref(&root))),
+				Unit::Tree { root, .. } => order.extend(walk_order(document, root, 0).map(|(referent, _)| referent)),
 			}
 			spans.push((index, plan.len(), start..order.len()));
 		}
@@ -623,7 +702,6 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			kept_indices.extend(piece.part_indices.iter().map(|&(referent, at)| (referent, base + at)));
 			invisible_glass.extend(piece.invisible_glass.iter().cloned());
 			highlights.extend_from_slice(&piece.highlights);
-			any_highlights.extend_from_slice(&piece.any_highlights);
 			scene.parts.extend_from_slice(&piece.parts);
 			scene.lights.extend_from_slice(&piece.lights);
 			scene.beams.extend_from_slice(&piece.beams);
@@ -640,11 +718,11 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		};
 		// what a kept stretch's walk adds, with what the moment changed in it
 		let unit = match reuse.as_ref() {
-			Some(reuse) => reuse.units[index],
+			Some(reuse) => reuse.stretches.units[index],
 			None => fallback_units[index],
 		};
 		let keep = matches!(unit, Unit::Tree { kept: true, .. });
-		let before = (scene.parts.len(), scene.lights.len(), scene.beams.len(), scene.particles.len(), scene.trails.len(), scene.guis.len(), scene.skipped_guis.len(), scene.materials.variants.len(), scene.warnings.len(), highlights.len(), any_highlights.len());
+		let before = (scene.parts.len(), scene.lights.len(), scene.beams.len(), scene.particles.len(), scene.trails.len(), scene.guis.len(), scene.skipped_guis.len(), scene.materials.variants.len(), scene.warnings.len(), highlights.len());
 		let mut met: Vec<Ref> = Vec::new();
 		let use_leaves = !keep && reuse.as_ref().is_some_and(|r| !r.leaf_parts.is_empty());
 		for &referent in &order[range] {
@@ -659,7 +737,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			{
 				let parent = document.dom.get_by_ref(referent).map(|instance| instance.parent()).unwrap_or_else(Ref::none);
 				let parent_clean = *clean_parents.entry(parent).or_insert_with(|| {
-					if reuse.humanoid_parents.contains(&parent) || changes.extra_humanoid_parents.contains(&parent) {
+					if reuse.stretches.humanoid_parents.contains(&parent) || changes.extra_humanoid_parents.contains(&parent) {
 						return false;
 					}
 					let mut current = parent;
@@ -698,7 +776,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 					let before_part = scene.parts.len();
 					let before_lights = scene.lights.len();
 					let before_warnings = scene.warnings.len();
-					walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut any_highlights, &mut invisible_glass, &mut emitters);
+					walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut invisible_glass, &mut emitters);
 					let leaf = LeafPiece {
 						part: (scene.parts.len() > before_part).then(|| scene.parts[before_part].clone()),
 						invisible_glass: invisible_glass.get(&referent).cloned(),
@@ -709,7 +787,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 					continue;
 				}
 			}
-			walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut any_highlights, &mut invisible_glass, &mut emitters);
+			walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut invisible_glass, &mut emitters);
 		}
 		if keep && let Some(reuse) = reuse.as_deref_mut() {
 			let base = before.0;
@@ -726,14 +804,14 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 				part_indices: met.iter().filter_map(|referent| part_indices.get(referent).map(|&at| (*referent, at - base))).collect(),
 				invisible_glass: met.iter().filter_map(|referent| invisible_glass.get(referent).map(|part| (*referent, part.clone()))).collect(),
 				highlights: highlights[before.9..].to_vec(),
-				any_highlights: any_highlights[before.10..].to_vec(),
+				in_player_gui: scene.guis[before.5..].iter().any(|gui| holds_world_viewport(document, gui.referent)).then(|| placed(unit)).flatten(),
 			}));
 		}
 	}
 	if !highlights.is_empty() {
 		part_indices.extend(kept_indices);
 	}
-	finish_walk(document, &mut scene, part_indices, highlights, any_highlights, invisible_glass);
+	finish_walk(document, &mut scene, part_indices, highlights, invisible_glass);
 	scene
 }
 
@@ -746,8 +824,7 @@ fn walk_one(
 	skeletons: &mut Skeletons,
 	characters: &mut Characters,
 	part_indices: &mut FastMap<Ref, usize>,
-	highlights: &mut Vec<Ref>,
-	any_highlights: &mut Vec<Ref>,
+	highlights: &mut Vec<(Ref, bool)>,
 	invisible_glass: &mut FastMap<Ref, Part>,
 	emitters: &mut FastMap<Ref, (Option<super::particles::ParticleEmitter>, Vec<String>)>,
 ) {
@@ -792,10 +869,7 @@ fn walk_one(
 			attachment_lights(document, referent, world, &mut scene.lights);
 		}
 		if class == "Highlight" {
-			any_highlights.push(referent);
-			if props::bool(instance, "Enabled", true) {
-				highlights.push(referent);
-			}
+			highlights.push((referent, props::bool(instance, "Enabled", true)));
 		}
 		if class == "Beam"
 			&& let Some(beam) = super::beams::read(document, referent, instance, &mut scene.warnings)
@@ -813,9 +887,7 @@ fn walk_one(
 			scene.parts.extend(super::constraints::parts(document, referent, instance).into_iter().map(Arc::new));
 		}
 		// a SelectionBox's, SelectionSphere's or handle adornment's pieces, as a client draws them
-		if super::adornments::is_drawn_class(class) {
-			scene.parts.extend(super::adornments::parts(document, referent, instance).into_iter().map(Arc::new));
-		}
+		scene.parts.extend(super::adornments::parts(document, referent, instance).into_iter().map(Arc::new));
 		// an attachment that shows itself
 		scene.parts.extend(super::adornments::attachment(document, referent, instance).map(Arc::new));
 		if class == "ParticleEmitter"
@@ -835,95 +907,193 @@ fn walk_one(
 			let emitters = super::legacy::read(document, referent, instance, &mut scene.warnings);
 			scene.particles.extend(emitters);
 		}
-		// a place's variants work in its MaterialService alone; those exported along with a model, shown by itself or set in a place,
-		// apply after the place's own (a MaterialService's are read with it, in a recording's scene too, which is no place)
-		if class == "MaterialVariant" && (!document.is_place || document.setting.is_some()) && !in_material_service(document, instance) {
+		if class == "MaterialVariant" && document.exported_variant(instance) {
 			scene.materials.variants.push(read_material_variant(instance));
 		}
 	}
 }
 
 /// After the walk: invisible Glass a Highlight covers, the Highlights, the effects' lineage.
-fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap<Ref, usize>, highlights: Vec<Ref>, any_highlights: Vec<Ref>, mut invisible_glass: FastMap<Ref, Part>) {
+fn finish_walk(document: &Document, scene: &mut Scene, mut part_indices: FastMap<Ref, usize>, highlights: Vec<(Ref, bool)>, mut invisible_glass: FastMap<Ref, Part>) {
 	scene.camera = super::camera::current(document);
+	let reached = highlighted(document, highlights.iter().map(|(referent, _)| *referent));
 	if !invisible_glass.is_empty() {
-		for &referent in &any_highlights {
-			for adorned in adorned_parts(document, referent) {
-				// (not a character's: read_highlight)
-				if let Some(part) = invisible_glass.remove(&adorned).filter(|part| !part.in_character) {
-					part_indices.insert(adorned, scene.parts.len());
-					scene.kept_glass.push(scene.parts.len());
-					scene.parts.push(Arc::new(part));
-				}
+		for (adorned, _) in &reached {
+			// (not a character's: takes_highlight)
+			if let Some(part) = invisible_glass.remove(adorned).filter(|part| !part.in_character) {
+				part_indices.insert(*adorned, scene.parts.len());
+				scene.kept_glass.push(scene.parts.len());
+				scene.parts.push(Arc::new(part));
 			}
 		}
 	}
 	// (tools that write places from scratch often leave the service out, and their parts then look older than in
 	// a place Studio made)
 	if document.is_place && document.material_service.is_none() && !scene.parts.is_empty() {
-		scene.warnings.push("the place has no MaterialService: its parts draw with the pre-2022 materials, as Roblox loads such a file (a MaterialService with Use2022Materials on draws the 2022 ones)".into());
+		scene.warnings.push(NO_MATERIAL_SERVICE.into());
 	}
-	let highlights: Vec<Ref> = if any_highlights.len() > MAX_HIGHLIGHTS {
-		scene.warnings.push(highlight_overflow(any_highlights.len()));
-		let slots: FastSet<Ref> = any_highlights.iter().take(MAX_HIGHLIGHTS).copied().collect();
-		highlights.into_iter().filter(|referent| slots.contains(referent)).collect()
-	} else {
-		highlights
-	};
-	scene.highlights = highlights.into_iter().filter_map(|referent| read_highlight(document, referent, &part_indices, &scene.parts)).collect();
-	let effects = scene.particles.iter().filter_map(|emitter| emitter.referent.map(|referent| (&emitter.path, referent)));
-	let mut named = std::collections::HashMap::new();
-	for (path, referent) in effects.chain(scene.beams.iter().map(|beam| (&beam.path, beam.referent))).chain(scene.trails.iter().map(|trail| (&trail.path, trail.referent))) {
-		named.entry(path.clone()).or_insert(referent);
+	if highlights.len() > MAX_HIGHLIGHTS {
+		scene.warnings.push(highlight_overflow(highlights.len()));
 	}
-	let lineage = |(path, referent): (String, Ref)| (path, document.lineage(referent));
-	scene.lineage = if crate::par::spread(named.len(), 1024) { named.into_par_iter().map(lineage).collect() } else { named.into_iter().map(lineage).collect() };
+	scene.highlights = read_highlights(document, &highlights, &reached, &part_indices, &scene.parts);
+	Lineages::default().fill(document, scene);
 }
 
-/// The instances at or under `roots` in the order a walk through them meets them: depth first, each
-/// instance before its children in their order, a GUI tree's root without what is under it.
-fn walk_order(document: &Document, roots: &[Ref]) -> Vec<Ref> {
-	let mut order = Vec::new();
-	let mut stack: Vec<Ref> = roots.iter().rev().copied().collect();
-	while let Some(referent) = stack.pop() {
-		let Some(instance) = document.dom.get_by_ref(referent) else {
-			continue;
-		};
-		order.push(referent);
-		if props::class_is_a(instance.class.as_str(), "LayerCollector") {
-			continue;
+#[derive(Default)]
+struct Lineages {
+	paths: FastMap<Ref, Arc<str>>,
+	instances: FastMap<Ref, super::Lineage>,
+}
+
+impl Lineages {
+	fn remove(&mut self, referent: &Ref) {
+		self.paths.remove(referent);
+		self.instances.remove(referent);
+	}
+
+	fn get(&mut self, document: &Document, referent: Ref) -> super::Lineage {
+		self.instances.entry(referent).or_insert_with(|| {
+			let ancestors = document.instances_to(referent);
+			let mut steps: Vec<Arc<str>> = Vec::with_capacity(ancestors.len());
+			for instance in ancestors {
+				let path = self.paths.entry(instance.referent()).or_insert_with(|| {
+					let mut path = steps.last().map(|parent| parent.to_string()).unwrap_or_default();
+					super::load::push_segment(&mut path, &instance.name);
+					Arc::from(path)
+				});
+				steps.push(path.clone());
+			}
+			steps.into()
+		}).clone()
+	}
+
+	fn fill(&mut self, document: &Document, scene: &mut Scene) {
+		scene.lineage.clear();
+		let effects = scene.particles.iter().filter_map(|emitter| emitter.referent.map(|referent| (&emitter.path, referent)));
+		for (path, referent) in effects.chain(scene.beams.iter().map(|beam| (&beam.path, beam.referent))).chain(scene.trails.iter().map(|trail| (&trail.path, trail.referent))) {
+			scene.lineage.entry(path.clone()).or_insert_with(|| self.get(document, referent));
 		}
-		stack.extend(instance.children().iter().rev().copied());
 	}
-	order
 }
 
-/// The instance a Highlight adorns (its Adornee, else its parent) and everything under it.
+/// Whether an instance is a SurfaceGui or BillboardGui that holds a ViewportFrame.
+fn holds_world_viewport(document: &Document, referent: Ref) -> bool {
+	document.dom.get_by_ref(referent).is_some_and(|instance| matches!(instance.class.as_str(), "SurfaceGui" | "BillboardGui")) && super::guis::holds_viewport(document, referent)
+}
+
+/// Whether a stretch at `referent` is walked now that the moment moved instances: it stands in the world, under
+/// a root walked from where it is ([`Document::holds_root`]) and no GUI, and no whole stretch above it (`trees`,
+/// their roots) walks through it.
+fn stands(document: &Document, referent: Ref, roots: &FastSet<Ref>, trees: &FastSet<Ref>) -> bool {
+	let mut current = referent;
+	let mut held = false;
+	for _ in 0..4096 {
+		held = held || roots.contains(&current) && document.holds_root(current);
+		let Some(parent) = document.dom.get_by_ref(current).map(|instance| instance.parent()) else {
+			return false;
+		};
+		let Some(holder) = document.dom.get_by_ref(parent) else {
+			break;
+		};
+		if trees.contains(&parent) || walk_stops(document, parent, holder.class.as_str()) {
+			return false;
+		}
+		current = parent;
+	}
+	held
+}
+
+/// The instances at or under `root` in the order a walk through it meets them, each with its depth (`depth` the root's):
+/// depth first, each instance before its children in their order, a GUI's root without what is under it ([`walk_stops`]).
+pub(super) fn walk_order(document: &Document, root: Ref, depth: u32) -> impl Iterator<Item = (Ref, u32)> {
+	let mut stack = vec![(root, depth)];
+	std::iter::from_fn(move || {
+		loop {
+			let (referent, depth) = stack.pop()?;
+			let Some(instance) = document.dom.get_by_ref(referent) else {
+				continue;
+			};
+			if !walk_stops(document, referent, instance.class.as_str()) {
+				stack.extend(instance.children().iter().rev().map(|&child| (child, depth + 1)));
+			}
+			return Some((referent, depth));
+		}
+	})
+}
+
 fn highlight_overflow(count: usize) -> String {
 	format!("{count} Highlights: Studio draws at most {MAX_HIGHLIGHTS} at once (the first {MAX_HIGHLIGHTS} in the file, disabled ones counted)")
 }
 
-fn adorned_parts(document: &Document, referent: Ref) -> Vec<Ref> {
-	let Some(instance) = document.dom.get_by_ref(referent) else {
-		return Vec::new();
-	};
+/// What a Highlight is over, enabled or not: its Adornee, else its parent, when that is a part, which it covers alone, or a Model,
+/// which it covers with everything under it, in a Folder or an Accessory too (a Tool, an Actor and Workspace are Models as well; so is
+/// a file's root here, whose instances Studio puts into Workspace). One over anything else, a Folder itself or an Accessory, reaches
+/// nothing (recorded_highlight_owner_tests).
+fn adornee(document: &Document, highlight: Ref) -> Option<(Ref, Over)> {
+	let instance = document.dom.get_by_ref(highlight)?;
 	let adornee = match props::get(instance, "Adornee") {
 		Some(rbx_dom_weak::types::Variant::Ref(adornee)) if adornee.is_some() => *adornee,
 		_ => instance.parent(),
 	};
-	let mut found = Vec::new();
-	let mut stack = vec![adornee];
-	while let Some(current) = stack.pop() {
-		let Some(node) = document.dom.get_by_ref(current) else {
-			continue;
-		};
-		found.push(current);
-		stack.extend(node.children().iter().copied());
+	let node = document.dom.get_by_ref(adornee)?;
+	if props::is_a(node, "BasePart") {
+		Some((adornee, Over::Part))
+	} else {
+		(adornee == document.dom.root_ref() || props::is_a(node, "Model")).then_some((adornee, Over::Model))
 	}
-	found
 }
 
-/// Whether a part takes the Highlight over it (`read_highlight`, and what extract::kept keeps for one). Alone, one that draws
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+	Part,
+	Model,
+}
+
+#[cfg(test)]
+thread_local! {
+	/// The instances [`highlighted`] has looked at
+	static HIGHLIGHTED_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every instance that a Highlight reaches ([`adornee`]), once, with which of the `highlights` (in the document's order) it goes by:
+/// the one over the nearest of it and the Models that hold it, the last where several are over that one. Those past the
+/// [`MAX_HIGHLIGHTS`]th reach nothing. A Model's instances are looked at from it alone, not again from a Model that holds it, so
+/// this takes no more steps than there are instances, however many Highlights are over them.
+fn highlighted(document: &Document, highlights: impl Iterator<Item = Ref>) -> Vec<(Ref, usize)> {
+	let mut over: FastMap<Ref, (usize, Over)> = FastMap::default();
+	let mut order = Vec::new();
+	for (number, highlight) in highlights.take(MAX_HIGHLIGHTS).enumerate() {
+		if let Some((adornee, kind)) = adornee(document, highlight)
+			&& over.insert(adornee, (number, kind)).is_none()
+		{
+			order.push(adornee);
+		}
+	}
+	let mut reached = Vec::new();
+	for top in order {
+		let (number, kind) = over[&top];
+		if kind == Over::Part {
+			reached.push((top, number));
+			continue;
+		}
+		let mut stack = vec![top];
+		while let Some(current) = stack.pop() {
+			#[cfg(test)]
+			HIGHLIGHTED_STEPS.set(HIGHLIGHTED_STEPS.get() + 1);
+			match over.get(&current) {
+				Some((_, Over::Model)) if current != top => continue,
+				Some((_, Over::Part)) => {}
+				_ => reached.push((current, number)),
+			}
+			if let Some(node) = document.dom.get_by_ref(current) {
+				stack.extend(node.children());
+			}
+		}
+	}
+	reached
+}
+
+/// Whether a part takes the Highlight over it (`read_highlights`, and what extract::kept keeps for one). Alone, one that draws
 /// opaque or is Glass: a part of Transparency over [`super::OPAQUE_TRANSPARENCY`] takes none (vfx-highlight-transparent:
 /// gray cubes at 0.015 to 0.99, AlwaysOnTop and Occluded, show neither fill nor outline, Glass ones at any Transparency
 /// both; a Model's cube at 0.5 is left out of its outline; vfx-parity's half-transparent parts showed none), and one of
@@ -934,33 +1104,40 @@ fn adorned_parts(document: &Document, referent: Ref) -> Vec<Ref> {
 /// (fixtures/character-transparency.luau "hl" in a 0.747 client: Parts, MeshParts, Heads, Handles, R6 and R15, the
 /// HumanoidRootPart itself, under a Model's Highlight, their own and an AlwaysOnTop one, filled and outlined from 0.015
 /// to 0.999, under a texture of alpha 0 too).
-pub(crate) fn takes_highlight(part: &Part) -> bool {
+#[doc(hidden)]
+pub fn takes_highlight(part: &Part) -> bool {
 	!part.shadow_only
 		&& if part.in_character { part.transparency < 1.0 } else { part.material != FORCEFIELD && (part.transparency <= super::OPAQUE_TRANSPARENCY || part.material == GLASS) }
 }
 
-/// A Highlight over its Adornee, or its parent without one: that instance's parts and every part
-/// under it that [`takes_highlight`].
-fn read_highlight(document: &Document, referent: Ref, part_indices: &FastMap<Ref, usize>, scene_parts: &[Arc<Part>]) -> Option<Highlight> {
-	let instance = document.dom.get_by_ref(referent)?;
-	let mut parts: Vec<usize> = adorned_parts(document, referent)
-		.into_iter()
-		.filter_map(|adorned| part_indices.get(&adorned).copied())
-		.filter(|&index| takes_highlight(&scene_parts[index]))
-		.collect();
-	if parts.is_empty() {
-		return None;
+/// The Highlights that show, of those in the document's order with whether each is Enabled, over the parts that show them and
+/// [`takes_highlight`], of what they have `reached` ([`highlighted`]). A part shows one Highlight. One that is disabled, or has neither
+/// a fill nor an outline, counts too, and its parts show none (recorded_highlight_owner_tests; Studio's last is the last put into the
+/// place, which a file's order is).
+fn read_highlights(document: &Document, highlights: &[(Ref, bool)], reached: &[(Ref, usize)], part_indices: &FastMap<Ref, usize>, scene_parts: &[Arc<Part>]) -> Vec<Highlight> {
+	let mut parts: Vec<Vec<usize>> = vec![Vec::new(); highlights.len().min(MAX_HIGHLIGHTS)];
+	for (adorned, number) in reached {
+		if let Some(index) = part_indices.get(adorned).copied().filter(|&index| takes_highlight(&scene_parts[index])) {
+			parts[*number].push(index);
+		}
 	}
-	parts.sort_unstable();
-	// transparencies below 0 extrapolate the blend (vfx-highlights visible-neg2, an effect's -5)
-	Some(Highlight {
-		parts,
-		fill_color: props::color(instance, "FillColor", Vec3::new(1.0, 0.0, 0.0)),
-		fill_transparency: props::f32(instance, "FillTransparency", 0.5).min(1.0),
-		outline_color: props::color(instance, "OutlineColor", Vec3::ONE),
-		outline_transparency: props::f32(instance, "OutlineTransparency", 0.0).min(1.0),
-		depth_mode: props::enum_value(instance, "DepthMode", 0),
-	})
+	let read = |(&(referent, enabled), mut parts): (&(Ref, bool), Vec<usize>)| {
+		let instance = document.dom.get_by_ref(referent).filter(|_| enabled && !parts.is_empty())?;
+		parts.sort_unstable();
+		// transparencies below 0 extrapolate the blend (vfx-highlights visible-neg2, an effect's -5)
+		let highlight = Highlight {
+			parts,
+			fill_color: props::color(instance, "FillColor", Vec3::new(1.0, 0.0, 0.0)),
+			fill_transparency: props::f32(instance, "FillTransparency", 0.5).min(1.0),
+			outline_color: props::color(instance, "OutlineColor", Vec3::ONE),
+			outline_transparency: props::f32(instance, "OutlineTransparency", 0.0).min(1.0),
+			depth_mode: props::enum_value(instance, "DepthMode", 0),
+		};
+		// one with neither fill nor outline to see hides nothing of a Highlight behind it, as a disabled one; an outline alone does
+		// (studio-automation fl-nights/takeN clearall-*, off-* and clearfill-*, Roblox 0.751)
+		(highlight.fill_transparency < 1.0 || highlight.outline_transparency < 1.0).then_some(highlight)
+	};
+	highlights.iter().zip(parts).filter_map(read).collect()
 }
 
 /// Studio's rounded meshes for an R6 rig's block limbs, and their size.
@@ -975,6 +1152,38 @@ fn r6_limb_mesh(name: &str) -> Option<(&'static str, Vec3)> {
 	}
 }
 
+/// The material `part` is drawn as: its own, but for a Part drawn by a FileMesh or a MeshType Head, whose Material shows nowhere but in
+/// how its Decals and Textures shine ([`Part::decal_material`]).
+/// Without a texture every material draws as SmoothPlastic there, Neon without its glow: recorded with our own automation tool
+/// (studio-automation ro-issues-1223/neon3, two takes) on a FileMesh ball and a Head under the sun as Neon, Plastic, SmoothPlastic, Wood,
+/// Metal, Foil, DiamondPlate, Glass, Ice and Slate, all within 2 of 255 of each other, and black in the dark. ForceField does so on a
+/// FileMesh (forcefield-specialmesh plain, vc), where it still draws among what blends ([`Part::blends_opaque`]), and on a Head, where that
+/// is not recorded. The other MeshTypes glow as Neon and keep their material. Under a texture
+/// a FileMesh's Neon shines as Plastic does, as a MeshPart's own texture makes it (sun-smball-Neon-face).
+/// A character's Head keeps its own here, and is drawn as render's `classic_head_material` says. A character's other body parts drawn
+/// by such a mesh were not recorded and keep theirs, but for a FileMesh's ForceField.
+fn mesh_material(part: &Part, textured: bool, body_part: bool, head: bool) -> u32 {
+	let Geometry::Special { mesh_type: kind @ (mesh_type::FILE_MESH | mesh_type::HEAD), .. } = part.geometry else {
+		return part.material;
+	};
+	match part.material {
+		material if head => material,
+		FORCEFIELD if !textured && (kind == mesh_type::FILE_MESH || !body_part) => SMOOTH_PLASTIC,
+		FORCEFIELD => FORCEFIELD,
+		_ if !textured && !body_part => SMOOTH_PLASTIC,
+		NEON if textured && !body_part && kind == mesh_type::FILE_MESH => PLASTIC,
+		material => material,
+	}
+}
+
+/// The VertexColor that a character's Head shows of its SpecialMesh's, at any Transparency: each channel is held in a byte, floor(256 x)
+/// and 255 from 1 on, so past 1 it is 1, where the same mesh on a part alone gets brighter, and below 0 it wraps: -0.5 looks as 0.5 does
+/// and -1 as 0 (Studio 0.751.0.7511605, studio-public-api character-head-textures: 27 channels from -1e10 to 1.5 on R15 and R6 heads
+/// against heads given the bytes this makes of them, no pixel more than 2 levels apart; a play test's client shows the same).
+fn head_vertex_color(vertex_color: Vec3) -> Vec3 {
+	vertex_color.to_array().map(|channel| f32::from((channel * 256.0).floor().min(255.0) as i64 as u8) / 255.0).into()
+}
+
 /// Whether an R6 character's Head hides its Decals and Textures: its SpecialMesh is a FileMesh tagged NoFace (CollectionService),
 /// and its model has a Humanoid. Studio in Edit shows neither a Decal, whatever its name, nor a Texture on it; untagged, without
 /// the Humanoid, with the tag on the Head or the Decal, or with a MeshType Head under the tag it shows them (the scene board's
@@ -983,12 +1192,13 @@ fn no_face_head(no_face_mesh: bool, character: Option<&Character>, name: &str) -
 	no_face_mesh && name == "Head" && character.is_some_and(|character| character.rig_type == 0)
 }
 
-/// A Humanoid's body part as its character draws it: in its BodyColors colour (an R15 limb group in
-/// one colour), an R6 rig's block limbs as Studio's rounded limb meshes (or the character's
+/// A Humanoid's body part as its character draws it: in its Color or its BodyColors colour (an R15 limb
+/// group in one colour), an R6 rig's block limbs as Studio's rounded limb meshes (or the character's
 /// CharacterMesh for the limb), and the composited texture of its body colours and clothing on R6
 /// limb meshes and R15 MeshPart limbs, an R15 limb group's TextureID over the clothing.
 fn dress(part: &mut Part, name: &str, character: &Character) {
-	if (character.body_colors.is_some() || character.rig_type == 1)
+	// (an R15 head is in no group: where the parts hold their colours it keeps its own, which another part named Head may not have)
+	if (character.body_colors.is_some() || character.rig_type == 1 && !(character.limbs_written && name == "Head"))
 		&& let Some(color) = character.color(name)
 	{
 		part.color = color;
@@ -1028,11 +1238,6 @@ fn dress(part: &mut Part, name: &str, character: &Character) {
 	}
 }
 
-/// A part's Size (Part's default without one).
-fn part_size(instance: &Instance) -> Vec3 {
-	props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0))
-}
-
 /// The seed ([`Part::seed`]) of a part's CFrame and Size as they are now; `None` without a CFrame.
 /// The image a Decal or Texture shows: its colour map, or the one its older Texture property names.
 pub(crate) fn decal_image(decal: &Instance) -> Option<String> {
@@ -1058,6 +1263,29 @@ fn pixelated(instance: &Instance) -> bool {
 	props::enum_value(instance, "ResampleMode", 0) == 1
 }
 
+/// The AlphaMode a SurfaceAppearance draws with. Transparency over an EditableImage draws as Opaque under a ResampleMode of Pixelated:
+/// a Roblox 0.751 client shows such a card's colour at every alpha recorded, 0 to 255, covers all of it with its Highlight and hides
+/// all of an Occluded one behind it, where the same picture under Default is cut (fixtures/cut-out-highlights.luau, two takes). An
+/// image file keeps its holes under both, and so does the copy CreateDataModelContentAsync makes, which wasn't recorded there. Nor
+/// were Overlay and TintMask over an EditableImage: they stay as they are.
+fn appearance_alpha_mode(appearance: &Instance, color_map: Option<&str>) -> u32 {
+	const TRANSPARENCY: u32 = 1;
+	const OPAQUE: u32 = 3;
+	let mode = props::enum_value(appearance, "AlphaMode", 0);
+	let editable = color_map.is_some_and(|map| super::is_editable_image_uri(map) && !super::is_image_copy_uri(map));
+	if mode == TRANSPARENCY && editable && pixelated(appearance) { OPAQUE } else { mode }
+}
+
+/// What a Texture tiles by; none for a Decal.
+fn decal_tiling(decal: &Instance) -> Option<Tiling> {
+	(decal.class == "Texture").then(|| Tiling {
+		studs_per_tile_u: props::f32(decal, "StudsPerTileU", 2.0),
+		studs_per_tile_v: props::f32(decal, "StudsPerTileV", 2.0),
+		offset_studs_u: props::f32(decal, "OffsetStudsU", 0.0),
+		offset_studs_v: props::f32(decal, "OffsetStudsV", 0.0),
+	})
+}
+
 /// Whether a Decal or Texture draws anything.
 pub(crate) fn decal_draws(decal: &Instance) -> bool {
 	shows(decal_image(decal).as_ref(), &decal_surface(decal))
@@ -1066,17 +1294,6 @@ pub(crate) fn decal_draws(decal: &Instance) -> bool {
 /// Whether a Decal or Texture with this image and surface draws anything: it has an image, another map or a texture pack of them.
 fn shows(image: Option<&String>, surface: &super::DecalSurface) -> bool {
 	image.is_some() || surface.has_maps() || surface.texture_pack.is_some()
-}
-
-pub(super) fn current_seed(instance: &Instance) -> Option<u64> {
-	let cframe = props::cframe(instance, "CFrame")?;
-	Some(super::part_seed(Vec3::from(cframe.translation), part_size(instance)))
-}
-
-/// The property that holds a part's colour: its Color, or its BrickColor where it has that alone (a model made in code).
-fn color_property(instance: &Instance) -> &'static str {
-	let holds = |name: &str| instance.properties.contains_key(&rbx_dom_weak::ustr(name));
-	if !holds("Color") && holds("BrickColor") { "BrickColor" } else { "Color" }
 }
 
 /// What a negated part's own colours are multiplied by. The negation sets its Color to white and keeps the part's colour in its mesh's
@@ -1088,6 +1305,20 @@ const NEGATE_TINT: Vec3 = Vec3::new(1.0, 0.6, 0.634);
 /// How transparent a negated part is drawn at any Transparency between 0 and 1 (0.1, which the negation sets, and 0.5 draw alike in
 /// the recording); at 0 it is opaque. At 1, not recorded, it is left undrawn as any part is.
 const NEGATE_TRANSPARENCY: f32 = 0.4;
+
+/// The colour and transparency a part is drawn with.
+/// A negated part "turns pink and translucent as an indicator of its state" (NegateOperation's page; parts/solid-modeling:
+/// "The part becomes translucent with a reddish tint to indicate its state"); one without a mesh draws nothing (as other unions, and
+/// 3d-surface/audit-unions/2026-12-18-180603-99eb75 in Studio's Edit mode).
+fn drawn_look(instance: &Instance, geometry: &Geometry) -> (Vec3, f32) {
+	let (color, transparency) = (props::part_color(instance), props::transparency(instance));
+	if instance.class != "NegateOperation" {
+		return (color, transparency);
+	}
+	// (its faces' colours come on top in the material: render's `tinted_faces`)
+	let color = if matches!(geometry, Geometry::Union { use_part_color: true, .. }) { color * NEGATE_TINT } else { NEGATE_TINT };
+	(color, if transparency > 0.0 && transparency < 1.0 { NEGATE_TRANSPARENCY } else { transparency })
+}
 
 /// A solid's mesh data from property `name`. Solids whose file or recording holds one shared string hold one copy of its bytes between
 /// them, as MeshParts of one mesh share its id: a place with thousands of copies of a solid kept its mesh thousands of times.
@@ -1114,9 +1345,115 @@ fn solid_mesh_data(instance: &Instance, name: &str) -> Option<Arc<Vec<u8>>> {
 	Some(bytes)
 }
 
+/// What the scene leaves out of the world, as nothing of it shows, and Roblox keeps or even draws ([`undrawn`]).
+#[derive(Default)]
+#[doc(hidden)]
+pub struct Undrawn {
+	/// The parts left out, but for those of a Humanoid's model.
+	pub parts: Vec<UndrawnPart>,
+	/// The parts that a Highlight covers, in the scene or left out.
+	pub highlighted: std::collections::HashSet<Ref>,
+	/// The Highlights that Roblox heeds, in the file's order: the first [`MAX_HIGHLIGHTS`], those that are not enabled counted.
+	pub highlights: Vec<Ref>,
+	/// What each is over ([`adornee`]), and of several over one the last given its parent or its Adornee ([`Document::attached`]),
+	/// else the file's last.
+	over: std::collections::HashMap<Ref, Ref>,
+}
+
+impl Undrawn {
+	/// The one Highlight that shows on a part: the one over the nearest of the part and what holds it, the last attached of several
+	/// over one, and so none while that one is not enabled (client 0.751).
+	pub fn highlight_on(&self, document: &Document, part: Ref) -> Option<Ref> {
+		if self.over.is_empty() {
+			return None;
+		}
+		std::iter::successors(Some(part), |&at| document.dom.get_by_ref(at).map(|instance| instance.parent())).find_map(|at| self.over.get(&at).copied())
+	}
+}
+
+/// A part that the scene leaves out ([`Undrawn`]).
+#[doc(hidden)]
+pub struct UndrawnPart {
+	pub cframe: Affine3A,
+	pub size: Vec3,
+	/// The part as the scene would hold it, when Roblox draws something for it: itself, where a Highlight covers it, or a Decal
+	/// or Texture with nothing to show ([`blank_decals`]).
+	pub part: Option<Arc<Part>>,
+	pub highlighted: bool,
+}
+
+/// The parts of the world that are not `drawn` and in no Humanoid's model, and which of the world's a Highlight covers. Roblox
+/// still keeps the first among what is near them, draws a Decal without an image over their shape, and those under a Highlight
+/// themselves (crate::cost).
+#[doc(hidden)]
+pub fn undrawn(document: &Document, drawn: &std::collections::HashSet<Ref>) -> Undrawn {
+	let (mut skeletons, mut characters, mut scratch) = (Skeletons::default(), Characters::default(), Scene::default());
+	let (mut left_out, mut highlights) = (Vec::new(), Vec::new());
+	let mut stack = document.held_roots();
+	stack.reverse();
+	while let Some(referent) = stack.pop() {
+		let Some(instance) = document.dom.get_by_ref(referent) else { continue };
+		let class = instance.class.as_str();
+		if class == "Highlight" {
+			highlights.push(referent);
+		} else if props::class_is_a(class, "BasePart") && class != "Terrain" && !drawn.contains(&referent) {
+			left_out.push((referent, instance));
+		}
+		if !walk_stops(document, referent, class) {
+			stack.extend(instance.children().iter().rev().copied());
+		}
+	}
+	highlights.truncate(MAX_HIGHLIGHTS);
+	let mut attached = highlights.clone();
+	if !document.attached.is_empty() {
+		let when = |highlight: &Ref| document.attached.get(highlight).copied().unwrap_or(f32::NEG_INFINITY);
+		attached.sort_by(|a, b| when(a).total_cmp(&when(b)));
+	}
+	let highlighted: std::collections::HashSet<Ref> = highlighted(document, attached.iter().copied()).into_iter().map(|(referent, _)| referent).collect();
+	let over: std::collections::HashMap<Ref, Ref> = attached.iter().filter_map(|&highlight| Some((adornee(document, highlight)?.0, highlight))).collect();
+	let mut parts = Vec::new();
+	for (referent, instance) in left_out {
+		let Some(cframe) = props::cframe(instance, "CFrame") else { continue };
+		if characters.holds(document, instance) {
+			continue;
+		}
+		let highlighted = highlighted.contains(&referent);
+		let part = if highlighted || !blank_decals(document, instance).is_empty() { read_part(document, referent, instance, &mut skeletons, &mut characters, &mut scratch) } else { None };
+		parts.push(UndrawnPart { cframe, size: part_size(instance), part: part.map(Arc::new), highlighted });
+	}
+	Undrawn { parts, highlighted, highlights, over }
+}
+
+/// The Decals and Textures of a part that have no image nor any other map: the face of each, and whether it is a Texture.
+/// The scene leaves them out, as nothing of them shows.
+#[doc(hidden)]
+pub fn blank_decals(document: &Document, part: &Instance) -> Vec<(u32, bool)> {
+	let decals = part.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| matches!(child.class.as_str(), "Decal" | "Texture"));
+	let blank = decals.filter(|decal| props::transparency(decal) < 1.0 && !decal_draws(decal));
+	blank.map(|decal| (props::enum_value(decal, "Face", 5), decal.class == "Texture")).collect()
+}
+
 /// Adds a part to the scene; returns it instead when it is an invisible Glass part (only a Highlight
 /// draws it) and the document does not keep invisible parts ([`Document::keep_invisible`]).
 fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeletons: &mut Skeletons, characters: &mut Characters, scene: &mut Scene) -> Option<Part> {
+	let part = read_part(document, referent, instance, skeletons, characters, scene)?;
+	// a shadow-only part is in the scene for its shadow alone, at any Transparency
+	if part.shadow_only {
+		if part.cast_shadow || document.keep_invisible {
+			scene.parts.push(Arc::new(part));
+		}
+		return None;
+	}
+	let visible = part.transparency < 1.0 || !part.decals.is_empty();
+	if visible || document.keep_invisible {
+		scene.parts.push(Arc::new(part));
+		return None;
+	}
+	(part.material == GLASS).then_some(part)
+}
+
+/// A part with what it holds; its lights and what it warns of go to `scene`.
+fn read_part(document: &Document, referent: Ref, instance: &Instance, skeletons: &mut Skeletons, characters: &mut Characters, scene: &mut Scene) -> Option<Part> {
 	let path = document.path_of(referent);
 	let Some(cframe) = props::cframe(instance, "CFrame") else {
 		scene.warnings.push(format!("{path}: no CFrame"));
@@ -1136,9 +1473,9 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			// a MeshPart r-engine's GeometryService made (a MeshPart among its parts: "If the input contained any MeshParts, then
 			// the results will always be MeshParts") holds its mesh in REngineMesh, as a union does, in the part's frame at its
 			// InitialSize; its UVs the main part's mesh's (rengine.rs, version 2)
-			None if props::binary(instance, "REngineMesh").is_some() => Geometry::Union {
+			None if solid_mesh_data(instance, "REngineMesh").is_some() => Geometry::Union {
 				asset: None,
-				mesh_data: props::binary(instance, "REngineMesh").map(Arc::new),
+				mesh_data: solid_mesh_data(instance, "REngineMesh"),
 				initial_size: props::vec3(instance, "InitialSize", size),
 				use_part_color: false,
 				fidelity: props::enum_value(instance, "RenderFidelity", 0),
@@ -1166,9 +1503,8 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		},
 		"WedgePart" => Geometry::Wedge,
 		"CornerWedgePart" => Geometry::CornerWedge,
-		// files keep Style as "style", its serialized name (a place Studio saves, r-engine's recordings)
 		"TrussPart" => Geometry::Truss {
-			style: props::enum_value(instance, if instance.properties.contains_key(&rbx_dom_weak::ustr("style")) { "style" } else { "Style" }, 0),
+			style: truss_style(instance),
 		},
 		_ => match props::enum_value(instance, "Shape", 1) {
 			0 => Geometry::Ball,
@@ -1208,20 +1544,21 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		_ => (cframe, size),
 	};
 
+	let (color, transparency) = drawn_look(instance, &geometry);
 	let mut part = Part {
 		path: path.clone(),
 		class,
 		cframe: drawn_cframe,
 		size: drawn_size,
 		geometry,
-		color: props::color(instance, color_property(instance), Vec3::splat(163.0 / 255.0)),
+		color,
 		material: props::enum_value(instance, "Material", 256),
-		// files store the name as MaterialVariantSerialized; MaterialVariant's reflection default is ""
-		material_variant: ["MaterialVariantSerialized", "MaterialVariant"].iter().find_map(|name| props::string(instance, name).filter(|value| !value.is_empty())).unwrap_or_default(),
-		transparency: props::transparency(instance),
+		own_material: None,
+		material_variant: material_variant_name(instance),
+		transparency,
 		reflectance: props::f32(instance, "Reflectance", 0.0),
 		cast_shadow: props::bool(instance, "CastShadow", true) && !editable_mesh,
-		shadow_only: props::attribute_flag(instance, super::SHADOW_ONLY),
+		shadow_only: shadow_only(instance),
 		double_sided: props::bool(instance, "DoubleSided", false),
 		texture: None,
 		vertex_color,
@@ -1239,21 +1576,13 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 		body_part: character.as_ref().map(|character| character.rig_type),
 		composite: None,
 		in_character: characters.holds(document, instance),
+		blends_opaque: false,
+		ripples: None,
 		adorned: None,
 		seed,
 		collision,
 		referent: Some(referent),
 	};
-	// a negated part "turns pink and translucent as an indicator of its state" (NegateOperation's page; parts/solid-modeling:
-	// "The part becomes translucent with a reddish tint to indicate its state"); one without a mesh draws nothing (as above, and
-	// 3d-surface/audit-unions/2026-12-18-180603-99eb75 in Studio's Edit mode)
-	if part.class == "NegateOperation" {
-		// (its faces' colours come on top in the material: render's `tinted_faces`)
-		part.color = if matches!(part.geometry, Geometry::Union { use_part_color: true, .. }) { part.color * NEGATE_TINT } else { NEGATE_TINT };
-		if part.transparency > 0.0 && part.transparency < 1.0 {
-			part.transparency = NEGATE_TRANSPARENCY;
-		}
-	}
 	// Studio deforms only MeshParts saved with HasSkinnedMesh (skin-pose "flag-off")
 	if matches!(part.geometry, Geometry::MeshPart { .. }) && props::bool(instance, "HasSkinnedMesh", false) {
 		part.skeleton = skeletons.for_part(document, referent);
@@ -1282,13 +1611,16 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 					},
 				};
 				let mesh = if mesh_type == mesh_type::FILE_MESH { props::content(child, &["MeshContent", "MeshId"]) } else { None };
-				texture = props::content(child, &["TextureContent", "TextureId"]);
-				// VertexColor stops at 2 per channel (forcefield-specialmesh: an effect's (0.1, 0.9, 12)
-				// shows the blue of a VertexColor of 2, on ForceField and transparent Plastic alike)
+				// a TextureId shows on a FileMesh alone, on a character's Head and on a part alone (studio-automation parity-inbox-155 "types2":
+				// under an opaque image and a clear one, every other MeshType draws what it does without)
+				texture = if mesh_type == mesh_type::FILE_MESH { props::content(child, &["TextureContent", "TextureId"]) } else { None };
+				// each channel counts squared (render's `linear`), above 1 and below 0 too, on a ForceField as on any material. The
+				// 1e4 is ours, as bright as can be in the least light: Studio looks the same from 256 to 3e38. One that is no finite number
+				// counts 0 (render::recorded_vertex_color_tests). A character's Head holds each in a byte instead ([`head_vertex_color`], below)
 				// It "determines the hue change of the FileMesh.TextureId of a FileMesh" (reference/engine/classes/DataModelMesh): a
 				// BlockMesh and a CylinderMesh have no texture
 				if !matches!(child.class.as_str(), "BlockMesh" | "CylinderMesh") {
-					vertex_color = props::vec3(child, "VertexColor", Vec3::ONE).clamp(Vec3::ZERO, Vec3::splat(2.0));
+					vertex_color = props::vec3(child, "VertexColor", Vec3::ONE).to_array().map(|channel| if channel.is_finite() { channel } else { 0.0 }).into();
 				}
 				no_face_mesh = mesh_type == mesh_type::FILE_MESH && super::follow::has_tag(child, "NoFace");
 				part.geometry = Geometry::Special {
@@ -1302,13 +1634,14 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			"SurfaceAppearance" | "Decal" | "Texture" if part.shadow_only => {}
 			"Decal" | "Texture" if matches!(part.geometry, Geometry::Truss { .. }) => {}
 			"SurfaceAppearance" => {
+				let color_map = props::content(child, &["ColorMapContent", "ColorMap"]);
 				part.surface_appearance = Some(SurfaceAppearance {
-					color_map: props::content(child, &["ColorMapContent", "ColorMap"]),
+					alpha_mode: appearance_alpha_mode(child, color_map.as_deref()),
+					color_map,
 					normal_map: props::content(child, &["NormalMapContent", "NormalMap"]),
 					metalness_map: props::content(child, &["MetalnessMapContent", "MetalnessMap"]),
 					roughness_map: props::content(child, &["RoughnessMapContent", "RoughnessMap"]),
 					texture_pack: props::content(child, &["TexturePackContent", "TexturePack"]),
-					alpha_mode: props::enum_value(child, "AlphaMode", 0),
 					pixelated: pixelated(child),
 					color: props::color(child, "Color", Vec3::ONE),
 					emissive_mask: props::content(child, &["EmissiveMaskContent", "EmissiveMask"]),
@@ -1321,19 +1654,13 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 				if !shows(image.as_ref(), &surface) {
 					continue;
 				}
-				let tiling = (child.class.as_str() == "Texture").then(|| Tiling {
-					studs_per_tile_u: props::f32(child, "StudsPerTileU", 2.0),
-					studs_per_tile_v: props::f32(child, "StudsPerTileV", 2.0),
-					offset_studs_u: props::f32(child, "OffsetStudsU", 0.0),
-					offset_studs_v: props::f32(child, "OffsetStudsV", 0.0),
-				});
 				part.decals.push(Decal {
 					face: props::enum_value(child, "Face", 5),
 					texture: image.unwrap_or_default(),
 					color: props::color(child, "Color3", Vec3::ONE),
 					transparency: props::transparency(child),
 					z_index: props::i32(child, "ZIndex", 1),
-					tiling,
+					tiling: decal_tiling(child),
 					uv_offset: props::vec2(child, "UVOffset", [0.0, 0.0]),
 					uv_scale: props::vec2(child, "UVScale", [1.0, 1.0]),
 					surface,
@@ -1349,37 +1676,24 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 			_ => {}
 		}
 	}
-	// a ForceField part drawn by a FileMesh without a texture is not a ForceField: Studio draws it lit,
-	// as SmoothPlastic (forcefield-specialmesh plain, vc: black in the dark, glossy under the sun; a
-	// MeshType Sphere without a texture stays a ForceField)
-	if part.material == FORCEFIELD
-		&& texture.is_none()
-		&& matches!(part.geometry, Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. })
-	{
-		part.material = SMOOTH_PLASTIC;
-	}
+	let own_material = part.material;
+	part.material = mesh_material(&part, texture.is_some(), character.is_some(), character.is_some() && instance.name == "Head");
+	part.own_material = (part.material != own_material).then_some(own_material);
+	part.blends_opaque = own_material == FORCEFIELD && part.material != FORCEFIELD && matches!(part.geometry, Geometry::Special { mesh_type: mesh_type::FILE_MESH, .. });
 	if no_face_head(no_face_mesh, character.as_deref(), instance.name.as_str()) {
 		part.decals.clear();
 	}
 	part.texture = texture;
-	part.vertex_color = vertex_color;
+	part.vertex_color = if part.is_head() { head_vertex_color(vertex_color) } else { vertex_color.clamp(Vec3::splat(-1e4), Vec3::splat(1e4)) };
+	if part.is_head()
+		&& let Geometry::Special { mesh_type: kind @ mesh_type::FILE_MESH, mesh: None, .. } = &mut part.geometry
+	{
+		*kind = mesh_type::HEAD_WITHOUT_MESH;
+	}
 	if let Some(character) = &character {
 		dress(&mut part, instance.name.as_str(), character);
 	}
-
-	// a shadow-only part is in the scene for its shadow alone, at any Transparency
-	if part.shadow_only {
-		if part.cast_shadow || document.keep_invisible {
-			scene.parts.push(Arc::new(part));
-		}
-		return None;
-	}
-	let visible = part.transparency < 1.0 || !part.decals.is_empty();
-	if visible || document.keep_invisible {
-		scene.parts.push(Arc::new(part));
-		return None;
-	}
-	(part.material == GLASS).then_some(part)
+	Some(part)
 }
 
 /// A MaterialVariant among the place's, after what its TerrainDetails look like on the terrain's faces of it (one a face: the first).
@@ -1388,30 +1702,41 @@ fn extract_part(document: &Document, referent: Ref, instance: &Instance, skeleto
 /// tools/parity/probes/loopback/material_variant_twins_place.luau).
 fn add_material_variant(document: &Document, instance: &Instance, materials: &mut Materials) {
 	let variant = read_material_variant(instance);
+	let same = |other: &MaterialVariant| other.name == variant.name && other.base_material == variant.base_material;
+	let mut earlier = materials.variants.iter().position(same);
+	if earlier.is_some() {
+		// The winning variant owns all three faces, including those without a detail.
+		let details = [0, 1, 2].map(|face| super::terrain::detail_name(&variant.name, face));
+		materials.variants.retain(|other| other.base_material != variant.base_material || !details.contains(&other.name));
+		earlier = materials.variants.iter().position(same);
+	}
 	for detail in instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).filter(|child| child.class == "TerrainDetail") {
 		let name = super::terrain::detail_name(&variant.name, props::enum_value(detail, "Face", 1));
 		if !materials.variants.iter().any(|other| other.name == name && other.base_material == variant.base_material) {
 			materials.variants.push(MaterialVariant { name, base_material: variant.base_material, ..read_material_variant(detail) });
 		}
 	}
-	match materials.variants.iter().position(|other| other.name == variant.name && other.base_material == variant.base_material) {
+	match earlier {
 		Some(earlier) => materials.variants[earlier] = variant,
 		None => materials.variants.push(variant),
 	}
 }
 
-/// A document's MaterialService (or, without one, the MaterialVariants anywhere in it).
+/// The materials a document lends. Only a model without a service lends loose MaterialVariants.
 pub fn materials(document: &Document) -> Materials {
 	if let Some(service) = document.material_service.and_then(|service| document.dom.get_by_ref(service)) {
 		return read_material_service(document, service);
 	}
 	let mut materials = without_material_service(document);
+	if document.is_place {
+		return materials;
+	}
 	let mut stack = vec![document.dom.root_ref()];
 	while let Some(referent) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(referent) else {
 			continue;
 		};
-		if instance.class == "MaterialVariant" {
+		if instance.class == "MaterialVariant" && document.exported_variant(instance) {
 			add_material_variant(document, instance, &mut materials);
 		}
 		stack.extend(instance.children().iter().rev().copied());
@@ -1440,29 +1765,6 @@ pub fn environment(document: &Document) -> Option<Environment> {
 /// scene, which has no place of its own, the 2022 set every new place uses.
 fn without_material_service(document: &Document) -> Materials {
 	Materials { use_2022: !document.is_place, ..Materials::default() }
-}
-
-/// Whether `instance` is under the document's MaterialService
-fn in_material_service(document: &Document, instance: &Instance) -> bool {
-	let Some(service) = document.material_service else {
-		return false;
-	};
-	let mut parent = instance.parent();
-	while let Some(holder) = document.dom.get_by_ref(parent) {
-		if parent == service {
-			return true;
-		}
-		parent = holder.parent();
-	}
-	false
-}
-
-/// `MaterialService.Use2022Materials` as its document holds it: under the name a file does (`Use2022MaterialsXml`) or the
-/// property's own, which a live scene's instances have ([`super::load::normalize_typed_instance`]). Off, its default, where
-/// the service has neither.
-fn uses_2022(service: &Instance) -> bool {
-	let held = ["Use2022MaterialsXml", "Use2022Materials"].iter().find_map(|name| service.properties.get(&rbx_dom_weak::ustr(name)));
-	matches!(held, Some(rbx_dom_weak::types::Variant::Bool(true)))
 }
 
 /// `MaterialService`: the generation, its MaterialVariants and the base material overrides.
@@ -1604,6 +1906,141 @@ mod tests {
 		assert!(!model.is_place && super::extract(&model).materials.use_2022 && super::materials(&model).use_2022, "a model keeps the 2022 materials");
 	}
 
+	/// Only a ViewportFrame draws what it holds: a GUI object in the world (a game parks its map under a ViewportFrame
+	/// in Workspace to take it out of the world) adds nothing to the world, whether it starts that way or a playback
+	/// moves the map there, while a model file that is just a ViewportFrame shows what is in it.
+	#[test]
+	fn a_viewport_frames_content_is_not_in_the_world() {
+		let names = |scene: &super::Scene| scene.parts.iter().map(|part| part.path.clone()).collect::<Vec<_>>();
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name);
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+		dom.insert(workspace, part("Shown"));
+		let frame = InstanceBuilder::new("ViewportFrame").with_child(part("Held")).with_child(InstanceBuilder::new("Folder").with_child(part("Deeper")));
+		dom.insert(workspace, frame);
+		dom.insert(workspace, InstanceBuilder::new("Frame").with_child(part("InAFrame")));
+		assert_eq!(names(&super::extract(&super::super::load::Document::new(dom))), ["Workspace.Shown"]);
+
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		dom.insert(root, InstanceBuilder::new("ViewportFrame").with_child(part("Held")));
+		assert_eq!(names(&super::extract(&super::super::load::Document::new(dom))), ["ViewportFrame.Held"]);
+
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		dom.insert(root, part("Map"));
+		dom.insert(root, InstanceBuilder::new("ViewportFrame").with_name("Stash"));
+		let mut document = super::super::load::Document::new(dom);
+		let json = serde_json::json!({"time": 1.0, "actions": [{"at": 0.5, "parent": "Stash", "target": "Map"}]});
+		let playback: super::super::playback::Playback = serde_json::from_value(json).expect("a playback");
+		assert_eq!(names(&super::extract(&document)), ["Map"]);
+		let undo = playback.resolve(&document).expect("resolved").apply_state(&mut document).expect("its state");
+		assert_eq!(names(&super::extract(&document)), Vec::<String>::new());
+		undo.restore(&mut document);
+		assert_eq!(names(&super::extract(&document)), ["Map"]);
+	}
+
+	/// A place's Workspace children a playback takes away (to ReplicatedStorage, to nil) or parks under a GUI draw
+	/// nothing, and one moved into another stays drawn once; in frames that keep a walk's stretches too.
+	#[test]
+	fn a_playback_takes_a_places_roots_out_of_the_world() {
+		use super::{RootReuse, extract_reusing};
+		let names = |scene: &super::Scene| {
+			let mut names: Vec<_> = scene.parts.iter().map(|part| part.path.clone()).collect();
+			names.sort();
+			names
+		};
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name);
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+		for name in ["Stored", "Nilled", "Parked", "Moved", "Still", "Carrier", "Riding"] {
+			dom.insert(workspace, part(name));
+		}
+		dom.insert(workspace, InstanceBuilder::new("Folder").with_name("Holder"));
+		dom.insert(workspace, InstanceBuilder::new("ViewportFrame").with_name("Stash"));
+		dom.insert(root, InstanceBuilder::new("ReplicatedStorage"));
+		let mut document = super::super::load::Document::new(dom);
+		let json = serde_json::json!({"time": 1.0, "actions": [
+			{"at": 0.5, "parent": "ReplicatedStorage", "target": "Workspace.Stored"},
+			{"at": 0.5, "parent": "", "target": "Workspace.Nilled"},
+			{"at": 0.5, "parent": "Workspace.Stash", "target": "Workspace.Parked"},
+			{"at": 0.5, "parent": "Workspace.Holder", "target": "Workspace.Moved"},
+			{"at": 0.5, "parent": "Workspace.Carrier", "target": "Workspace.Riding"},
+		]});
+		let playback: super::super::playback::Playback = serde_json::from_value(json).expect("a playback");
+		let resolved = playback.resolve(&document).expect("resolved");
+		let before = ["Workspace.Carrier", "Workspace.Moved", "Workspace.Nilled", "Workspace.Parked", "Workspace.Riding", "Workspace.Still", "Workspace.Stored"];
+		assert_eq!(names(&super::extract(&document)), before);
+		let mut reuse = RootReuse::new(&document, &resolved.touched());
+		let undo = resolved.apply_state(&mut document).expect("its state");
+		let after = ["Workspace.Carrier", "Workspace.Carrier.Riding", "Workspace.Holder.Moved", "Workspace.Still"];
+		assert_eq!(names(&super::extract(&document)), after);
+		assert_eq!(names(&extract_reusing(&document, &mut reuse, &undo)), after);
+		undo.restore(&mut document);
+		assert_eq!(names(&super::extract(&document)), before);
+		// a second frame takes the kept stretches
+		let undo = resolved.apply_state(&mut document).expect("its state");
+		assert_eq!(names(&extract_reusing(&document, &mut reuse, &undo)), after);
+		undo.restore(&mut document);
+	}
+
+	#[test]
+	fn a_late_material_service_displaces_cached_loose_variants() {
+		use crate::scene::typed_delta::TypedDeltaFrame;
+		let variant = InstanceBuilder::new("MaterialVariant").with_name("Loose").with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(256));
+		let folder = InstanceBuilder::new("Folder").with_child(variant);
+		let mut live = crate::scene::live::Live::new();
+		live.push_typed(TypedDeltaFrame { file_roots: vec![folder], frames: vec![0.0], ..Default::default() }).unwrap();
+		assert!(live.frame().unwrap().materials.variant(256, "Loose").is_some());
+
+		let service = InstanceBuilder::new("MaterialService").with_property("PlasticName", "Loose");
+		live.push_typed(TypedDeltaFrame { frame: 1, time: 0.1, file_roots: vec![service], frames: vec![0.1], ..Default::default() }).unwrap();
+		let materials = &live.frame().unwrap().materials;
+		assert!(materials.variant(256, "Loose").is_none());
+		assert!(materials.variant(256, "").is_none());
+	}
+
+	/// A recording can have a MaterialService without a Workspace root. A variant elsewhere cannot
+	/// supply a missing override (MaterialService:GetMaterialVariant), even when it has the right base.
+	#[test]
+	fn a_recording_takes_variants_only_from_its_service() {
+		use crate::scene::typed_delta::TypedDeltaFrame;
+		let variant = |name: &str| InstanceBuilder::new("MaterialVariant").with_name(name).with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(256));
+		let service = InstanceBuilder::new("MaterialService").with_property("PlasticName", "Missing").with_child(variant("Kept"));
+		let folder = InstanceBuilder::new("Folder").with_child(variant("Missing"));
+		let mut live = crate::scene::live::Live::new();
+		live.push_typed(TypedDeltaFrame { file_roots: vec![service, folder], frames: vec![0.0], ..Default::default() }).unwrap();
+		let materials = live.scene().unwrap().materials;
+		assert!(materials.variant(256, "Kept").is_some());
+		assert!(materials.variant(256, "").is_none());
+		assert!(materials.variant(256, "Missing").is_none());
+	}
+
+	#[test]
+	fn a_model_setting_brings_only_its_own_exported_variants() {
+		let document = |name: &str, class: &str| {
+			let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let variant = InstanceBuilder::new("MaterialVariant").with_name(name).with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(256));
+			dom.insert(root, InstanceBuilder::new(class).with_child(variant));
+			super::super::load::Document::new(dom)
+		};
+		let mut place = document("Stray", "Workspace");
+		let mut model = document("Exported", "Model");
+		assert!(super::materials(&place).variants.is_empty(), "a place without a service lends no variants");
+		assert!(super::materials(&model).variant(256, "Exported").is_some());
+		place.add_setting(&model, None);
+		let materials = super::extract(&place.copy()).materials;
+		assert!(materials.variant(256, "Exported").is_some());
+		assert!(materials.variant(256, "Stray").is_none());
+		model.add_setting(&document("Stray", "Workspace"), None);
+		let materials = super::extract(&model).materials;
+		assert!(materials.variant(256, "Exported").is_some());
+		assert!(materials.variant(256, "Stray").is_none());
+	}
+
 	/// A variant saved with Neon, Glass or ForceField as its BaseMaterial is one of Plastic, as a client loads it
 	/// (studio-automation 3d-surface/audit-variant-bases/2026-12-20-130311-0c7f0c: its BaseMaterial reads Plastic), so only a
 	/// Plastic part finds it; a variant of Wood stays Wood's.
@@ -1658,6 +2095,84 @@ mod tests {
 		assert!(scene(&[("Off", false)]).is_empty());
 	}
 
+	/// A SpecialMesh shows its texture as a FileMesh alone: under any other MeshType, one that Enum.MeshType doesn't have included, it
+	/// has none (studio-automation parity-inbox-155 "types2", two takes that are alike: TextureId on every MeshType, R15, R6 and alone).
+	#[test]
+	fn a_specialmesh_shows_its_texture_as_a_file_mesh_alone() {
+		use crate::scene::build::PartSpec;
+		use rbx_dom_weak::types::{Content, ContentId, Enum};
+
+		for mesh_type in 0..=13 {
+			for name in ["Head", "Hat"] {
+				for by_content in [false, true] {
+					let mut model = ModelBuilder::new("Rig");
+					let root = model.model;
+					model.child(root, InstanceBuilder::new("Humanoid"));
+					let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+					let mesh = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(mesh_type));
+					let image = "rbxasset://textures/face.png";
+					model.child(part, if by_content { mesh.with_property("TextureContent", Content::from_uri(image)) } else { mesh.with_property("TextureId", ContentId::from(image)) });
+					let scene = super::extract(&model.into_document());
+					assert_eq!(scene.parts[0].texture.is_some(), mesh_type == super::mesh_type::FILE_MESH, "MeshType {mesh_type} on a {name}");
+				}
+			}
+		}
+	}
+
+	/// A FileMesh without a MeshId draws nothing on a character's Head, R15 and R6, and its cube on any other part (studio-automation parity-inbox-158
+	/// "order", two takes that are alike: with a texture and without one, the Heads leave neither a mesh nor a shadow).
+	#[test]
+	fn a_heads_file_mesh_without_a_mesh_draws_nothing() {
+		use crate::scene::build::PartSpec;
+		use rbx_dom_weak::types::{ContentId, Enum};
+
+		for rig in [None, Some(0), Some(1)] {
+			for name in ["Head", "Hat"] {
+				for (mesh, texture) in [(false, false), (false, true), (true, false), (true, true)] {
+					let mut model = ModelBuilder::new("Rig");
+					let root = model.model;
+					if let Some(rig) = rig {
+						model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+					}
+					let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+					let mut special = InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(super::mesh_type::FILE_MESH));
+					if mesh {
+						special = special.with_property("MeshId", ContentId::from("rbxasset://avatar/heads/head.mesh"));
+					}
+					if texture {
+						special = special.with_property("TextureId", ContentId::from("rbxasset://textures/face.png"));
+					}
+					model.child(part, special);
+					let scene = super::extract(&model.into_document());
+					let nothing = rig.is_some() && name == "Head" && !mesh;
+					assert_eq!(super::mesh_type::draws_nothing(&scene.parts[0].geometry), nothing, "{name}, rig {rig:?}, a mesh: {mesh}, a texture: {texture}");
+				}
+			}
+		}
+	}
+
+	/// A Head's VertexColor wraps as a byte does however far below 0 it is; on another part it stops at -1e4 and 1e4.
+	#[test]
+	fn a_heads_vertex_color_wraps_past_ten_thousand_too() {
+		use crate::scene::build::PartSpec;
+		use glam::Vec3;
+		use rbx_dom_weak::types::Vector3;
+
+		let read = |name: &str, channels: Vec3| {
+			let mut model = ModelBuilder::new("Rig");
+			let root = model.model;
+			model.child(root, InstanceBuilder::new("Humanoid"));
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.child(part, InstanceBuilder::new("SpecialMesh").with_property("VertexColor", Vector3::new(channels.x, channels.y, channels.z)));
+			super::extract(&model.into_document()).parts[0].vertex_color
+		};
+		// (-12345.6 is -12345.599609375 as a float: -3160474 in 256ths, 102 as a byte)
+		for (channels, bytes) in [([-12345.6, -10000.3, -70001.25], [102.0, 179.0, 192.0]), ([1.5, -0.5, 0.5], [255.0, 128.0, 128.0]), ([-1e10, 3e38, -3e38], [0.0, 255.0, 0.0]), ([f32::NAN, f32::INFINITY, 1.0], [0.0, 0.0, 255.0])] {
+			assert_eq!(read("Head", channels.into()), Vec3::from(bytes) / 255.0, "{channels:?}");
+		}
+		assert_eq!(read("Hat", Vec3::new(-12345.6, 2.0, 3e38)), Vec3::new(-1e4, 2.0, 1e4));
+	}
+
 	#[test]
 	fn body_parts_follow_the_rig_type() {
 		use crate::scene::build::PartSpec;
@@ -1690,7 +2205,8 @@ mod tests {
 
 	/// A TrussPart is the box it draws (super::truss_box): whole 2-stud segments from the negative end of its longest
 	/// side, 2 x 2 across, one centred segment when it is shorter; its Style is read from the name files keep it
-	/// under ("style") as well as from "Style".
+	/// under ("style") as well as from "Style", and a number Enum.Style doesn't have is AlternatingSupports, as a client reads 3, 10 and 1009
+	/// (studio-automation fleet-1224/review-ro-rec truss-styles of 2026-12-25, two takes).
 	#[test]
 	fn a_truss_is_the_box_of_its_segments() {
 		use crate::scene::build::PartSpec;
@@ -1704,8 +2220,15 @@ mod tests {
 		let long = model.part(&PartSpec { class: "TrussPart", name: "Long".into(), size: Vec3::new(5.0, 1.0, 3.0), cframe: at, ..Default::default() });
 		model.set(long, "Style", Enum::from_u32(1));
 		model.part(&PartSpec { class: "TrussPart", name: "Short".into(), size: Vec3::new(2.0, 0.5, 2.0), cframe: at, ..Default::default() });
+		for (name, style) in [("Unknown", 7), ("Furthest", u32::MAX)] {
+			let unknown = model.part(&PartSpec { class: "TrussPart", name: name.into(), size: Vec3::new(2.0, 8.0, 2.0), cframe: at, ..Default::default() });
+			model.set(unknown, "style", Enum::from_u32(style));
+		}
 		let scene = super::extract(&model.into_document());
 		let part = |name: &str| scene.parts.iter().find(|part| part.path.ends_with(name)).expect(name);
+		for unknown in ["Unknown", "Furthest"] {
+			assert_eq!(part(unknown).geometry, Geometry::Truss { style: 0 }, "{unknown}");
+		}
 		let tall = part("Tall");
 		assert_eq!((tall.size, tall.geometry.clone()), (Vec3::new(2.0, 4.0, 2.0), Geometry::Truss { style: 2 }));
 		assert!(Vec3::from(tall.cframe.translation).distance(Vec3::new(1.0, 9.55, -3.0)) < 1e-5, "{:?}", tall.cframe.translation);
@@ -1717,6 +2240,27 @@ mod tests {
 		assert_eq!(super::super::truss_box(Vec3::new(2.0, 4.0, 4.0)), (Vec3::new(2.0, 4.0, 2.0), 0.0, 1, 2));
 		assert_eq!(super::super::truss_box(Vec3::new(3.0, 3.0, 3.0)), (Vec3::splat(2.0), -0.5, 0, 1));
 		assert_eq!(super::super::truss_box(Vec3::new(2.0, 2.0, 7.0)), (Vec3::new(2.0, 2.0, 6.0), -0.5, 2, 3));
+	}
+
+	/// A client's trusses just short of an even length: 0.01 studs or less short they draw the segment that doesn't quite fit, from the
+	/// same end, 0.011 and more short they don't.
+	/// Source: studio-automation recording fleet-1224-worldtext/truss-1 truss-fine, truss-far (56 trusses from 400 studs above)
+	#[test]
+	fn a_truss_a_hundredth_short_of_a_segment_draws_it_as_recorded() {
+		use glam::Vec3;
+
+		for even in [4.0f32, 6.0, 8.0, 20.0] {
+			for (short, whole) in [(0.015, false), (0.013, false), (0.011, false), (0.01, true), (0.009, true), (0.005, true), (0.001, true), (0.0005, true)] {
+				for axis in 0..3 {
+					let mut size = Vec3::splat(2.0);
+					size[axis] = even - short;
+					let (drawn, offset, along, segments) = super::super::truss_box(size);
+					let length = if whole { even } else { even - 2.0 };
+					assert_eq!((drawn[axis], along, segments), (length, axis, (length / 2.0) as u32), "{size}");
+					assert!((offset - (length - size[axis]) / 2.0).abs() < 1e-5, "{size}: {offset}");
+				}
+			}
+		}
 	}
 
 	#[test]
@@ -1951,6 +2495,92 @@ mod tests {
 		assert!(scene.warnings.iter().any(|warning| warning.contains("300 Highlights")), "{:?}", scene.warnings);
 	}
 
+	/// A nearer Highlight with neither fill nor outline to see leaves the one behind it whole, as a disabled one does, and one with a clear fill
+	/// and an outline hides it (studio-automation fl-nights/takeN clearall-ontop, clearall-occluded, off-*, clearfill-*, Roblox 0.751).
+	#[test]
+	fn a_highlight_with_nothing_to_see_is_none() {
+		use crate::scene::build::PartSpec;
+
+		let count = |fill: f32, outline: f32| {
+			let mut model = ModelBuilder::new("Lit");
+			let part = model.part(&PartSpec { name: "Part".into(), ..Default::default() });
+			model.child(part, InstanceBuilder::new("Highlight").with_property("FillTransparency", fill).with_property("OutlineTransparency", outline));
+			super::extract(&model.into_document()).highlights.len()
+		};
+		assert_eq!([count(1.0, 1.0), count(1.0, 0.0), count(0.25, 1.0), count(1.5, 2.0)], [0, 1, 1, 0]);
+	}
+
+	fn cube() -> InstanceBuilder {
+		use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
+		let place = CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity());
+		InstanceBuilder::new("Part").with_property("CFrame", place).with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+	}
+
+	/// Reading a scene looks at each instance once for all of its Highlights, in a live one's edits too, and those past the 255th
+	/// keep no invisible Glass.
+	#[test]
+	fn many_highlights_are_read_in_one_walk() {
+		use super::super::load::Document;
+		use super::kept::KeptWalk;
+		use rbx_dom_weak::types::Enum;
+		use rbx_dom_weak::{WeakDom, ustr};
+
+		const PARTS: usize = 400;
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let place = dom.insert(dom.root_ref(), InstanceBuilder::new("Workspace"));
+		let model = dom.insert(place, InstanceBuilder::new("Model"));
+		let inner = dom.insert(model, InstanceBuilder::new("Model"));
+		let glass = || cube().with_property("Material", Enum::from_u32(1568)).with_property("Transparency", 1.0f32);
+		let parts: Vec<_> = (0..PARTS).map(|index| dom.insert(if index % 2 == 0 { model } else { inner }, glass())).collect();
+		let apart = dom.insert(place, glass());
+		let highlights: Vec<_> = (0..PARTS).map(|index| dom.insert(place, InstanceBuilder::new("Highlight").with_property("Adornee", if index % 2 == 0 { model } else { inner }))).collect();
+		let late = dom.insert(place, InstanceBuilder::new("Highlight").with_property("Adornee", apart));
+		let mut document = Document::new(dom);
+
+		let steps = |read: &mut dyn FnMut()| {
+			super::HIGHLIGHTED_STEPS.set(0);
+			read();
+			super::HIGHLIGHTED_STEPS.get()
+		};
+		// (the two Models, the inner one met from the outer one as well, and what they hold)
+		let once = PARTS + 3;
+		let mut still = None;
+		assert_eq!(steps(&mut || still = Some(super::extract(&document))), once);
+		let scene = still.unwrap();
+		assert_eq!((scene.parts.len(), scene.kept_glass.len(), scene.highlights.len()), (PARTS, PARTS, 2), "the part under the last Highlight stays undrawn");
+		assert_eq!(steps(&mut || drop(super::undrawn(&document, &Default::default()))), once);
+
+		let mut kept = None;
+		assert_eq!(steps(&mut || kept = Some(KeptWalk::new(&document, false))), once);
+		let mut kept = kept.unwrap();
+		for (referent, name, value) in [(highlights[254], "Enabled", Variant::Bool(false)), (highlights[0], "Adornee", Variant::Ref(parts[0])), (late, "Enabled", Variant::Bool(false))] {
+			document.dom.get_by_ref_mut(referent).unwrap().properties.insert(ustr(name), value);
+			let mut changes = crate::scene::playback::Changes::default();
+			changes.props.push((referent, ustr(name)));
+			let taken = steps(&mut || kept.update_seen(&document, &changes, None));
+			assert!(taken <= once, "{name}: {taken} steps");
+			assert_eq!(kept.scene(), &super::extract(&document), "{name}");
+		}
+	}
+
+	/// `cost` counts a Highlight at the top of a model file over everything in it, as the picture shows it, and none for a Folder's.
+	#[test]
+	fn a_highlight_at_the_top_of_a_file_covers_all_of_it() {
+		use super::super::load::Document;
+		use rbx_dom_weak::WeakDom;
+
+		for (over_all, count) in [(true, 1), (false, 0)] {
+			let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let folder = dom.insert(root, InstanceBuilder::new("Folder"));
+			let part = dom.insert(folder, cube());
+			let highlight = dom.insert(if over_all { root } else { folder }, InstanceBuilder::new("Highlight"));
+			let document = Document::new(dom);
+			assert_eq!(super::extract(&document).highlights.len(), count);
+			assert_eq!(super::undrawn(&document, &Default::default()).highlight_on(&document, part), over_all.then_some(highlight));
+		}
+	}
+
 	#[test]
 	fn union_sources() {
 		// only PhysicalConfigData: Studio draws nothing (union-sources "chair-no-content")
@@ -1994,6 +2624,17 @@ mod tests {
 		assert!(Arc::ptr_eq(&first, &data("SolidMeshHolder", Variant::NetAssetRef(NetAssetRef::new(b"copies_of_a_solid".to_vec())))));
 		assert_eq!(**data("MeshData2", shared(b"another")), *b"another");
 		assert!(union(vec![("MeshData2", shared(b""))]).is_none());
+		// and so do MeshParts r-engine's GeometryService made
+		let mut model = ModelBuilder::new("Test");
+		let root = model.model;
+		for _ in 0..2 {
+			model.child(root, InstanceBuilder::new("MeshPart").with_property("REngineMesh", shared(b"copies_of_a_mesh")));
+		}
+		let held: Vec<_> = super::extract(&model.into_document()).parts.iter().map(|part| match &part.geometry {
+			Geometry::Union { mesh_data: Some(data), .. } => data.clone(),
+			other => panic!("{other:?}"),
+		}).collect();
+		assert!(held.len() == 2 && Arc::ptr_eq(&held[0], &held[1]));
 	}
 
 	/// A part's composite as a test sees it: its layout, the templates it draws in the shirt's and the
@@ -2117,6 +2758,82 @@ mod tests {
 		}
 	}
 
+	/// Two heads on an R15 character (Studio 0.751 gives its BodyColors' colour to the first alone): each draws in its own Color
+	#[test]
+	fn two_heads_of_an_r15_character_keep_their_colours() {
+		use crate::scene::build::PartSpec;
+		let mut model = ModelBuilder::new("Rig");
+		let root = model.model;
+		model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", rbx_dom_weak::types::Enum::from_u32(1)));
+		for color in [[40, 60, 110], [200, 30, 30]] {
+			model.part(&PartSpec { class: "MeshPart", name: "Head".into(), color, ..Default::default() });
+		}
+		let mut document = model.into_document();
+		document.limbs_written = true;
+		let colors: Vec<_> = super::extract(&document).parts.iter().map(|part| part.color * 255.0).collect();
+		assert_eq!(colors.len(), 2);
+		assert!((colors[0] - glam::Vec3::new(40.0, 60.0, 110.0)).length() < 0.1 && (colors[1] - glam::Vec3::new(200.0, 30.0, 30.0)).length() < 0.1, "{colors:?}");
+	}
+
+	/// BasePart.BrickColor: "Determines the color of a part." The clothing base and the part
+	/// underneath it must agree, including when a model supplies only BrickColor.
+	/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BasePart#BrickColor
+	#[test]
+	fn clothing_keeps_a_parts_brick_color() {
+		use rbx_dom_weak::types::{BrickColor, Color3uint8, Enum};
+
+		for (rig, class, torso) in [(0, "Part", "Torso"), (1, "MeshPart", "UpperTorso")] {
+			for precise in [false, true] {
+				let mut model = ModelBuilder::new("Rig");
+				let root = model.model;
+				model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+				model.child(root, InstanceBuilder::new("ShirtGraphic").with_property("Graphic", "rbxassetid://3"));
+				let body = model.child(root, InstanceBuilder::new(class).with_name(torso).with_property("BrickColor", BrickColor::ReallyRed));
+				let expected = if precise {
+					model.set(body, "Color", Color3uint8::new(251, 2, 1));
+					glam::Vec3::new(251.0, 2.0, 1.0) / 255.0
+				} else {
+					glam::Vec3::X
+				};
+				let scene = super::extract(&model.into_document());
+				let part = scene.parts.iter().find(|part| part.path.ends_with(torso)).expect(torso);
+				assert_eq!(part.color, expected, "{torso}");
+				let composite = part.composite.as_ref().expect("a dressed torso");
+				assert_eq!(composite.graphic.as_ref().unwrap().image, "rbxassetid://3");
+				assert_eq!(composite.colors[0], expected.to_array(), "{torso}");
+			}
+		}
+	}
+
+	/// BodyColors.LeftArmColor: "Setting this will also set BodyColors.LeftArmColor3".
+	/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BodyColors#LeftArmColor
+	#[test]
+	fn clothing_uses_body_colors_brick_color_over_the_limb() {
+		use rbx_dom_weak::types::{BrickColor, Color3, Enum};
+
+		for (rig, class, arm, region) in [(0, "Part", "Left Arm", 1), (1, "MeshPart", "LeftHand", 0)] {
+			for precise in [false, true] {
+				let mut model = ModelBuilder::new("Rig");
+				let root = model.model;
+				model.child(root, InstanceBuilder::new("Humanoid").with_property("RigType", Enum::from_u32(rig)));
+				model.child(root, InstanceBuilder::new("Shirt").with_property("ShirtTemplate", "rbxassetid://1"));
+				model.child(root, InstanceBuilder::new(class).with_name(arm).with_property("BrickColor", BrickColor::ReallyRed));
+				let colors = model.child(root, InstanceBuilder::new("BodyColors").with_property("LeftArmColor", BrickColor::BrightBlue));
+				let expected = if precise {
+					model.set(colors, "LeftArmColor3", Color3::new(0.05, 0.41, 0.67));
+					// (12.75, 104.55 and 170.85 of 255, cut: a_limb_takes_its_body_color_cut_to_whole_255ths)
+					glam::Vec3::new(12.0, 104.0, 170.0) / 255.0
+				} else {
+					glam::Vec3::new(13.0, 105.0, 172.0) / 255.0
+				};
+				let scene = super::extract(&model.into_document());
+				let part = scene.parts.iter().find(|part| part.path.ends_with(arm)).expect(arm);
+				assert_eq!(part.color, expected, "{arm}");
+				assert_eq!(part.composite.as_ref().expect("a dressed arm").colors[region], expected.to_array(), "{arm}");
+			}
+		}
+	}
+
 	#[test]
 	fn body_colors_and_character_meshes() {
 		use rbx_dom_weak::types::{Color3, Enum};
@@ -2140,6 +2857,32 @@ mod tests {
 		assert!(matches!(&part("Torso").geometry, Geometry::MeshPart { mesh, .. } if mesh == "rbxassetid://48112070"));
 		assert!(matches!(&part("Left Arm").geometry, Geometry::MeshPart { mesh, .. } if mesh.ends_with("leftarm.mesh")));
 		assert!(scene.parts.iter().all(|part| part.composite.is_none()));
+	}
+
+	/// A limb takes its BodyColors colour cut down to whole 255ths, never rounded: the Color a client reads off an R6 rig's Head, Torso and Left Leg
+	/// for these HeadColor3, TorsoColor3 and LeftLegColor3 (studio-automation, Roblox Studio 0.751), and a whole 255th keeps itself.
+	#[test]
+	fn a_limb_takes_its_body_color_cut_to_whole_255ths() {
+		use rbx_dom_weak::types::Color3;
+
+		use crate::scene::build::PartSpec;
+		let recorded = [(12.75, 12.0), (63.75, 63.0), (76.5, 76.0), (100.01, 100.0), (100.5, 100.0), (100.99, 100.0), (163.2, 163.0), (244.8, 244.0), (254.99, 254.0), (0.99, 0.0), (1.5, 1.0), (180.95, 180.0)];
+		let whole = (0..=255u8).map(|byte| (f32::from(byte), f32::from(byte)));
+		for (set, stored) in recorded.into_iter().chain(whole) {
+			let mut model = ModelBuilder::new("Rig");
+			let root = model.model;
+			model.child(root, InstanceBuilder::new("Humanoid"));
+			let color = Color3::new(set / 255.0, set / 255.0, set / 255.0);
+			model.child(root, InstanceBuilder::new("BodyColors").with_property("HeadColor3", color).with_property("TorsoColor3", color).with_property("LeftLegColor3", color));
+			for name in ["Head", "Torso", "Left Leg"] {
+				model.part(&PartSpec { name: name.into(), size: glam::Vec3::new(1.0, 2.0, 1.0), color: [10, 10, 10], ..Default::default() });
+			}
+			let scene = super::extract(&model.into_document());
+			assert_eq!(scene.parts.len(), 3);
+			for part in &scene.parts {
+				assert_eq!(part.color, glam::Vec3::splat(stored / 255.0), "{} at {set}", part.path);
+			}
+		}
 	}
 
 	/// An R6 character's Head whose SpecialMesh is a FileMesh tagged NoFace shows none of its Decals or Textures, as Studio draws it; untagged,
@@ -2268,6 +3011,134 @@ mod reuse_tests {
 			let expected = if (1.0..2.0).contains(&time) { 0.5 } else { 0.0 };
 			assert_eq!(reused.parts[0].transparency, expected, "at {time} s");
 			undo.restore(&mut document);
+		}
+	}
+
+	/// What draws a piece of its own under a part that moves with its parent keeps it: a SelectionBox, a handle adornment, an attachment
+	/// a playback shows.
+	#[test]
+	fn a_nested_part_keeps_what_draws_under_it() {
+		use crate::scene::playback::{Playback, spec};
+		let mut model = ModelBuilder::new("Roots");
+		let spec_of = |name: &str, x: f32| PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), ..Default::default() };
+		let moving = model.part(&spec_of("Moving", 0.0));
+		for (index, (class, name)) in [("SelectionBox", "Box"), ("BoxHandleAdornment", "Handle"), ("Attachment", "Shown"), ("StringValue", "Plain")].into_iter().enumerate() {
+			let nested = model.part(&spec_of(&format!("Nested{index}"), 4.0 + 4.0 * index as f32));
+			model.dom.transfer_within(nested, moving);
+			let child = model.child(nested, InstanceBuilder::new(class).with_name(name));
+			if index < 2 {
+				model.set(child, "Adornee", Variant::Ref(nested));
+			}
+		}
+		let mut document = model.into_document();
+		document.roots = vec![moving];
+		let set = |text: &str| spec::set(text).unwrap();
+		let playback = Playback { actions: vec![set("Roots.Moving.Transparency=0.5@1"), set("Roots.Moving.Nested2.Shown.Visible=true@2"), set("Roots.Moving.Nested2.Shown.Visible=false@3")], ..Default::default() };
+		let mut reuse: Option<RootReuse> = None;
+		for time in [0.0f32, 0.5, 1.5, 2.5, 3.5, 2.25, 0.25] {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+			let reused = extract_reusing(&document, reuse, &undo);
+			assert!(reused == extract(&document), "at {time} s");
+			assert!(reused.parts.len() > 5, "the box's and the handle's pieces are drawn");
+			undo.restore(&mut document);
+		}
+	}
+
+	/// The parts under a Model are a character's while its Humanoid is there, kept ones too.
+	#[test]
+	fn parts_are_a_characters_while_its_humanoid_is_there() {
+		use crate::scene::playback::{Playback, spec};
+		let mut model = ModelBuilder::new("Roots");
+		let rig = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig"));
+		let folder = model.child(model.model, InstanceBuilder::new("Folder").with_name("Gear"));
+		model.child(model.model, InstanceBuilder::new("Folder").with_name("Store"));
+		for (name, holder) in [("Torso", rig), ("Sword", folder)] {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.dom.transfer_within(part, holder);
+		}
+		model.child(rig, InstanceBuilder::new("Humanoid"));
+		let mut document = model.into_document();
+		let moved = |text: &str| spec::parent(text).unwrap();
+		let playback = Playback { actions: vec![moved("Roots.Rig.Humanoid=Roots.Store@1"), moved("Roots.Rig.Humanoid=Roots.Rig@2"), moved("Roots.Gear=Roots.Rig@3"), moved("Roots.Gear=Roots@4")], ..Default::default() };
+		let mut reuse: Option<RootReuse> = None;
+		for time in [0.0f32, 0.5, 1.5, 2.5, 3.5, 4.5, 1.25, 3.25, 0.25] {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+			let reused = extract_reusing(&document, reuse, &undo);
+			assert!(reused == extract(&document), "at {time} s");
+			let in_character = |name: &str| reused.parts.iter().find(|part| part.path.ends_with(name)).unwrap().in_character;
+			assert_eq!((in_character("Torso"), in_character("Sword")), (!(1.0..2.0).contains(&time), (3.0..4.0).contains(&time)), "at {time} s");
+			undo.restore(&mut document);
+		}
+	}
+
+	/// A playback over a file that writes a BodyColors, or parents one, draws the file by its BodyColors at every moment, as a document whose
+	/// limbs nothing wrote, in a clip that keeps what doesn't change too. One that paints a limb alone draws what the file has, and the paint
+	#[test]
+	fn a_playback_that_touches_a_body_colors_draws_by_it() {
+		use crate::scene::load::read_bytes_as;
+		use crate::scene::playback::Playback;
+		use rbx_dom_weak::types::{Color3, Color3uint8};
+		let mut model = ModelBuilder::new("Rigs");
+		let root = model.model;
+		for (name, own) in [("One", Color3uint8::new(0, 0, 255)), ("Two", Color3uint8::new(255, 255, 0))] {
+			let rig = model.child(root, InstanceBuilder::new("Model").with_name(name));
+			model.child(rig, InstanceBuilder::new("Humanoid"));
+			model.child(rig, InstanceBuilder::new("Part").with_name("Head").with_property("Color", own));
+			if name == "One" {
+				let red = Color3::new(1.0, 0.0, 0.0);
+				model.child(rig, InstanceBuilder::new("BodyColors").with_property("HeadColor3", red).with_property("TorsoColor3", red));
+			}
+			model.child(rig, InstanceBuilder::new("Part").with_name("Torso").with_property("Color", own));
+		}
+		let bytes = model.to_rbxm().unwrap();
+		let body_colors = "Rigs.One.BodyColors";
+		let (blue, red, green, yellow) = (Vec3::Z, Vec3::X, Vec3::Y, Vec3::new(1.0, 1.0, 0.0));
+		// (the heads and torsos of One and Two at 0 s and at 2 s)
+		let cases = [
+			("a set", true, serde_json::json!({ "actions": [{ "target": body_colors, "at": 1, "set": { "HeadColor3": [0, 1, 0] } }] }), [red, red, yellow, yellow], [green, red, yellow, yellow]),
+			// (a palette colour set beside a HeadColor3 changes nothing here: r-object reads the Color3 first. In Roblox it writes the Color3 too)
+			("a palette set", true, serde_json::json!({ "actions": [{ "target": "Rigs", "class": "BodyColors", "at": 1, "set": { "HeadColor": 23 } }] }), [red, red, yellow, yellow], [red, red, yellow, yellow]),
+			("a tween", true, serde_json::json!({ "tweens": [{ "target": body_colors, "property": "TorsoColor3", "at": 1, "duration": 0.5, "to": [0, 1, 0] }] }), [red, red, yellow, yellow], [red, green, yellow, yellow]),
+			("into another character", true, serde_json::json!({ "actions": [{ "target": "Rigs", "class": "BodyColors", "at": 1, "parent": "Rigs.Two" }] }), [red, red, yellow, yellow], [blue, blue, red, red]),
+			("out of its character", true, serde_json::json!({ "actions": [{ "target": body_colors, "at": 1, "parent": "" }] }), [red, red, yellow, yellow], [blue, blue, yellow, yellow]),
+			("a painted limb", false, serde_json::json!({ "actions": [{ "target": "Rigs.One.Head", "at": 1, "set": { "Color": [0, 1, 0] } }] }), [red, blue, yellow, yellow], [green, blue, yellow, yellow]),
+			("another instance parented", false, serde_json::json!({ "actions": [{ "target": "Rigs.Two.Head", "at": 1, "parent": "" }] }), [red, blue, yellow, yellow], [red, blue, yellow, yellow]),
+		];
+		for (case, touches, playback, first, last) in cases {
+			let playback: Playback = serde_json::from_value(playback).unwrap();
+			let (mut document, mut unwritten) = (read_bytes_as(&bytes, false).unwrap(), read_bytes_as(&bytes, true).unwrap());
+			playback.played_on(&mut document);
+			assert_eq!(document.limbs_written, !touches, "{case}");
+			let mut reuse: Option<RootReuse> = None;
+			for time in [0.0f32, 1.2, 2.0, 0.5, 1.0, 2.0, 0.0] {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+				let scene = extract_reusing(&document, reuse, &undo);
+				assert!(scene == extract(&document), "{case} at {time} s");
+				undo.restore(&mut document);
+				let colors = |scene: &crate::scene::Scene| -> Vec<(String, Vec3)> { scene.parts.iter().map(|part| (part.path.clone(), part.color)).collect() };
+				// (and the document `cost` places its views by)
+				let counted = Playback::document_at(&bytes, None, Some(&Playback { time, ..playback.clone() })).unwrap();
+				assert_eq!(colors(&extract(&counted)), colors(&scene), "{case} at {time} s, for cost");
+				if touches {
+					let undo = playback.resolve_at(&unwritten, time).unwrap().apply_state(&mut unwritten).unwrap();
+					assert_eq!(colors(&scene), colors(&extract(&unwritten)), "{case} at {time} s");
+					undo.restore(&mut unwritten);
+				}
+				if time == 0.0 || time == 2.0 {
+					let expected = if time == 0.0 { first } else { last };
+					let names = ["One.Head", "One.Torso", "Two.Head", "Two.Torso"];
+					for (path, color) in colors(&scene) {
+						let index = names.iter().position(|name| path.ends_with(name)).unwrap();
+						assert_eq!(color, expected[index], "{case} at {time} s: {path}");
+					}
+				}
+			}
 		}
 	}
 }

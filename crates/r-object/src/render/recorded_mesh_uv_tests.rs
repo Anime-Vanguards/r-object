@@ -1,13 +1,14 @@
-//! Regression checks for textured solid modelling, outside the parity page like recorded_light_tests.
-//! The recording helped choose the roughness for a mesh's own texture on SmoothPlastic. Both cases in
-//! probes.json need an independent recording. Recorded by studio-automation (Studio 0.751.0.7511587,
-//! graphics quality 21), automation/3d-surface/audit-mesh-csg-uvs/2026-12-20-124331-21e256.
+// parity-page: doc-tests area=meshes
+//! Textured solid modelling against an independent studio-automation recording at graphics quality level 21
+//! in Studio 0.751.0.7511587. The earlier recording used to choose roughness stays excluded.
 
 use super::recorded_scenes::Shot;
 
 static MESH_CSG_UVS: Shot = Shot::installed("audit-mesh-csg-uvs", [0.0, 12.0, 22.0], [0.0, 2.5, 0.0], 50.0);
 
+/// Decides "A mesh cube minus a block".
 /// The cut's lower top, left and right, then the cube's own top and front, blue and yellow on each.
+/// Recording: automation/3d-surface/audit-mesh-csg-uvs/2026-12-22-181146-c8b549.
 /// Needs Roblox's default sky from an install.
 #[test]
 fn mesh_csg_uvs_a_mesh_cube_minus_a_block() {
@@ -21,7 +22,9 @@ fn mesh_csg_uvs_a_mesh_cube_minus_a_block() {
 	]);
 }
 
+/// Decides "A mesh cube joined with a block".
 /// The block's top and front at UV (0, 0), then the cube's own front, blue and yellow.
+/// Recording: automation/3d-surface/audit-mesh-csg-uvs/2026-12-22-181146-c8b549.
 /// Needs Roblox's default sky from an install.
 #[test]
 fn mesh_csg_uvs_a_mesh_cube_joined_with_a_block() {

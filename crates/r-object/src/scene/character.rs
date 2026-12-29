@@ -6,11 +6,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Vec3;
-use rbx_dom_weak::Instance;
-use rbx_dom_weak::types::Ref;
+use rbx_dom_weak::types::{Color3uint8, Ref, Variant};
+use rbx_dom_weak::{Instance, WeakDom};
 use serde::{Deserialize, Serialize};
 
-use super::load::Document;
+use super::load::{ContentNames, Document};
 use super::props;
 
 /// The limbs a Humanoid of each `Enum.HumanoidRigType` treats as its body.
@@ -36,7 +36,7 @@ pub const R15_BODY_PARTS: [&str; 15] = [
 /// Which composited texture of a character a body part samples.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Layout {
-	/// R6: every limb in one 1024 x 512 atlas.
+	/// R6: every limb in one atlas, 768 x 512 pixels (render::composite `R6_WIDE`).
 	R6,
 	R15Torso,
 	R15LeftArm,
@@ -80,8 +80,7 @@ impl Composite {
 	}
 }
 
-/// A CharacterMesh: the mesh an R6 limb draws instead of its own (its BaseTextureId and
-/// OverlayTextureId show nowhere: characters "cm-torso-base", "cm-torso-overlay").
+/// A CharacterMesh: the mesh an R6 limb draws instead of its own, and its textures.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LimbMesh {
 	pub mesh: String,
@@ -99,12 +98,15 @@ pub struct Character {
 	pub shirt: Option<Layer>,
 	pub pants: Option<Layer>,
 	pub graphic: Option<Layer>,
-	/// The colour of each body part by name: the part's own, or its BodyColors colour.
+	/// The colour of each body part by name: the part's own, or its BodyColors colour where that isn't written to it.
 	pub colors: HashMap<String, Vec3>,
 	/// An R15 body part MeshPart's TextureID, by name.
 	pub textures: HashMap<String, String>,
-	/// BodyColors: head, torso, left arm, right arm, left leg, right leg (sRGB 0..1).
+	/// BodyColors: head, torso, left arm, right arm, left leg, right leg (sRGB 0..1), cut to whole 255ths. None where the parts hold them
+	/// already (`limbs_written`).
 	pub body_colors: Option<[Vec3; 6]>,
+	/// [`Document::limbs_written`]
+	pub limbs_written: bool,
 	/// CharacterMeshes by `Enum.BodyPart` (0 Head, 1 Torso, 2 LeftArm, 3 RightArm, 4 LeftLeg, 5 RightLeg).
 	pub meshes: HashMap<u32, LimbMesh>,
 }
@@ -122,10 +124,75 @@ pub fn body_part_index(limb: &str) -> Option<usize> {
 	})
 }
 
+/// A BodyColors' colours and their palette names, by [`body_part_index`].
+#[doc(hidden)]
+pub const BODY_COLORS: [(&str, &str); 6] = [
+	("HeadColor3", "HeadColor"),
+	("TorsoColor3", "TorsoColor"),
+	("LeftArmColor3", "LeftArmColor"),
+	("RightArmColor3", "RightArmColor"),
+	("LeftLegColor3", "LeftLegColor"),
+	("RightLegColor3", "RightLegColor"),
+];
+
+/// A BodyColors' colours as a limb's Color holds them, by [`body_part_index`]: bytes, so a fraction of a step is lost on the way.
+fn body_colors(instance: &Instance) -> [Vec3; 6] {
+	BODY_COLORS.map(|(name, brick)| props::color_or_brick(instance, name, brick).map(props::cut_to_255ths))
+}
+
+/// The body parts a BodyColors writes among a Model's children: those of its first Humanoid's rig, the first BasePart of each limb's name
+/// (Studio 0.751, recorded with our own automation: a Folder named Head before the real one keeps no colour from it).
+#[derive(Default)]
+struct Limbs {
+	rig: Option<&'static [&'static str]>,
+	named: HashMap<&'static str, Ref>,
+}
+
+impl Limbs {
+	/// The next child.
+	fn see(&mut self, child: &Instance) {
+		if child.class == "Humanoid" && self.rig.is_none() {
+			self.rig = Some(if props::enum_value(child, "RigType", 0) == 1 { &R15_BODY_PARTS } else { &R6_BODY_PARTS });
+		}
+		if let Some(&limb) = R6_BODY_PARTS.iter().chain(&R15_BODY_PARTS).find(|&&limb| child.name == limb).filter(|_| props::is_a(child, "BasePart")) {
+			self.named.entry(limb).or_insert_with(|| child.referent());
+		}
+	}
+
+	/// Those among the children seen so far, each with its colour's [`body_part_index`]; none before the Humanoid.
+	fn parts(&self) -> impl Iterator<Item = (Ref, usize)> + '_ {
+		self.rig.into_iter().flatten().filter_map(|&limb| Some((*self.named.get(limb)?, body_part_index(limb)?)))
+	}
+}
+
+/// Writes the Color of each body part that a BodyColors among `model`'s children has written once Studio has read the file: child by child,
+/// so only the parts before it, if the Humanoid is before it too (Studio 0.751: opened places, imported models and SerializationService's).
+/// What each held goes to `former`.
+pub(super) fn write_limbs_as_read(dom: &mut WeakDom, model: Ref, former: &mut Vec<(Ref, Option<Variant>)>) {
+	let Some(model) = dom.get_by_ref(model).filter(|model| props::is_a(model, "Model")) else {
+		return;
+	};
+	let mut limbs = Limbs::default();
+	let mut written: HashMap<Ref, Vec3> = HashMap::new();
+	for child in model.children().iter().filter_map(|&child| dom.get_by_ref(child)) {
+		if child.class == "BodyColors" {
+			let colors = body_colors(child);
+			written.extend(limbs.parts().map(|(part, index)| (part, colors[index])));
+		}
+		limbs.see(child);
+	}
+	for (referent, color) in written {
+		if let Some(part) = dom.get_by_ref_mut(referent) {
+			let [r, g, b] = (color * 255.0).round().to_array().map(|channel| channel as u8);
+			former.push((referent, part.properties.insert(rbx_dom_weak::ustr("Color"), Variant::Color3uint8(Color3uint8::new(r, g, b)))));
+		}
+	}
+}
+
 impl Character {
 	fn read(document: &Document, model: &Instance, humanoid: &Instance) -> Character {
 		let rig_type = props::enum_value(humanoid, "RigType", 0);
-		let mut character = Character { rig_type, shirt: None, pants: None, graphic: None, colors: HashMap::new(), textures: HashMap::new(), body_colors: None, meshes: HashMap::new() };
+		let mut character = Character { rig_type, shirt: None, pants: None, graphic: None, colors: HashMap::new(), textures: HashMap::new(), body_colors: None, limbs_written: document.limbs_written, meshes: HashMap::new() };
 		let layer = |instance: &Instance, names: &[&str]| -> Option<Layer> {
 			let image = props::content(instance, names)?;
 			let tint = props::color(instance, "Color3", Vec3::ONE);
@@ -137,20 +204,17 @@ impl Character {
 				"Shirt" if character.shirt.is_none() => character.shirt = layer(child, &["ShirtTemplateContent", "ShirtTemplate"]),
 				"Pants" if character.pants.is_none() => character.pants = layer(child, &["PantsTemplateContent", "PantsTemplate"]),
 				"ShirtGraphic" if character.graphic.is_none() => character.graphic = layer(child, &["TextureContent", "Graphic"]),
-				"BodyColors" if character.body_colors.is_none() => {
-					let names = ["HeadColor3", "TorsoColor3", "LeftArmColor3", "RightArmColor3", "LeftLegColor3", "RightLegColor3"];
-					character.body_colors = Some(names.map(|name| props::color(child, name, Vec3::splat(163.0 / 255.0))));
-				}
+				"BodyColors" if !document.limbs_written && character.body_colors.is_none() => character.body_colors = Some(body_colors(child)),
 				"CharacterMesh" => {
 					let body_part = props::enum_value(child, "BodyPart", 0);
-					if let Some(mesh) = character_mesh_asset(child, "MeshContent", "MeshId") {
-						let base = character_mesh_asset(child, "BaseTextureContent", "BaseTextureId");
-						let overlay = character_mesh_asset(child, "OverlayTextureContent", "OverlayTextureId");
+					if let Some(mesh) = character_mesh_asset(child, MESH) {
+						let base = character_mesh_asset(child, BASE_TEXTURE);
+						let overlay = character_mesh_asset(child, OVERLAY_TEXTURE);
 						character.meshes.entry(body_part).or_insert(LimbMesh { mesh, base, overlay });
 					}
 				}
 				_ if props::class_is_a(child.class.as_str(), "BasePart") && limbs.contains(&child.name.as_str()) && !character.colors.contains_key(&child.name) => {
-					character.colors.insert(child.name.clone(), props::color(child, "Color", Vec3::splat(163.0 / 255.0)));
+					character.colors.insert(child.name.clone(), props::part_color(child));
 					if rig_type == 1
 						&& child.class == "MeshPart"
 						&& let Some(texture) = props::content(child, &["TextureContent", "TextureID"])
@@ -195,6 +259,15 @@ impl Character {
 		self.meshes.get(&(body_part_index(limb)? as u32))
 	}
 
+	/// The most bytes of names a body part takes over: its images' ([`Character::composite`]) and its mesh's ([`Character::limb_mesh`]).
+	#[doc(hidden)]
+	pub fn most_text(&self) -> u64 {
+		let worn: usize = [&self.shirt, &self.pants, &self.graphic].into_iter().flatten().map(|layer| layer.image.len()).sum();
+		let texture = self.textures.values().map(String::len).max().unwrap_or(0);
+		let limb = |limb: &LimbMesh| limb.mesh.len() + limb.base.as_ref().map_or(0, String::len).max(limb.overlay.as_ref().map_or(0, String::len));
+		(worn + texture + self.meshes.values().map(limb).max().unwrap_or(0)) as u64
+	}
+
 	/// The composited texture a body part samples, when the character wears clothing.
 	pub fn composite(&self, limb: &str) -> Option<Composite> {
 		let color = |name: &str| self.colors.get(name).copied().unwrap_or(Vec3::splat(163.0 / 255.0)).to_array();
@@ -233,10 +306,19 @@ impl Character {
 	}
 }
 
-/// The R15 limb group a body part belongs to, from its upper part down (the head is none).
+const MESH: ContentNames = ContentNames { content: "MeshContent", legacy: "MeshId" };
+const BASE_TEXTURE: ContentNames = ContentNames { content: "BaseTextureContent", legacy: "BaseTextureId" };
+const OVERLAY_TEXTURE: ContentNames = ContentNames { content: "OverlayTextureContent", legacy: "OverlayTextureId" };
+
+/// Each integer ID and Content pair shares one value (https://create.roblox.com/docs/reference/engine/classes/CharacterMesh).
+pub(super) fn asset_names(name: &str) -> Option<ContentNames> {
+	[MESH, BASE_TEXTURE, OVERLAY_TEXTURE].into_iter().find(|names| name == names.content || name == names.legacy)
+}
+
 /// A CharacterMesh asset: its Content property, or its int64 asset id (MeshId, BaseTextureId and OverlayTextureId are int64
 /// on the class page; 0 is none).
-fn character_mesh_asset(instance: &Instance, content: &str, id: &str) -> Option<String> {
+#[doc(hidden)]
+pub fn character_mesh_asset(instance: &Instance, ContentNames { content, legacy: id }: ContentNames) -> Option<String> {
 	props::content(instance, &[content]).or_else(|| match instance.properties.get(&rbx_dom_weak::ustr(id))? {
 		rbx_dom_weak::types::Variant::Int64(number) if *number > 0 => Some(format!("rbxassetid://{number}")),
 		rbx_dom_weak::types::Variant::Int32(number) if *number > 0 => Some(format!("rbxassetid://{number}")),
@@ -245,6 +327,7 @@ fn character_mesh_asset(instance: &Instance, content: &str, id: &str) -> Option<
 	})
 }
 
+/// The R15 limb group a body part belongs to, from its upper part down (the head is none).
 fn r15_group(limb: &str) -> Option<&'static [&'static str]> {
 	const GROUPS: [&[&str]; 5] = [
 		&["UpperTorso", "LowerTorso"],
@@ -260,28 +343,45 @@ fn r15_group(limb: &str) -> Option<&'static [&'static str]> {
 #[derive(Default)]
 pub struct Characters {
 	models: HashMap<Ref, Option<Arc<Character>>>,
-	/// Whether an instance is or is in a Humanoid's model ([`Characters::holds`]), by instance.
-	holders: HashMap<Ref, bool>,
+	/// The Humanoid model each instance is or is in ([`Characters::model_of`]).
+	holders: HashMap<Ref, Option<Ref>>,
 }
 
 impl Characters {
-	/// Whether a part belongs to a Humanoid's model: an ancestor Model holds a Humanoid, at any depth (the cost
-	/// model's FastCluster rule, `cost::character_of`).
+	/// Whether a part belongs to a Humanoid's model ([`Characters::model_of`]).
 	pub fn holds(&mut self, document: &Document, instance: &Instance) -> bool {
-		self.within(document, instance.parent())
+		self.nearest(document, instance.parent()).is_some()
 	}
 
-	fn within(&mut self, document: &Document, referent: Ref) -> bool {
-		if let Some(&known) = self.holders.get(&referent) {
-			return known;
+	/// The Humanoid model a part belongs to: the nearest ancestor Model holding a Humanoid, at any depth (the cost model's FastCluster
+	/// rule).
+	pub fn model_of(&mut self, document: &Document, part: Ref) -> Option<Ref> {
+		self.nearest(document, document.dom.get_by_ref(part)?.parent())
+	}
+
+	/// The Humanoid model a child of `holder` is in, `holder` itself or one above it.
+	pub fn model_at(&mut self, document: &Document, holder: Ref) -> Option<Ref> {
+		self.nearest(document, holder)
+	}
+
+	/// The nearest Model at or above an instance that holds a Humanoid. Each instance's children are looked through once, however many
+	/// parts are under it: a map can keep 170,000 parts in one Model, and the Workspace is a Model too.
+	fn nearest(&mut self, document: &Document, mut current: Ref) -> Option<Ref> {
+		let (mut passed, mut model) = (Vec::new(), None);
+		while let Some(instance) = document.dom.get_by_ref(current) {
+			if let Some(&known) = self.holders.get(&current) {
+				model = known;
+				break;
+			}
+			passed.push(current);
+			if props::is_a(instance, "Model") && instance.children().iter().any(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "Humanoid")) {
+				model = Some(current);
+				break;
+			}
+			current = instance.parent();
 		}
-		let Some(instance) = document.dom.get_by_ref(referent) else {
-			return false;
-		};
-		let holds = props::is_a(instance, "Model") && instance.children().iter().any(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "Humanoid"));
-		let known = holds || self.within(document, instance.parent());
-		self.holders.insert(referent, known);
-		known
+		self.holders.extend(passed.into_iter().map(|referent| (referent, model)));
+		model
 	}
 
 	/// The character a part is a body part of (a limb of its Humanoid's rig type, a child of the
@@ -299,5 +399,42 @@ impl Characters {
 			.clone()?;
 		let limbs: &[&str] = if character.rig_type == 1 { &R15_BODY_PARTS } else { &R6_BODY_PARTS };
 		limbs.contains(&instance.name.as_str()).then_some(character)
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::super::build::{ModelBuilder, PartSpec};
+	use super::*;
+	use rbx_dom_weak::InstanceBuilder;
+
+	/// Whose character a part is, with each instance above the parts looked through once: a world of 1,000 parts has as many
+	/// to look at as one of ten.
+	#[test]
+	fn a_models_humanoid_is_looked_for_once_however_many_parts_it_holds() {
+		let mut model = ModelBuilder::new("World");
+		let loose: Vec<Ref> = (0..1000).map(|_| model.part(&PartSpec::default())).collect();
+		let npc = model.child(model.model, InstanceBuilder::new("Model").with_name("Npc"));
+		model.child(npc, InstanceBuilder::new("Humanoid"));
+		let tool = model.child(npc, InstanceBuilder::new("Model").with_name("Tool"));
+		// (one that holds a Humanoid of its own, inside the other)
+		let rider = model.child(tool, InstanceBuilder::new("Model").with_name("Rider"));
+		model.child(rider, InstanceBuilder::new("Humanoid"));
+		let mut under = |holder: Ref| {
+			let part = model.part(&PartSpec::default());
+			model.dom.transfer_within(part, holder);
+			part
+		};
+		let held = [(under(npc), Some(npc)), (under(tool), Some(npc)), (under(rider), Some(rider)), (under(npc), Some(npc))];
+		let on_part = (under(held[1].0), Some(npc));
+		let world = model.model;
+		let document = model.into_document();
+		let mut characters = Characters::default();
+		for (part, expected) in loose.into_iter().map(|part| (part, None)).chain(held).chain([on_part]) {
+			assert_eq!(characters.model_of(&document, part), expected);
+			assert_eq!(characters.holds(&document, document.dom.get_by_ref(part).unwrap()), expected.is_some());
+		}
+		let above_world = std::iter::successors(document.dom.get_by_ref(world), |instance| document.dom.get_by_ref(instance.parent())).count();
+		assert_eq!(characters.holders.len(), above_world + 4, "the world and what is above it, the three models and the part that holds one");
 	}
 }

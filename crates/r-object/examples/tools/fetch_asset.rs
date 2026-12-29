@@ -8,7 +8,7 @@ pub fn main() -> anyhow::Result<()> {
 	let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { repo_dir: Some(r_object::output::repo_dir()), ..r_object_assets::AssetConfig::new(r_object::output::state_dir()) });
 	for arg in args {
 		let (label, uri) = arg.split_once('=').unwrap_or((&arg, &arg));
-		let uri = if uri.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{uri}") } else { uri.to_string() };
+		let uri = r_object_assets::typed_uri(uri);
 		match assets.fetch(&uri) {
 			Ok(fetched) => {
 				let name: String = label.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();

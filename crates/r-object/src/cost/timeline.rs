@@ -1,11 +1,10 @@
 //! Multi-frame timeline costing (`r-object cost --duration ...` / `--times ...`): steps one loaded
-//! document through a playback's moments, reusing decoded meshes and (when `--memory` is requested)
-//! cached texture headers across frames, and writes `timeline.json` (`r-object-cost-timeline/1`) plus a
-//! concise `analysis.txt`.
+//! document through a playback's moments, reusing decoded meshes across frames, and writes
+//! `timeline.json` (`r-object-cost-timeline/1`) plus a concise `analysis.txt`.
 //!
 //! By default, the timeline populates `Playback::viewer` from `--camera-track` (or the fixed
-//! camera) so emitters out of the camera's view stand still (neither emitting nor ageing, matching
-//! Roblox's client rule). Pass `--all-emitters-running` for the worst case where every emitter runs
+//! camera) so emitters out of the camera's view give no particles, while those they have go on ageing
+//! (Roblox's client rule). Pass `--all-emitters-running` for the worst case where every emitter runs
 //! regardless of camera view; `timeline.json` and `analysis.txt` record which rule ran.
 
 use std::collections::{BTreeMap, HashMap};
@@ -20,8 +19,11 @@ use serde::{Deserialize, Serialize};
 use super::agent;
 use super::attribute::{self, Owners, Work};
 use super::ids::InstanceIds;
-use super::memory::{self, MemoryCollector, MemoryReport, TextureCache};
-use super::meshes::{MeshStats, Meshes};
+use super::loading::{self, LoadingReport};
+use super::memory::{self, MemoryCollector, MemoryReport};
+use super::meshes::{MeshCache, MeshStats, Meshes};
+pub use super::motion::grid::LightGrid;
+use super::motion::{Change, Held, Moment, Motion, guis_changed};
 use super::pixels;
 use super::prices::{self, Preset, Price, Quality};
 use super::{Analysis, CostOptions, CostReport, SceneCounts};
@@ -35,6 +37,11 @@ use crate::video::CameraKey;
 
 pub const TIMELINE_SCHEMA: &str = "r-object-cost-timeline/1";
 const MAX_TIMELINE_FRAMES: usize = 7200;
+/// Lighting.Technology's ShadowMap, whose sun casts shadow maps, and Future, whose lights do too (Unified draws none again: notes/cost.md "Shadows").
+pub(super) const SHADOW_MAP: u32 = 3;
+pub(super) const FUTURE: u32 = 4;
+/// The frame a client draws before each one, seconds: what moved is told from it, whatever the moments counted.
+const CLIENT_FRAME: f32 = 1.0 / 60.0;
 const TOP_INSTANCES: usize = 20;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -45,14 +52,17 @@ pub struct TimelineOptions {
 	/// Explicit duration in seconds (None when `auto_duration` or `times` is used).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub duration: Option<f32>,
-	/// Derive duration from `Playback::natural_end` (`--duration auto`).
-	#[serde(default)]
+	/// Derive duration from `Playback::natural_end_info` (`--duration auto`).
 	pub auto_duration: bool,
 	/// Sampling rate in frames per second (default 10).
 	pub fps: f32,
 	/// Explicit list of sample moments in seconds (`--times`).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub times: Option<Vec<f32>>,
+	/// The moments of `times` are all the updates there were, however far apart (`--every-frame`). A playback with recorded frames keeps
+	/// its own.
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub every_frame: bool,
 	/// Moving camera sampled at each frame moment (`--camera-track`).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub camera_track: Option<Vec<CameraKey>>,
@@ -62,7 +72,6 @@ pub struct TimelineOptions {
 	/// Worst-case mode (`--all-emitters-running`): every emitter emits and ages even when out of
 	/// the camera's view. Default `false` pauses emitters out of view (`Playback::viewer`),
 	/// matching Roblox's client rule.
-	#[serde(default)]
 	pub all_emitters_running: bool,
 }
 
@@ -157,10 +166,16 @@ pub struct TimelineBudget {
 /// Validates that `options` and `tl` contain no unsupported single-frame/cost-loop flags and that
 /// explicit `--times` moments are finite, non-negative, and in non-decreasing order.
 pub fn validate_options(options: &CostOptions, tl: &TimelineOptions, view_count: usize) -> Result<()> {
+	if tl.every_frame && tl.times.is_none() {
+		bail!("--every-frame requires --times");
+	}
 	if (tl.duration.is_some() || tl.auto_duration) && tl.times.as_deref().is_some_and(|ts| !ts.is_empty()) {
 		bail!("--duration and --times cannot be combined; pass one or the other");
 	}
 	if let Some(ts) = &tl.times {
+		if ts.len() > MAX_TIMELINE_FRAMES {
+			bail!("a timeline costs at most {MAX_TIMELINE_FRAMES} moments, not {}", ts.len());
+		}
 		if ts.is_empty() || ts.iter().any(|t| !t.is_finite() || *t < 0.0) {
 			bail!("--times must be a non-empty list of finite non-negative seconds");
 		}
@@ -192,6 +207,143 @@ pub fn validate_options(options: &CostOptions, tl: &TimelineOptions, view_count:
 	Ok(())
 }
 
+/// A frame's changes by what they are of ([`Change`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Changed {
+	/// Emitters given a property, on a part resized or on an Attachment moved in its part.
+	pub emitters: u64,
+	/// Decals and Textures given another picture, colour or transparency.
+	pub pictures: u64,
+	/// SpecialMeshes scaled or changed.
+	pub meshes: u64,
+	/// Parts given another Transparency (among the `movers` too), and MeshParts.
+	pub faded: u64,
+	pub mesh_faded: u64,
+	/// Parts and MeshParts given another Size, and parts given another Color (among the `movers` too).
+	pub resized: u64,
+	pub mesh_resized: u64,
+	pub recoloured: u64,
+	/// SurfaceAppearances put in or taken out.
+	pub looks: u64,
+	/// Emitters that came into the world or left it.
+	pub came: u64,
+	/// ScreenGuis with anything in them given a property, shown or not (priced where they draw).
+	pub screens: u64,
+	/// BillboardGuis and SurfaceGuis, the same.
+	pub guis: u64,
+	/// ViewportFrames with anything of their worlds given a property.
+	pub viewports: u64,
+}
+
+impl Changed {
+	fn of(motion: &Motion) -> Self {
+		let count = |of: Change| motion.changes.iter().filter(|&&(_, change)| change == of).count() as u64;
+		Self { emitters: count(Change::Emitter), pictures: count(Change::Picture), meshes: count(Change::Mesh), faded: count(Change::Fade), mesh_faded: count(Change::MeshFade), resized: count(Change::Size), mesh_resized: count(Change::MeshSize), recoloured: count(Change::Color), looks: count(Change::Look), came: count(Change::Came), screens: count(Change::Screen), guis: count(Change::Gui), viewports: motion.viewports.len() as u64 }
+	}
+}
+
+/// Source work on a recorded update. Counts only. One track can move many parts, or none.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayWork {
+	/// Motion tracks with a changing segment since the preceding sample.
+	pub tracks: usize,
+	/// Parts in the extracted scene and its undrawn set, independent of the camera.
+	pub world_parts: usize,
+}
+
+fn recorded_grid(playback: &Playback, times: &[f64]) -> bool {
+	// A decimal replay time and the timeline rounded to microseconds can differ after conversion to f32.
+	playback.play
+		&& playback.frames.as_ref().is_some_and(|grid| {
+			grid.len() == times.len() && grid.windows(2).all(|p| p[0] <= p[1]) && grid.iter().zip(times).all(|(&a, &b)| (a - b as f32).abs() <= 1e-5)
+		})
+		&& playback.motion.iter().all(|m| m.keys.windows(2).all(|p| p[0].at <= p[1].at))
+}
+
+/// Count each track once per interval, even if several keys land between two samples.
+/// Difference counts keep long interpolations out of the per-frame loop.
+fn changing_tracks(playback: &Playback, times: &[f64]) -> Vec<usize> {
+	let mut edges = vec![(0_usize, 0_usize); times.len() + 1];
+	for motion in &playback.motion {
+		let mut next = 1;
+		for pair in motion.keys.windows(2) {
+			let (a, b) = (&pair[0], &pair[1]);
+			if b.at <= a.at || a.cframe == b.cframe {
+				continue;
+			}
+			// A segment contributes when the previous time is below b and the current time exceeds a.
+			let first = next.max(times.partition_point(|&t| (t as f32) <= a.at));
+			let end = (times.partition_point(|&t| (t as f32) < b.at) + 1).min(times.len());
+			if first < end {
+				edges[first].0 += 1;
+				edges[end].1 += 1;
+				next = end;
+			}
+		}
+	}
+	let mut active = 0;
+	let mut counts = vec![0; times.len()];
+	for (i, &t) in times.iter().enumerate() {
+		active += edges[i].0;
+		active -= edges[i].1;
+		if i > 0 && (t as f32) > times[i - 1] as f32 {
+			counts[i] = active;
+		}
+	}
+	counts
+}
+
+/// The shadow maps drawn again for a frame, and what they cost the CPU by.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowMaps {
+	pub draws: u64,
+	pub triangles: u64,
+	/// The lights' maps, those of them drawn over a copy, and their share of `draws`; the cells and Humanoids' models whose box each of them meets, and the parts in those; the parts that
+	/// show and the emitters near the lights, once for each map; and the lights that wait for another frame's turn.
+	pub lamp_maps: f64,
+	pub lamp_copies: f64,
+	pub lamp_draws: f64,
+	pub lamp_groups: f64,
+	pub lamp_parts: f64,
+	pub lamp_near: f64,
+	pub lamps_waiting: f64,
+	/// Whether the sun or the moon has shadows, its maps, the tiles gone over in them (64 a map) by the draws that blur
+	/// them, by those that copy what rests, and those whose copy is made again, and the parts of the cells and models in each.
+	pub sunlit: bool,
+	pub sun_maps: u64,
+	pub sun_blurred: u64,
+	pub sun_copied: u64,
+	pub sun_remade: u64,
+	pub sun_parts: u64,
+}
+
+impl ShadowMaps {
+	fn of(motion: &Motion) -> Self {
+		let (drawn, lit, sun) = (motion.shadows, motion.lit, motion.skylit);
+		let r = |value: f64| (value * 100.0).round() / 100.0;
+		Self {
+			draws: drawn.draws,
+			triangles: drawn.triangles,
+			lamp_maps: r(lit.maps),
+			lamp_copies: r(lit.copies),
+			lamp_draws: r(lit.draws),
+			lamp_groups: r(lit.groups),
+			lamp_parts: r(lit.parts),
+			lamp_near: r(lit.near),
+			lamps_waiting: r(lit.waiting),
+			sunlit: sun.casts,
+			sun_maps: sun.maps,
+			sun_blurred: sun.blurred,
+			sun_copied: sun.copied,
+			sun_remade: sun.remade,
+			sun_parts: sun.parts,
+		}
+	}
+}
+
 /// One sampled moment along the timeline.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -200,17 +352,42 @@ pub struct FrameCost {
 	pub time: f64,
 	pub draws: u64,
 	pub triangles: u64,
+	/// The same by render pass, as a view of `cost.json` lists them (`Shadows` and `UI2D` stay out of `draws`).
+	pub passes: BTreeMap<super::Pass, super::Count>,
 	pub parts: u64,
 	pub emitters: u64,
+	/// Emitters in the view without a particle at that moment.
+	pub idle_emitters: u64,
 	pub particles: u64,
 	pub particle_fill: f64,
 	pub beams: u64,
 	pub trails: u64,
+	/// Parts that changed since the client's frame before (1/60 s), and the draws and triangles of the shadow maps drawn again for them
+	/// (Stats.ShadowsDrawcallCount, ShadowsTriangleCount: not in `draws`); `null` but on `--preset desktop`, which prices them.
+	pub movers: Option<u64>,
+	/// The Decals and Textures on them.
+	pub carried: Option<u64>,
+	/// Those of them that draw in the view, or lie in it with a Transparency of 1.
+	pub movers_shown: Option<u64>,
+	/// Whether anything in the view moved, or a mesh, a size or a transparency changed.
+	pub moving: Option<bool>,
+	pub shadow_maps: Option<ShadowMaps>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub light_grid: Option<LightGrid>,
+	/// What else changed since then that costs more than a part that moves; `null` as they are.
+	pub changed: Option<Changed>,
+	/// Everything counted in this frame, as a view of `analysis.json` lists it; `null` but on `--preset desktop`.
+	pub work: Option<Work>,
 	pub blended: f64,
 	pub blended_viewports: f64,
 	pub gpu_units: f64,
 	pub cpu_ms: f64,
-	/// Calibrated GPU ms, or `null` on `--preset desktop` where GPU ms is uncalibrated.
+	/// What of `cpuMs` is textures loading again after their return (`loading`); left out of frames without any.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub loading_ms: Option<f64>,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub replay_work: Option<ReplayWork>,
+	/// GPU ms (on `--preset desktop` one named card's, beside `ms`), or `null` there without counted pixels.
 	pub gpu_ms: Option<f64>,
 	pub ms: f64,
 }
@@ -240,7 +417,7 @@ pub struct TimelineSummary {
 	pub blended_viewports: MetricSummary,
 	pub gpu_units: MetricSummary,
 	pub cpu_ms: MetricSummary,
-	/// `null` on `--preset desktop` where GPU ms is uncalibrated.
+	/// `null` on `--preset desktop` without counted pixels.
 	pub gpu_ms: Option<MetricSummary>,
 	pub ms: MetricSummary,
 }
@@ -286,11 +463,108 @@ pub struct TimelineReport {
 	pub pixels_counted: bool,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub memory: Option<MemoryReport>,
+	/// What the client loads again as textures come back into the world, which slows the frames it falls on (only on `--preset desktop`; textures
+	/// that aren't on disk are measured with `--memory` alone, which downloads them).
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub loading: Option<LoadingReport>,
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub budget: Option<TimelineBudget>,
 	pub summary: TimelineSummary,
 	pub top_instances: Vec<TimelineInstance>,
 	pub frames: Vec<FrameCost>,
+}
+
+/// A simple particle view with the same population in both passes. If positions
+/// contribute more variance than lifetimes, round the front population once for
+/// the whole view. Preserve emitter membership, images, attribution and prices.
+fn expected_front(analysis: &Analysis, view: &super::ViewCost, camera: &crate::render::camera::Camera) -> Option<u64> {
+	let visible = &view.visible;
+	let alpha = view.passes.get(&super::Pass::Transparent)?;
+	let particles = view.passes.get(&super::Pass::Particles)?;
+	if visible.particles == 0 || visible.beams != 0 || visible.trails != 0 || alpha.draws != visible.emitters
+		|| particles.triangles != visible.particles * 2 || alpha.triangles != particles.triangles
+	{
+		return None;
+	}
+	// Most views have no candidate. Don't walk their particles a second time.
+	if !analysis.emitters.values().any(|cloud| {
+		let e = &cloud.emitter;
+		!e.attachment && e.shape == 0 && e.shape_style == 0 && e.spread_angle.x.abs() >= 90.0 && e.spread_angle.y.abs() >= 180.0
+	}) {
+		return None;
+	}
+	let look = -Vec3::from(camera.world.matrix3.z_axis);
+	let mut total = crate::render::particles::FrontPopulation::default();
+	let (mut seen, mut triangles) = (0u64, 0u64);
+	for &(index, _, count) in &view.drawn {
+		let Some(cloud) = analysis.emitters.get(&(index as usize)) else { continue };
+		let front = crate::render::particles::front_population(&cloud.emitter, camera.stand(), look)?;
+		if front.mean < 1.0 {
+			return None;
+		}
+		seen += 1;
+		triangles += count;
+		total.mean += front.mean;
+		total.by_life += front.by_life;
+		total.by_position += front.by_position;
+		total.clipped_volume |= front.clipped_volume;
+	}
+	if seen != visible.emitters || triangles != alpha.triangles {
+		return None;
+	}
+	front_count(&total)
+}
+
+fn front_count(total: &crate::render::particles::FrontPopulation) -> Option<u64> {
+	if total.clipped_volume && total.mean.is_finite() && total.by_position > total.by_life {
+		Some(total.mean.round() as u64)
+	} else {
+		None
+	}
+}
+
+/// On a timeline we want the expected number of draws, even where one particular set of
+/// random particle positions would keep or lose a whole emitter. Its particles, triangles,
+/// attribution and prices still describe that sample.
+fn cloud_draws(analysis: &Analysis, camera: &crate::render::camera::Camera, culler: &super::cull::Culler, options: &CostOptions) -> i64 {
+	let Some(blur) = analysis.far_blur else { return 0 };
+	let look = -Vec3::from(camera.world.matrix3.z_axis);
+	let mut changes = Vec::new();
+	for (&index, cloud) in &analysis.emitters {
+		let e = &cloud.emitter;
+		// A full, top-facing Sphere volume with at most a hundredth of a stud of travel.
+		if e.shape != 1 || e.shape_style != 0 || e.shape_partial != 1.0 || e.emission_direction != 1 || e.shape_in_out != 0
+			|| !e.locked_to_part || e.attachment || e.mount.is_some() || e.follow.is_some() || e.born_with.is_some()
+			|| e.speed.0.abs().max(e.speed.1.abs()) * e.lifetime.1 >= 0.01 || e.acceleration != Vec3::ZERO || e.drag != 0.0 || e.velocity_inheritance != 0.0
+			|| e.size.min_element() <= 0.0 || e.lifetime.0 != e.lifetime.1 || e.time_scale != 1.0
+		{
+			continue;
+		}
+		let item = &analysis.items[index];
+		let behind = -culler.depth_of(item.center);
+		// A surviving point must put the cloud's radius over one third of the far blur start.
+		// Then the emitter always draws in both lists. Respect all other visibility tests.
+		if behind <= blur.start / 3.0 || !culler.in_frustum(item.bounds)
+			|| crate::lod::box_distance(camera.stand(), item.bounds.0, item.bounds.1) > analysis.level.effects
+			|| (!options.no_occlusion && !culler.visible_box(item.tested()))
+			|| cloud.particles.iter().any(|p| !p.rate)
+			|| e.births.as_ref().is_none_or(|births| births.iter().any(|b| b.size != e.size || b.follow.is_some()))
+		{
+			continue;
+		}
+		let axis = Vec3::from(e.cframe.matrix3.transpose() * glam::Vec3A::from(look));
+		let share = crate::render::particles::sphere_front_share(e.size * 0.5, axis, behind);
+		let sampled = cloud.particles.iter().any(|p| (p.position - camera.stand()).dot(look) > 0.0);
+		changes.push((index, cloud_draw_change(share, cloud.particles.len(), sampled)));
+	}
+	// The map's iteration order must not decide a tie. Round only once, across emitters.
+	changes.sort_unstable_by_key(|&(index, _)| index);
+	changes.iter().map(|&(_, change)| change).sum::<f64>().round() as i64
+}
+
+fn cloud_draw_change(share: f64, living: usize, sampled: bool) -> f64 {
+	let expected = 1.0 - (1.0 - share).powi(living as i32);
+	2.0 * (expected - f64::from(u8::from(sampled)))
 }
 
 fn round4(value: f64) -> f64 {
@@ -302,15 +576,16 @@ fn round6(value: f64) -> f64 {
 }
 
 /// Builds the rounded sample moments `(times, start, duration, fps_opt)` using a precomputed
-/// [`crate::scene::playback::NaturalEnd`].
-pub fn sample_times_with_info(opts: &TimelineOptions, info: &crate::scene::playback::NaturalEnd) -> (Vec<f64>, f64, f64, Option<f64>) {
+/// [`crate::scene::playback::NaturalEnd`]. Refuses more than [`MAX_TIMELINE_FRAMES`]: a timeline cut short would be summed up as
+/// the whole one.
+pub fn sample_times_with_info(opts: &TimelineOptions, info: &crate::scene::playback::NaturalEnd) -> Result<(Vec<f64>, f64, f64, Option<f64>)> {
 	if let Some(explicit) = &opts.times
 		&& !explicit.is_empty()
 	{
-		let times: Vec<f64> = explicit.iter().take(MAX_TIMELINE_FRAMES).map(|&t| round6(f64::from(t))).collect();
+		let times: Vec<f64> = explicit.iter().map(|&t| round6(f64::from(t))).collect();
 		let start = times[0];
 		let end = times.iter().copied().fold(start, f64::max);
-		return (times, start, round6((end - start).max(0.0)), None);
+		return Ok((times, start, round6((end - start).max(0.0)), None));
 	}
 	let fps = if opts.fps.is_finite() && opts.fps > 0.0 { f64::from(opts.fps) } else { 10.0 };
 	let start = if opts.start.is_finite() && opts.start >= 0.0 { f64::from(opts.start) } else { 0.0 };
@@ -321,34 +596,18 @@ pub fn sample_times_with_info(opts: &TimelineOptions, info: &crate::scene::playb
 	} else {
 		f64::from(opts.duration.unwrap_or(2.0)).max(0.0)
 	};
-	let count = ((dur * fps).round() as usize).clamp(1, MAX_TIMELINE_FRAMES);
+	let count = ((dur * fps).round() as usize).max(1);
+	if count > MAX_TIMELINE_FRAMES {
+		bail!("{dur:.2} s at {fps} frames a second are {count} frames, and a timeline costs at most {MAX_TIMELINE_FRAMES}: lower --fps, or cost it in parts with --start and --duration");
+	}
 	let times: Vec<f64> = (0..count).map(|i| round6(start + i as f64 / fps)).collect();
-	(times, round6(start), round6(dur), Some(round6(fps)))
-}
-
-/// Builds the rounded sample moments `(times, start, duration, fps_opt)`.
-pub fn sample_times(opts: &TimelineOptions, playback: &Playback, document: &Document) -> (Vec<f64>, f64, f64, Option<f64>) {
-	let info = playback.natural_end_info(document);
-	sample_times_with_info(opts, &info)
+	Ok((times, round6(start), round6(dur), Some(round6(fps))))
 }
 
 fn nearest_rank_percentile(sorted: &[f64], pct: f64) -> f64 {
 	let n = sorted.len();
-	if n == 0 {
-		return 0.0;
-	}
 	let idx = ((pct / 100.0 * n as f64).ceil() as usize).clamp(1, n) - 1;
 	sorted[idx]
-}
-
-fn top_1pct_mean(values: &[f64]) -> f64 {
-	if values.is_empty() {
-		return 0.0;
-	}
-	let mut desc = values.to_vec();
-	desc.sort_by(|a, b| b.total_cmp(a));
-	let k = ((0.01 * desc.len() as f64).ceil() as usize).max(1).min(desc.len());
-	desc[..k].iter().sum::<f64>() / k as f64
 }
 
 /// Computes mean, peak (with earliest peakFrame/peakTime), nearest-rank p50/p95/p99, top-1% mean,
@@ -384,7 +643,8 @@ pub fn summarize(series: &[f64], times: &[f64], uniform_dt: Option<f64>) -> Metr
 	let p50 = nearest_rank_percentile(&sorted, 50.0);
 	let p95 = nearest_rank_percentile(&sorted, 95.0);
 	let p99 = nearest_rank_percentile(&sorted, 99.0);
-	let top1 = top_1pct_mean(series);
+	let k = ((0.01 * n as f64).ceil() as usize).max(1).min(n);
+	let top1 = sorted[n - k..].iter().rev().sum::<f64>() / k as f64;
 	let integral = match uniform_dt {
 		Some(dt) => sum * dt,
 		None => {
@@ -417,7 +677,7 @@ pub fn summarize(series: &[f64], times: &[f64], uniform_dt: Option<f64>) -> Metr
 	}
 }
 
-fn summarize_frames(frames: &[FrameCost], uniform_dt: Option<f64>, desktop: bool) -> TimelineSummary {
+fn summarize_frames(frames: &[FrameCost], uniform_dt: Option<f64>) -> TimelineSummary {
 	let times: Vec<f64> = frames.iter().map(|f| f.time).collect();
 	let draws_s: Vec<f64> = frames.iter().map(|f| f.draws as f64).collect();
 	let tris_s: Vec<f64> = frames.iter().map(|f| f.triangles as f64).collect();
@@ -427,7 +687,7 @@ fn summarize_frames(frames: &[FrameCost], uniform_dt: Option<f64>, desktop: bool
 	let gpuu_s: Vec<f64> = frames.iter().map(|f| f.gpu_units).collect();
 	let cpu_s: Vec<f64> = frames.iter().map(|f| f.cpu_ms).collect();
 	let ms_s: Vec<f64> = frames.iter().map(|f| f.ms).collect();
-	let gpu_ms_summary = if desktop || frames.iter().any(|f| f.gpu_ms.is_none()) {
+	let gpu_ms_summary = if frames.iter().any(|f| f.gpu_ms.is_none()) {
 		None
 	} else {
 		let gpu_s: Vec<f64> = frames.iter().map(|f| f.gpu_ms.unwrap_or(0.0)).collect();
@@ -469,13 +729,21 @@ struct InstAcc {
 	peak_draws: f64,
 }
 
+/// `camera` in `scene`, whose own the current view is, as a single moment's cost has it (job::run).
+fn camera_in(camera: &CameraSpec, scene: &Scene) -> Result<CameraSpec> {
+	if scene.camera.is_none() && matches!(camera, CameraSpec::Current) {
+		bail!("the current view: the scene has no Workspace.CurrentCamera");
+	}
+	Ok(camera.in_scene(scene))
+}
+
 /// Runs multi-frame timeline costing on `document` (restoring it after every frame), writing
 /// `timeline.json` and `analysis.txt` into `out` and returning a summary [`CostReport`].
 #[allow(clippy::too_many_arguments)]
 pub fn run(
 	renderer: &Renderer,
 	document: &mut Document,
-	playback: Option<&Playback>,
+	playback: Option<Playback>,
 	options: &CostOptions,
 	tl: &TimelineOptions,
 	views: &[NamedView],
@@ -530,9 +798,13 @@ pub fn run(
 		}
 	}
 
-	let mut owned_playback = playback.cloned().unwrap_or_default();
+	let mut owned_playback = playback.unwrap_or_default();
 	let natural_info = owned_playback.natural_end_info(document);
-	let (times, start, duration, fps_opt) = sample_times_with_info(tl, &natural_info);
+	let (times, start, duration, fps_opt) = sample_times_with_info(tl, &natural_info)?;
+	let tracks = (tl.every_frame && recorded_grid(&owned_playback, &times)).then(|| changing_tracks(&owned_playback, &times));
+	if tl.every_frame {
+		owned_playback.supply_frames(&times);
+	}
 	let prewarm = if owned_playback.prewarm.is_finite() { round6(f64::from(owned_playback.prewarm.max(0.0))) } else { 0.0 };
 	let duration_source = if tl.times.as_deref().is_some_and(|ts| !ts.is_empty()) {
 		DurationSource {
@@ -562,9 +834,8 @@ pub fn run(
 			prewarm,
 		}
 	};
-	let (view_w, view_h) = views.first().map(|v| (v.view.width, v.view.height)).unwrap_or((1920, 1080));
-	let dummy_cam = CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 70.0 }.place(None, view_w.max(1), view_h.max(1));
-	let preset = agent::preset_of(options, &[(dummy_cam, view_w, view_h)])?;
+	let size = views.first().map(|v| (v.view.width, v.view.height)).unwrap_or((1920, 1080));
+	let preset = agent::preset_of(options, size)?;
 	let quality = prices::Quality::of_scale(options.quality(), options.client_quality, preset.phone);
 	let desktop = preset.uses_desktop_pricing();
 	let viewport_pixels = (preset.width.max(1) as f64) * (preset.height.max(1) as f64);
@@ -599,19 +870,17 @@ pub fn run(
 		OffscreenEmittersReport {
 			rule: "paused-out-of-view",
 			source: "playback-viewer",
-			note: "emitters out of the playback viewer's frustum stand still (neither emit nor age, matching Roblox client; pass --all-emitters-running for worst case)".into(),
+			note: "emitters out of the playback viewer's frustum give no particles, and those they have go on ageing (matching Roblox client; pass --all-emitters-running for worst case)".into(),
 		}
 	} else if let Some(track) = normalized_track.as_deref() {
-		let mut keys: Vec<crate::scene::playback::ViewerKey> = track
+		owned_playback.viewer = track
 			.iter()
 			.map(|key| crate::scene::playback::ViewerKey { at: key.at, cframe: key.cframe, fov: key.fov, aspect: viewer_aspect })
 			.collect();
-		keys.sort_by(|a, b| a.at.total_cmp(&b.at));
-		owned_playback.viewer = keys;
 		OffscreenEmittersReport {
 			rule: "paused-out-of-view",
 			source: "camera-track",
-			note: "emitters out of the camera track's view stand still (neither emit nor age, matching Roblox client; pass --all-emitters-running for worst case)".into(),
+			note: "emitters out of the camera track's view give no particles, and those they have go on ageing (matching Roblox client; pass --all-emitters-running for worst case)".into(),
 		}
 	} else {
 		let fixed_cam = match &base_camera {
@@ -622,7 +891,7 @@ pub fn run(
 				let cam_res = (|| -> Result<crate::render::camera::Camera> {
 					let mut scene0 = crate::scene::extract::extract(document);
 					lend(&mut scene0)?;
-					let mut spec = base_camera.clone();
+					let mut spec = camera_in(&base_camera, &scene0)?;
 					let framed = match (frame_box, focus) {
 						(Some([min, max]), _) => Some((Vec3::from(min).min(Vec3::from(max)), Vec3::from(min).max(Vec3::from(max)))),
 						(None, Some(focus_path)) => Some(scene0.bounds_at(focus_path).with_context(|| format!("focus {focus_path:?}: no part or effect is at or under it"))?),
@@ -648,13 +917,38 @@ pub fn run(
 		OffscreenEmittersReport {
 			rule: "paused-out-of-view",
 			source: "fixed-camera",
-			note: "emitters out of the camera's view stand still (neither emit nor age, matching Roblox client; pass --all-emitters-running for worst case)".into(),
+			note: "emitters out of the camera's view give no particles, and those they have go on ageing (matching Roblox client; pass --all-emitters-running for worst case)".into(),
 		}
 	};
 
-	let mut resolved = owned_playback.resolve_at(document, times[0] as f32)?;
-	let mut mesh_cache: HashMap<String, Result<Arc<MeshStats>, String>> = HashMap::new();
-	let mut mem_collector = options.memory.then(MemoryCollector::default);
+	// (a worst case's emitters run whatever is seen: its views share what the level leaves)
+	if !tl.all_emitters_running && !options.studio {
+		owned_playback.streams = super::levels::Level::client(options.quality()).streams;
+	}
+	let mut resolved = owned_playback.resolve_owned(document, times[0] as f32)?;
+	let (recorded, streams_set) = (owned_playback.frames.clone(), owned_playback.streams.is_some());
+	// (a long fight's actions and tweens as the file has them: tens of MB nothing reads once they are resolved)
+	let holds = resolved.holds_to(times.iter().copied().fold(f64::NEG_INFINITY, f64::max) as f32);
+	let mut mem_collector = (options.memory || desktop).then(|| MemoryCollector::preloading(&owned_playback.preloaded));
+	let mut unresolved = Some(owned_playback);
+	let read_again = |playback: &Option<crate::scene::playback::Playback>, document: &Document, at: f32| {
+		playback.as_ref().with_context(|| format!("the playback was resolved for every moment, but not for {at} s"))?.resolve_owned(document, at)
+	};
+	// the playback a frame earlier, and the world of the moment counted last: what a frame moved
+	let mut earlier: Option<crate::scene::playback::Resolved<'_>> = None;
+	let mut last: Option<(f32, Moment)> = None;
+	let mut held = Held::default();
+	let mut blocks = super::BlockHistory::default();
+	let profile = prices::Profile::for_preset(&preset).counted(options.pixels);
+	let mut mesh_cache = MeshCache::new();
+	let mut pictures = super::slices::Pictures::default();
+	// (without --memory only what is on disk is measured: the frames' ms alone are no reason to download)
+	let measured = if options.memory { renderer.assets.clone() } else { renderer.assets.with_offline(true) };
+	// what the playback never changes is extracted once, as for a clip's frames ([`crate::scene::extract::scene_reuse`])
+	let reuse = crate::scene::extract::scene_reuse();
+	let mut roots = (reuse != crate::scene::extract::Reuse::Off).then(|| crate::scene::extract::RootReuse::new(document, &resolved.touched()));
+	let mut kept = super::KeptParts { check: reuse == crate::scene::extract::Reuse::Check, ..Default::default() };
+	let mut frame_paths = None;
 	let mut inst_acc: BTreeMap<String, InstAcc> = BTreeMap::new();
 	let mut frames = Vec::with_capacity(times.len());
 	let mut technology = options.technology.unwrap_or(5);
@@ -666,21 +960,56 @@ pub fn run(
 		// them (video::track_camera)
 		let (track_spec, t_f32) = match normalized_track.as_deref() {
 			Some(track) => {
-				let (spec, moment) = crate::video::track_camera(track, t as f32, owned_playback.frames.as_deref());
+				let (spec, moment) = crate::video::track_camera(track, t as f32, recorded.as_deref());
 				(Some(spec), moment)
 			}
 			None => (None, t as f32),
 		};
 		if !resolved.at(t_f32) {
-			resolved = owned_playback.resolve_at(document, t_f32)?;
+			resolved = read_again(&unresolved, document, t_f32)?;
+		}
+		let before = match last.take() {
+			// (a timeline of every frame has it)
+			Some((at, moment)) if tl.every_frame || t_f32 > at && t_f32 - at < 1.5 * CLIENT_FRAME => Some((at, moment)),
+			_ if desktop && t_f32 > CLIENT_FRAME => {
+				let at = t_f32 - CLIENT_FRAME;
+				let resolved = match earlier.take().map(|mut resolved| (resolved.at(at), resolved)) {
+					Some((true, resolved)) => resolved,
+					_ => read_again(&unresolved, document, at)?,
+				};
+				let undo = resolved.apply_state(document)?;
+				let viewer = normalized_track.as_deref().map(|track| crate::video::track_camera(track, at, recorded.as_deref()).0.place(None, preset.width.max(1), preset.height.max(1)));
+				let mut scene = crate::scene::extract::extract(document);
+				// (in the frame's own light, or its sun would seem to turn)
+				let lent = lend(&mut scene);
+				let moment = Moment::of(document, &scene, None, viewer.as_ref(), viewer_aspect);
+				undo.restore(document);
+				lent?;
+				earlier = Some(resolved);
+				Some((at, moment))
+			}
+			_ => None,
+		};
+		// (a desktop's frames apart still need one resolved for the moments a frame earlier)
+		if holds && (!desktop || tl.every_frame || earlier.is_some()) {
+			unresolved = None;
 		}
 		let undo = resolved.apply_state(document)?;
 		let step = (|| -> Result<()> {
-			let mut scene = crate::scene::extract::extract(document);
+			let mut scene = match &mut roots {
+				Some(roots) => crate::scene::extract::extract_reusing(document, roots, &undo),
+				None => crate::scene::extract::extract(document),
+			};
+			if reuse == crate::scene::extract::Reuse::Check && scene != crate::scene::extract::extract(document) {
+				bail!("R_OBJECT_SCENE_REUSE=check: the scene at {t} s with its untouched roots extracted once differs from the whole extraction");
+			}
 			resolved.apply_history(document, &mut scene);
 			lend(&mut scene)?;
 
-			let mut spec = track_spec.clone().unwrap_or_else(|| base_camera.clone());
+			let mut spec = match &track_spec {
+				Some(spec) => spec.clone(),
+				None => camera_in(&base_camera, &scene)?,
+			};
 			if !has_track {
 				let framed = match (frame_box, focus) {
 					(Some([min, max]), _) => Some((Vec3::from(min).min(Vec3::from(max)), Vec3::from(min).max(Vec3::from(max)))),
@@ -701,8 +1030,18 @@ pub fn run(
 			let camera = spec.place(bounds, preset.width.max(1), preset.height.max(1));
 			let aspect = preset.width.max(1) as f32 / preset.height.max(1) as f32;
 
-			let meshes = Meshes::load_cached(&scene.parts, &renderer.assets, &mut mesh_cache);
-			let analysis = Analysis::new_with_meshes(&scene, document, meshes, options, &HashMap::new());
+			if reuse == crate::scene::extract::Reuse::Off {
+				kept = Default::default();
+			}
+			let undrawn = super::undrawn(&scene, document);
+			let world_parts = scene.parts.len() + undrawn.parts.len();
+			let meshes = Meshes::load_for(&super::meshed_parts(&scene, &undrawn), &renderer.assets, &mut mesh_cache, &options.excluded_meshes);
+			pictures.add(document, &renderer.assets);
+			let screen = options.preset.as_ref().map(|_| preset.gui_size());
+			let mut analysis = Analysis::new_with_meshes(&scene, document, undrawn, meshes, &pictures, options, &HashMap::new(), screen, &mut kept);
+			if streams_set {
+				analysis.level.streams = None;
+			}
 			if frame_idx == 0 {
 				technology = analysis.technology;
 				first_scene_counts = analysis.scene_counts();
@@ -713,9 +1052,37 @@ pub fn run(
 				}
 			}
 			let frame_name = format!("frame-{frame_idx:04}");
-			let view_cost = analysis.view(&frame_name, &camera, aspect, options);
-			let owners = Owners::new(document, &scene, &analysis, lent_lighting);
-			let ids = InstanceIds::new(document);
+			let (view_cost, culler) = analysis.view_with_culler(&frame_name, &camera, aspect, options, tl.every_frame.then_some(&mut blocks));
+			let lamps = quality.per_pixel_lights && analysis.technology == FUTURE;
+			let current = desktop.then(|| {
+				let mut now = Moment::of(document, &scene, Some(&analysis), Some(&camera), aspect);
+				if lamps && !options.no_occlusion {
+					now.test_lamps(&culler);
+				}
+				now
+			});
+			let mut draws = view_cost.total.draws;
+			let mut passes = view_cost.passes.clone();
+			if passes.contains_key(&super::Pass::Particles)
+				&& let Some(alpha) = passes.get_mut(&super::Pass::Transparent)
+			{
+				let before = alpha.draws;
+				alpha.draws = before.saturating_add_signed(cloud_draws(&analysis, &camera, &culler, options));
+				draws = draws - before + alpha.draws;
+			}
+			let mut particles = view_cost.visible.particles;
+			let mut triangles = view_cost.total.triangles;
+			if let Some(expected) = expected_front(&analysis, &view_cost, &camera) {
+				for pass in [super::Pass::Transparent, super::Pass::Particles] {
+					if let Some(count) = passes.get_mut(&pass) {
+						triangles = triangles - count.triangles + 2 * expected;
+						count.triangles = 2 * expected;
+					}
+				}
+				particles = expected;
+			}
+			drop(culler);
+			let (owners, ids) = Owners::for_frame(document, &scene, &analysis, lent_lighting, &mut frame_paths);
 			let counted = if options.pixels {
 				let req = crate::render::ViewRequest {
 					width: analysis_w,
@@ -732,28 +1099,60 @@ pub fn run(
 				let shadows = attribute::sun_shadows(&scene, &quality);
 				let (images, _) = renderer.render_gated(&scene, std::slice::from_ref(&req), gpu)?;
 				let drawn: Vec<usize> = view_cost.drawn.iter().map(|(item, _, _)| *item as usize).collect();
-				images.first().and_then(|image| image.layers.as_ref()).map(|layers| pixels::view(&scene, &analysis, &drawn, &camera, layers, &quality, shadows))
+				images.first().and_then(|image| image.layers.as_ref()).map(|layers| pixels::view(&scene, &analysis, &drawn, &camera, layers, &quality, shadows, false))
 			} else {
 				None
 			};
-			let view_work = attribute::view(&scene, &analysis, &owners, &ids, &view_cost, &camera, counted.as_ref(), &preset, &quality);
+			let mut view_work = attribute::view(&scene, &analysis, &owners, ids, &view_cost, &camera, counted.as_ref(), &preset, &quality);
+			let mut stirred = None;
+			let motion = current.map(|now| {
+				let sun = attribute::sun_shadows(&scene, &quality) && matches!(analysis.technology, SHADOW_MAP | FUTURE);
+				// (the shadow maps tell what rests by the frames)
+				let clock = if tl.every_frame { (frame_idx + 1) as f32 * CLIENT_FRAME } else { t_f32 };
+				let motion = before.as_ref().map(|(at, before)| {
+					let set = resolved.changed_since(*at);
+					let mut motion = guis_changed(document, &set, |gui| {
+						let &(covers, _) = analysis.screen_areas.get(&gui)?;
+						Some(super::gui_content(document, gui, &super::Area::screen(preset.gui_size(), covers, &pictures), &set))
+					});
+					super::share_looks(&mut motion.screens, &analysis.screen_areas);
+					motion.changes.extend(now.changes(before, &set));
+					let Motion { moved, carried, clear_moves, shadows, lit, skylit, grid, .. } = now.since(before, &mut held, clock, sun, lamps);
+					Motion { moved, carried, clear_moves, shadows, lit, skylit, grid, ..motion }
+				}).unwrap_or_default();
+				last = Some((t_f32, now));
+				stirred = Some(attribute::add_motion(&mut view_work, &motion, &profile));
+				motion
+			});
 			let total = view_work.total.rounded();
 
 			frames.push(FrameCost {
 				frame: frame_idx,
 				time: t,
-				draws: view_cost.total.draws,
-				triangles: view_cost.total.triangles,
+				draws,
+				triangles,
+				passes,
 				parts: view_cost.visible.parts,
 				emitters: view_cost.visible.emitters,
-				particles: view_cost.visible.particles,
+				idle_emitters: view_cost.visible.idle_emitters,
+				particles,
 				particle_fill: round4(view_cost.visible.particle_fill),
 				beams: view_cost.visible.beams,
 				trails: view_cost.visible.trails,
+				movers: motion.as_ref().map(|motion| motion.moved.len() as u64),
+				carried: motion.as_ref().map(|motion| motion.carried.iter().map(|(_, pictures)| u64::from(*pictures)).sum()),
+				movers_shown: stirred.map(|(shown, _)| shown),
+				moving: stirred.map(|(_, moving)| moving),
+				shadow_maps: motion.as_ref().map(ShadowMaps::of),
+				light_grid: motion.as_ref().map(|motion| motion.grid),
+				changed: motion.as_ref().map(Changed::of),
+				work: desktop.then_some(total),
 				blended: total.blended,
 				blended_viewports: round4(total.blended / viewport_pixels),
 				gpu_units: total.gpu_units,
 				cpu_ms: total.cpu_ms,
+				loading_ms: None,
+				replay_work: tracks.as_ref().map(|counts| ReplayWork { tracks: counts[frame_idx], world_parts }),
 				gpu_ms: total.gpu_ms,
 				ms: total.ms,
 			});
@@ -835,7 +1234,8 @@ pub fn run(
 			}
 
 			if let Some(collector) = mem_collector.as_mut() {
-				collector.add_scene(&scene, &renderer.assets);
+				collector.add_scene(&scene, &measured);
+				collector.add_seen(t, &scene, &memory::seen(&scene, &analysis, [(&camera, (preset.width.max(1), preset.height.max(1)), &view_cost)]));
 			}
 			Ok(())
 		})();
@@ -843,11 +1243,32 @@ pub fn run(
 		step?;
 	}
 
-	let memory = mem_collector.map(|collector| {
+	drop(frame_paths);
+	let (memory, loading) = mem_collector.map(|collector| {
 		let loaded_meshes: HashMap<String, Arc<MeshStats>> = mesh_cache.into_iter().filter_map(|(k, v)| v.ok().map(|s| (k, s))).collect();
-		let mut tex_cache = TextureCache::default();
-		collector.finish(&loaded_meshes, &renderer.assets, &mut tex_cache)
-	});
+		collector.finish_timeline(&loaded_meshes, &measured)
+	}).unzip();
+	let (memory, loading) = (memory.filter(|_| options.memory), loading.filter(|_| desktop));
+	if let Some(loading) = &loading {
+		for frame in &mut frames {
+			let ms = loading.frame_ms(frame.time);
+			if ms > 0.0 {
+				frame.loading_ms = Some(ms);
+				frame.cpu_ms = round4(frame.cpu_ms + ms);
+				frame.ms = round4(frame.ms + ms);
+			}
+			if let Some(work) = frame.work.as_mut().filter(|_| loading.busies_card(frame.time)) {
+				// The measurement for a map arriving already includes the grid refresh.
+				let card = prices::DESKTOP_CARD;
+				let grid = card.grid_ms(&work.card);
+				work.card.loading = 1.0;
+				if let Some(gpu) = work.gpu_ms {
+					work.gpu_ms = Some(round4(gpu + (card.grid_ms(&work.card) - grid)));
+					frame.gpu_ms = work.gpu_ms;
+				}
+			}
+		}
+	}
 	if let Some(mem) = &memory {
 		for w in memory::missing_texture_warnings(mem) {
 			if !warnings.contains(&w) {
@@ -857,7 +1278,7 @@ pub fn run(
 	}
 
 	let uniform_dt = fps_opt.map(|fps| 1.0 / fps);
-	let summary = summarize_frames(&frames, uniform_dt, desktop);
+	let summary = summarize_frames(&frames, uniform_dt);
 
 	let looping = if !natural_info.looping_emitters.is_empty() {
 		let steady_at = round6(f64::from(natural_info.steady_state_at.unwrap_or(0.0)));
@@ -867,8 +1288,8 @@ pub fn run(
 		let climb_frames = climb_slice.len();
 		let steady_frames = steady_slice.len();
 		let steady_state_reached = steady_frames > 0;
-		let climb = (!climb_slice.is_empty()).then(|| summarize_frames(&climb_slice, uniform_dt, desktop));
-		let steady_state = (!steady_slice.is_empty()).then(|| summarize_frames(&steady_slice, uniform_dt, desktop));
+		let climb = (!climb_slice.is_empty()).then(|| summarize_frames(&climb_slice, uniform_dt));
+		let steady_state = (!steady_slice.is_empty()).then(|| summarize_frames(&steady_slice, uniform_dt));
 		let warning = if !steady_state_reached {
 			let last_t = frames.last().map(|f| f.time).unwrap_or(start);
 			let suggested = round4((steady_at + 1.0 - start).max(steady_at + 1.0));
@@ -1006,6 +1427,7 @@ pub fn run(
 		looping,
 		pixels_counted: options.pixels,
 		memory: memory.clone(),
+		loading,
 		budget,
 		summary,
 		top_instances,
@@ -1083,6 +1505,14 @@ pub fn run(
 	})
 }
 
+/// A desktop timeline's GPU work in words: the card's ms where pixels were counted.
+fn gpu_line(summary: &TimelineSummary) -> String {
+	match &summary.gpu_ms {
+		Some(gpu) => format!("GPU beside it: mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s", gpu.mean, gpu.p95, gpu.peak, gpu.peak_time),
+		None => format!("GPU: mean {:.2} / peak {:.2} gpuUnits (gpuMs: null, no pixels counted)", summary.gpu_units.mean, summary.gpu_units.peak),
+	}
+}
+
 fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_over_budget: bool) -> Vec<String> {
 	let mut lines = Vec::new();
 	let quality_label = match report.quality.client_level {
@@ -1114,10 +1544,10 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 				));
 			} else {
 				lines.push(format!(
-					"steady-state desktop CPU frame time (t>={:.2}s, {} frames): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); GPU uncalibrated (mean {:.2} / peak {:.2} gpuUnits, gpuMs: null)",
-					looping.steady_state_at, looping.steady_frames, steady.ms.mean, steady.ms.p95, steady.ms.peak, steady.ms.peak_time, steady.ms.peak_frame, steady.gpu_units.mean, steady.gpu_units.peak
+					"steady-state desktop CPU frame time (t>={:.2}s, {} frames): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); {}",
+					looping.steady_state_at, looping.steady_frames, steady.ms.mean, steady.ms.p95, steady.ms.peak, steady.ms.peak_time, steady.ms.peak_frame, gpu_line(steady)
 				));
-				lines.push("fidelity: desktop CPU ms is estimated from one reference PC ratio (1/2.224); desktop GPU ms is uncalibrated (gpuMs = null)".into());
+				lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and twelve recordings (3.2 % off a view and 3.1 % off half a second of a recording at the median, 4.1 % and 4.8 % where the map or recording is left out of the fit); desktop GPU ms is one fast desktop card's at full clock (4.7 % off a view on average, 13 % off a recording) and is not in ms".into());
 			}
 			lines.push(format!(
 				"steady-state counts: draws mean {:.1} / peak {:.0} (t={:.3}s); triangles mean {:.0}k / peak {:.0}k; particles mean {:.1} / peak {:.0}; blended mean {:.2} / peak {:.2} vp",
@@ -1162,10 +1592,10 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 				));
 			} else {
 				lines.push(format!(
-					"desktop CPU frame time (climb-only, before steady state): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); GPU uncalibrated (mean {:.2} / peak {:.2} gpuUnits, gpuMs: null)",
-					s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, s.gpu_units.mean, s.gpu_units.peak
+					"desktop CPU frame time (climb-only, before steady state): mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); {}",
+					s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, gpu_line(s)
 				));
-				lines.push("fidelity: desktop CPU ms is estimated from one reference PC ratio (1/2.224); desktop GPU ms is uncalibrated (gpuMs = null)".into());
+				lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and twelve recordings (3.2 % off a view and 3.1 % off half a second of a recording at the median, 4.1 % and 4.8 % where the map or recording is left out of the fit); desktop GPU ms is one fast desktop card's at full clock (4.7 % off a view on average, 13 % off a recording) and is not in ms".into());
 			}
 			lines.push(format!(
 				"counts (climb-only, before steady state): draws mean {:.1} / peak {:.0} (t={:.3}s); triangles mean {:.0}k / peak {:.0}k; particles mean {:.1} / peak {:.0}; blended mean {:.2} / peak {:.2} vp",
@@ -1188,10 +1618,10 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 			));
 		} else {
 			lines.push(format!(
-				"desktop CPU frame time: mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); GPU uncalibrated (mean {:.2} / peak {:.2} gpuUnits, gpuMs: null)",
-				s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, s.gpu_units.mean, s.gpu_units.peak
+				"desktop CPU frame time: mean {:.2} ms, p95 {:.2} ms, peak {:.2} ms at t={:.3}s (frame {}); {}",
+				s.ms.mean, s.ms.p95, s.ms.peak, s.ms.peak_time, s.ms.peak_frame, gpu_line(s)
 			));
-			lines.push("fidelity: desktop CPU ms is estimated from one reference PC ratio (1/2.224); desktop GPU ms is uncalibrated (gpuMs = null)".into());
+			lines.push("fidelity: desktop CPU ms is the render CPU time of one desktop PC's client, fitted to 77 views and twelve recordings (3.2 % off a view and 3.1 % off half a second of a recording at the median, 4.1 % and 4.8 % where the map or recording is left out of the fit); desktop GPU ms is one fast desktop card's at full clock (4.7 % off a view on average, 13 % off a recording) and is not in ms".into());
 		}
 		lines.push(format!(
 			"counts: draws mean {:.1} / peak {:.0} (t={:.3}s); triangles mean {:.0}k / peak {:.0}k; particles mean {:.1} / peak {:.0}; blended mean {:.2} / peak {:.2} vp",
@@ -1205,14 +1635,18 @@ fn format_lines(report: &TimelineReport, desktop: bool, top_shown: usize, fail_o
 		if report.offscreen_emitters.rule == "all-running" {
 			"worst-case flag active: emitters out of view still emit and age, unlike Roblox client"
 		} else {
-			"emitters out of view neither emit nor age, matching Roblox client; --all-emitters-running for worst case"
+			"emitters out of view give no particles, matching Roblox client; --all-emitters-running for worst case"
 		}
 	));
 	if let Some(memory) = &report.memory {
 		lines.push(memory::summary_line(memory, !desktop));
+		lines.extend(memory::client_line(memory).filter(|_| desktop));
 		for warning in memory::missing_texture_warnings(memory) {
 			lines.push(format!("warning: {warning}"));
 		}
+	}
+	if let Some(loading) = &report.loading {
+		lines.extend(loading::lines(loading));
 	}
 	if let Some(budget) = &report.budget {
 		let verdict = if budget.over { "OVER" } else { "PASS" };
@@ -1351,6 +1785,18 @@ pub fn compare_timelines(after: &serde_json::Value, before_dir: &Path) -> Result
 			String::new()
 		};
 		lines.push(format!("  memory ({tag} est GPU upper bound): {ba:.2} -> {aa:.2} MB{pct}{caveat}"));
+		if desktop && b_mem.get("client").is_some() && a_mem.get("client").is_some() {
+			let of = |ptr: &str| format!("{:.1} -> {:.1}", mb(b_mem, ptr), mb(a_mem, ptr));
+			lines.push(format!("  client textures (estimate): {} MB for the views, {} MB loaded whole", of("/client/seenBytes"), of("/client/worldBytes")));
+		}
+	}
+	let again = |root: &serde_json::Value| {
+		let returns = root.pointer("/loading/returns")?.as_array()?;
+		let sum = |field: &str| returns.iter().filter_map(|back| back[field].as_f64()).sum::<f64>();
+		Some((returns.len(), sum("bytes") / (1024.0 * 1024.0), sum("cpuMs")))
+	};
+	if let (Some((b_count, b_mb, b_ms)), Some((a_count, a_mb, a_ms))) = (again(&before), again(after)) {
+		lines.push(format!("  loading again: {b_count} -> {a_count} times, {b_mb:.1} -> {a_mb:.1} MB, about {b_ms:.0} -> {a_ms:.0} ms of render CPU"));
 	}
 	Ok(lines)
 }
@@ -1364,6 +1810,85 @@ mod tests {
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::NumberRange;
 
+	#[test]
+	fn a_clipped_volume_rounds_after_adding_the_visible_populations() {
+		// Two opaque boxes and a sampled 129 in front cost 540 triangles.
+		// Client 0.751 drew 504. The integrated populations total 121.8551.
+		let mut pop = crate::render::particles::FrontPopulation { mean: 121.8551, by_position: 28.9904, by_life: 5.2364, clipped_volume: true };
+		let n = front_count(&pop).unwrap();
+		assert_eq!(n, 122);
+		let triangles = 24 + 4 * n;
+		assert_eq!(triangles, 512);
+		assert!(triangles.abs_diff(504) * 20 <= 504);
+		pop.by_life = pop.by_position;
+		assert_eq!(front_count(&pop), None);
+		pop.by_life = 0.0;
+		pop.clipped_volume = false;
+		assert_eq!(front_count(&pop), None);
+	}
+
+	#[test]
+	fn sparse_sphere_draws_are_rounded_across_emitters() {
+		// Client 0.751 drew 81. Six particles in each of three volumes, 2, 2 and 1
+		// ahead of the eye in the sample. Their three pairs of draws made the estimate 86.
+		let half = Vec3::new(210.0, 108.395, 322.525);
+		let look = Vec3::new(-0.28036, -0.01349, 0.9598);
+		let share = crate::render::particles::sphere_front_share(half, look, 185.502);
+		let delta = 3.0 * cloud_draw_change(share, 6, true);
+		assert!((delta + 3.3213).abs() < 0.01);
+		let predicted = 86u64.saturating_add_signed(delta.round() as i64);
+		assert_eq!(predicted, 83);
+		assert!(20 * predicted.abs_diff(81) <= 81);
+		assert_eq!(crate::render::particles::sphere_front_share(half, Vec3::Z, 400.0), 0.0);
+		assert_eq!(cloud_draw_change(0.0, 27, false), 0.0);
+		assert_eq!(cloud_draw_change(1.0, 1, false), 2.0);
+		assert_eq!(cloud_draw_change(1.0, 1, true), 0.0);
+	}
+
+	#[test]
+	fn replay_counts_advancing_tracks_once_per_update() {
+		let key = |at, x| MotionKey { at, cframe: vec![x, 0.0, 0.0], ..Default::default() };
+		let motion = Motion { keys: vec![key(0.0, 0.0), key(0.1, 1.0), key(0.2, 2.0), key(0.3, 2.0), key(0.4, 3.0)], ..Default::default() };
+		let times = [0.0_f64, 0.2, 0.2, 0.3, 0.4, 0.5];
+		let mut playback = Playback { play: true, motion: vec![motion], frames: Some(times.map(|t| t as f32).to_vec()), ..Default::default() };
+		assert!(recorded_grid(&playback, &times));
+		assert_eq!(changing_tracks(&playback, &times), [0, 1, 0, 0, 1, 0]);
+		assert!(!recorded_grid(&playback, &times[1..]));
+		playback.frames.as_mut().unwrap()[2] -= 0.000002;
+		assert!(!recorded_grid(&playback, &times), "a reversed update is never a rounding difference");
+		playback.frames = Some(times.map(|t| t as f32).to_vec());
+		playback.motion[0].keys.reverse();
+		assert!(!recorded_grid(&playback, &times));
+	}
+
+	#[test]
+	fn replay_work_matches_the_segments_touched_between_updates() {
+		let key = |(at, x)| MotionKey { at, cframe: vec![x, 0.0, 0.0], ..Default::default() };
+		let motion = |keys: &[(f32, f32)]| Motion { keys: keys.iter().copied().map(key).collect(), ..Default::default() };
+		let playback = Playback {
+			play: true,
+			motion: vec![
+				motion(&[(0.0, 1.0), (0.25, 2.0), (0.5, 1.0), (0.75, 1.0), (1.0, 3.0)]),
+				motion(&[(0.25, 0.0), (0.25, 3.0), (1.25, 5.0)]),
+				motion(&[(0.0, 0.0), (0.125, 1.0), (0.375, 0.0)]),
+				motion(&[(0.625, 42.0)]),
+			],
+			..Default::default()
+		};
+		for grid in [&[0.0, 0.5, 0.75, 1.0, 1.5][..], &[0.25, 0.25, 0.5, 0.625, 0.75, 0.75, 1.0], &[0.375, 1.25]] {
+			assert!(!recorded_grid(&playback, grid), "a synthesized grid cannot establish the recording clock");
+			let mut want = vec![0];
+			for pair in grid.windows(2) {
+				let (l, r) = (pair[0] as f32, pair[1] as f32);
+				let moved = |m: &&Motion| l < r && m.keys.windows(2).any(|p| {
+					p[0].at < p[1].at && p[0].at < r && p[1].at > l && p[0].cframe != p[1].cframe
+				});
+				want.push(playback.motion.iter().filter(moved).count());
+			}
+			assert_eq!(changing_tracks(&playback, grid), want);
+		}
+	}
+
 	fn make_test_renderer(state: &Path) -> Renderer {
 		let gpu = crate::render::test_gpu();
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state) });
@@ -1371,10 +1896,7 @@ mod tests {
 	}
 
 	fn look_at_cframe(eye: Vec3, target: Vec3) -> [f32; 12] {
-		let back = (eye - target).normalize();
-		let right = Vec3::Y.cross(back).normalize();
-		let up = back.cross(right);
-		[eye.x, eye.y, eye.z, right.x, up.x, back.x, right.y, up.y, back.y, right.z, up.z, back.z]
+		CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov: 70.0 }.place(None, 1, 1).cframe_components()
 	}
 
 	fn build_dynamic_scene() -> (Document, Playback) {
@@ -1444,7 +1966,7 @@ mod tests {
 		let cf0 = look_at_cframe(Vec3::new(0.0, 8.0, 22.0), Vec3::new(0.0, 2.0, 0.0));
 		let cf1 = look_at_cframe(Vec3::new(5.0, 10.0, 18.0), Vec3::new(0.0, 2.0, 0.0));
 		let track = vec![CameraKey { at: 0.0, cframe: cf0, fov: 70.0 }, CameraKey { at: 0.3, cframe: cf1, fov: 70.0 }];
-		let tl_opts = TimelineOptions { start: 0.0, duration: Some(0.6), auto_duration: false, fps: 10.0, times: None, camera_track: Some(track.clone()), keep_default_camera: false, all_emitters_running: false };
+		let tl_opts = TimelineOptions { start: 0.0, duration: Some(0.6), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: Some(track.clone()), keep_default_camera: false, all_emitters_running: false };
 		let cost_opts = CostOptions { attribute: true, pixels: true, preset: Some("phone".into()), no_images: true, ..Default::default() };
 		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 2532, height: 1170, ..Default::default() } }];
 
@@ -1452,8 +1974,8 @@ mod tests {
 		let out1 = temp.join("tl1");
 		std::fs::create_dir_all(&out0).unwrap();
 		std::fs::create_dir_all(&out1).unwrap();
-		run(&renderer, &mut doc, Some(&playback), &cost_opts, &tl_opts, &views, None, None, &out0, None, "test.rbxm", false, &|_| Ok(())).unwrap();
-		run(&renderer, &mut doc, Some(&playback), &cost_opts, &tl_opts, &views, None, None, &out1, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(playback.clone()), &cost_opts, &tl_opts, &views, None, None, &out0, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(playback.clone()), &cost_opts, &tl_opts, &views, None, None, &out1, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 
 		// Determinism: byte-identical timeline.json and analysis.txt across repeats.
 		assert_eq!(std::fs::read(out0.join("timeline.json")).unwrap(), std::fs::read(out1.join("timeline.json")).unwrap());
@@ -1488,6 +2010,7 @@ mod tests {
 			let sv = &sreport.views[0];
 			assert_eq!(frames[fi]["draws"].as_u64().unwrap(), sv.total.draws, "frame {fi} draws");
 			assert_eq!(frames[fi]["triangles"].as_u64().unwrap(), sv.total.triangles, "frame {fi} tris");
+			assert_eq!(frames[fi]["passes"], serde_json::to_value(&sv.passes).unwrap(), "frame {fi} passes");
 			assert_eq!(frames[fi]["particles"].as_u64().unwrap(), sv.visible.particles, "frame {fi} particles");
 			assert_eq!(frames[fi]["beams"].as_u64().unwrap(), sv.visible.beams, "frame {fi} beams");
 			assert_eq!(frames[fi]["trails"].as_u64().unwrap(), sv.visible.trails, "frame {fi} trails");
@@ -1504,35 +2027,31 @@ mod tests {
 	fn timeline_auto_duration_respects_tail_and_caps_infinite_loops() {
 		let (doc, pb) = build_dynamic_scene();
 		// Burst emit at 0.1 + 0.5 lifetime = 0.6; motion ends at 0.6; Beam ends at 0.5 -> natural_end == 0.6.
-		let end = pb.natural_end(&doc);
+		let end = pb.natural_end_info(&doc).seconds;
 		assert!((end - 0.6).abs() < 1e-4, "expected 0.6, got {end}");
-
-		// Empty playback falls back to 2.0 s.
-		let empty = Playback::default();
-		assert!((empty.natural_end(&doc) - 2.0).abs() < 1e-4);
 
 		// Infinite tween repeatCount = -1 is bounded to 1 cycle and capped at 120 s.
 		let inf = Playback {
 			tweens: vec![Tween { target: "Root.FadeBox".into(), property: "Transparency".into(), at: 0.0, duration: 1.5, repeat_count: -1, reverses: true, to: Some(serde_json::json!(0.0)), ..Default::default() }],
 			..Default::default()
 		};
-		assert!((inf.natural_end(&doc) - 3.0).abs() < 1e-4);
+		assert!((inf.natural_end_info(&doc).seconds - 3.0).abs() < 1e-4);
 	}
 
 	#[test]
-	fn timeline_desktop_refuses_gpu_ms_and_honest_memory_is_opt_in() {
+	fn timeline_desktop_without_pixels_gives_no_gpu_ms_and_honest_memory_is_opt_in() {
 		let temp = std::env::temp_dir().join(format!("r-object-timeline-desk-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&temp);
 		std::fs::create_dir_all(&temp).unwrap();
 		let renderer = make_test_renderer(&temp.join("cache"));
 		let (mut doc, playback) = build_dynamic_scene();
 
-		let tl_opts = TimelineOptions { start: 0.0, duration: Some(0.3), auto_duration: false, fps: 10.0, times: None, camera_track: None, keep_default_camera: false, all_emitters_running: false };
+		let tl_opts = TimelineOptions { start: 0.0, duration: Some(0.3), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: None, keep_default_camera: false, all_emitters_running: false };
 		let views = vec![NamedView {
 			name: "render".into(),
 			view: crate::render::ViewRequest {
-				width: 1920,
-				height: 1080,
+				width: 1280,
+				height: 720,
 				camera: CameraSpec::LookAt { eye: [0.0, 8.0, 22.0], target: [0.0, 2.0, 0.0], fov: 70.0 },
 				..Default::default()
 			},
@@ -1542,11 +2061,14 @@ mod tests {
 		let out_desk = temp.join("desk");
 		std::fs::create_dir_all(&out_desk).unwrap();
 		let desk_opts = CostOptions { attribute: true, pixels: false, preset: Some("desktop".into()), no_images: true, memory: false, ..Default::default() };
-		run(&renderer, &mut doc, Some(&playback), &desk_opts, &tl_opts, &views, None, None, &out_desk, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(playback.clone()), &desk_opts, &tl_opts, &views, None, None, &out_desk, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let tl_str = std::fs::read_to_string(out_desk.join("timeline.json")).unwrap();
 		let txt_str = std::fs::read_to_string(out_desk.join("analysis.txt")).unwrap();
 		let tl_val: serde_json::Value = serde_json::from_str(&tl_str).unwrap();
+		assert_eq!(tl_val["preset"]["width"], 1280);
+		assert_eq!(tl_val["preset"]["height"], 720);
 		assert!(tl_val.get("memory").is_none());
+		assert!(tl_val["frames"].as_array().unwrap().iter().all(|f| f.get("replayWork").is_none()));
 		assert!(tl_val["summary"]["gpuMs"].is_null());
 		assert!(tl_val["frames"].as_array().unwrap().iter().all(|f| f["gpuMs"].is_null()));
 		assert!(!txt_str.to_ascii_lowercase().contains("phone"), "desktop analysis.txt must not mention phone:\n{txt_str}");
@@ -1555,7 +2077,7 @@ mod tests {
 		let out_mem = temp.join("desk_mem");
 		std::fs::create_dir_all(&out_mem).unwrap();
 		let mem_opts = CostOptions { memory: true, ..desk_opts };
-		run(&renderer, &mut doc, Some(&playback), &mem_opts, &tl_opts, &views, None, None, &out_mem, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(playback.clone()), &mem_opts, &tl_opts, &views, None, None, &out_mem, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let mem_str = std::fs::read_to_string(out_mem.join("timeline.json")).unwrap();
 		let mem_val: serde_json::Value = serde_json::from_str(&mem_str).unwrap();
 		assert_eq!(mem_val["memory"]["kind"].as_str(), Some("upper-bound-estimate"));
@@ -1604,10 +2126,10 @@ mod tests {
 		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 1280, height: 720, ..Default::default() } }];
 		let cost_opts = CostOptions { attribute: true, pixels: false, no_images: true, ..Default::default() };
 
-		// Default: emitters out of the camera's view stand still; BehindStream starts from 0 at t=2.0.
+		// Default: emitters out of the camera's view give no particles; BehindStream starts from 0 at t=2.0.
 		let out_default = temp.join("default");
 		std::fs::create_dir_all(&out_default).unwrap();
-		let tl_default = TimelineOptions { start: 0.0, duration: Some(3.2), auto_duration: false, fps: 10.0, times: None, camera_track: Some(track.clone()), keep_default_camera: false, all_emitters_running: false };
+		let tl_default = TimelineOptions { start: 0.0, duration: Some(3.2), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: Some(track.clone()), keep_default_camera: false, all_emitters_running: false };
 		run(&renderer, &mut doc, None, &cost_opts, &tl_default, &views, None, None, &out_default, None, "offscreen.rbxmx", false, &|_| Ok(())).unwrap();
 		let j_def: serde_json::Value = serde_json::from_slice(&std::fs::read(out_default.join("timeline.json")).unwrap()).unwrap();
 		let t_def = std::fs::read_to_string(out_default.join("analysis.txt")).unwrap();
@@ -1665,6 +2187,7 @@ mod tests {
 			auto_duration: false,
 			fps: 10.0,
 			times: Some(vec![10.0, 10.5, 11.0, 11.5, 12.0, 12.5]),
+			every_frame: false,
 			camera_track: Some(stream_track),
 			keep_default_camera: false,
 			all_emitters_running: false,
@@ -1756,8 +2279,8 @@ mod tests {
 		// 1) --duration auto on endless + burst: reaches steady state, separates climb vs steady (~30 particles headline).
 		let out_auto = temp.join("auto");
 		std::fs::create_dir_all(&out_auto).unwrap();
-		let tl_auto = TimelineOptions { start: 0.0, duration: None, auto_duration: true, fps: 10.0, times: None, camera_track: None, keep_default_camera: false, all_emitters_running: false };
-		run(&renderer, &mut doc, Some(&pb_with_burst), &cost_opts, &tl_auto, &views, None, None, &out_auto, None, "looping.rbxmx", false, &|_| Ok(())).unwrap();
+		let tl_auto = TimelineOptions { start: 0.0, duration: None, auto_duration: true, fps: 10.0, times: None, every_frame: false, camera_track: None, keep_default_camera: false, all_emitters_running: false };
+		run(&renderer, &mut doc, Some(pb_with_burst.clone()), &cost_opts, &tl_auto, &views, None, None, &out_auto, None, "looping.rbxmx", false, &|_| Ok(())).unwrap();
 		let j_auto: serde_json::Value = serde_json::from_slice(&std::fs::read(out_auto.join("timeline.json")).unwrap()).unwrap();
 		let t_auto = std::fs::read_to_string(out_auto.join("analysis.txt")).unwrap();
 		assert_eq!(j_auto["durationSource"]["mode"], "auto");
@@ -1779,7 +2302,7 @@ mod tests {
 		// 2) Short explicit --duration 1.0 (last sample t=0.9 < 1.5): steady state NOT reached + clear WARNING line.
 		let out_short = temp.join("short");
 		std::fs::create_dir_all(&out_short).unwrap();
-		let tl_short = TimelineOptions { start: 0.0, duration: Some(1.0), auto_duration: false, fps: 10.0, times: None, camera_track: None, keep_default_camera: false, all_emitters_running: false };
+		let tl_short = TimelineOptions { start: 0.0, duration: Some(1.0), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: None, keep_default_camera: false, all_emitters_running: false };
 		run(&renderer, &mut doc, None, &cost_opts, &tl_short, &views, None, None, &out_short, None, "looping.rbxmx", false, &|_| Ok(())).unwrap();
 		let j_short: serde_json::Value = serde_json::from_slice(&std::fs::read(out_short.join("timeline.json")).unwrap()).unwrap();
 		let t_short = std::fs::read_to_string(out_short.join("analysis.txt")).unwrap();
@@ -1795,7 +2318,7 @@ mod tests {
 		// 3) --start 1.5 --duration 1.0: skips climb completely, starts directly in steady state.
 		let out_start = temp.join("start_steady");
 		std::fs::create_dir_all(&out_start).unwrap();
-		let tl_start = TimelineOptions { start: 1.5, duration: Some(1.0), auto_duration: false, fps: 10.0, times: None, camera_track: None, keep_default_camera: false, all_emitters_running: false };
+		let tl_start = TimelineOptions { start: 1.5, duration: Some(1.0), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: None, keep_default_camera: false, all_emitters_running: false };
 		run(&renderer, &mut doc, None, &cost_opts, &tl_start, &views, None, None, &out_start, None, "looping.rbxmx", false, &|_| Ok(())).unwrap();
 		let j_start: serde_json::Value = serde_json::from_slice(&std::fs::read(out_start.join("timeline.json")).unwrap()).unwrap();
 		assert_eq!(j_start["looping"]["steadyStateReached"], true);
@@ -1847,13 +2370,13 @@ mod tests {
 				..Default::default()
 			},
 		}];
-		let tl_opts = TimelineOptions { start: 0.0, duration: None, auto_duration: true, fps: 10.0, times: None, camera_track: None, keep_default_camera: false, all_emitters_running: false };
+		let tl_opts = TimelineOptions { start: 0.0, duration: None, auto_duration: true, fps: 10.0, times: None, every_frame: false, camera_track: None, keep_default_camera: false, all_emitters_running: false };
 
 		// 1) Generous budget passes cleanly (over_budget == 0).
 		let out_pass = temp.join("pass");
 		std::fs::create_dir_all(&out_pass).unwrap();
 		let pass_opts = CostOptions { attribute: true, pixels: false, no_images: true, budget: Some("draws=500,triangles=500k,ms=50".into()), fail_over_budget: true, ..Default::default() };
-		let rep_pass = run(&renderer, &mut doc, Some(&pb), &pass_opts, &tl_opts, &views, None, None, &out_pass, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
+		let rep_pass = run(&renderer, &mut doc, Some(pb.clone()), &pass_opts, &tl_opts, &views, None, None, &out_pass, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
 		assert_eq!(rep_pass.over_budget, 0);
 		let j_pass: serde_json::Value = serde_json::from_slice(&std::fs::read(out_pass.join("timeline.json")).unwrap()).unwrap();
 		let t_pass = std::fs::read_to_string(out_pass.join("analysis.txt")).unwrap();
@@ -1867,7 +2390,7 @@ mod tests {
 		let out_fail = temp.join("fail");
 		std::fs::create_dir_all(&out_fail).unwrap();
 		let fail_opts = CostOptions { attribute: true, pixels: false, no_images: true, budget: Some("draws=1".into()), fail_over_budget: true, ..Default::default() };
-		let rep_fail = run(&renderer, &mut doc, Some(&pb), &fail_opts, &tl_opts, &views, None, None, &out_fail, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
+		let rep_fail = run(&renderer, &mut doc, Some(pb.clone()), &fail_opts, &tl_opts, &views, None, None, &out_fail, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
 		assert!(rep_fail.over_budget > 0, "over-budget timeline must set CostReport.over_budget > 0");
 		let j_fail: serde_json::Value = serde_json::from_slice(&std::fs::read(out_fail.join("timeline.json")).unwrap()).unwrap();
 		let t_fail = std::fs::read_to_string(out_fail.join("analysis.txt")).unwrap();
@@ -1887,7 +2410,7 @@ mod tests {
 		let out_worst = temp.join("worst_only");
 		std::fs::create_dir_all(&out_worst).unwrap();
 		let worst_opts = CostOptions { attribute: true, pixels: false, no_images: true, budget: Some(format!("draws={mid}")), fail_over_budget: true, ..Default::default() };
-		let rep_worst = run(&renderer, &mut doc, Some(&pb), &worst_opts, &tl_opts, &views, None, None, &out_worst, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
+		let rep_worst = run(&renderer, &mut doc, Some(pb.clone()), &worst_opts, &tl_opts, &views, None, None, &out_worst, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
 		assert!(rep_worst.over_budget > 0);
 		let j_worst: serde_json::Value = serde_json::from_slice(&std::fs::read(out_worst.join("timeline.json")).unwrap()).unwrap();
 		assert!(!j_worst["budget"]["worstFrame"]["over"].as_array().unwrap().is_empty());
@@ -1896,12 +2419,53 @@ mod tests {
 		// 4) Short duration before steady state labels budget mean check as climbMean.
 		let out_climb = temp.join("climb_mean");
 		std::fs::create_dir_all(&out_climb).unwrap();
-		let tl_short = TimelineOptions { start: 0.0, duration: Some(0.5), auto_duration: false, fps: 10.0, times: None, camera_track: None, keep_default_camera: false, all_emitters_running: false };
+		let tl_short = TimelineOptions { start: 0.0, duration: Some(0.5), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: None, keep_default_camera: false, all_emitters_running: false };
 		run(&renderer, &mut doc, None, &fail_opts, &tl_short, &views, None, None, &out_climb, None, "budget.rbxmx", false, &|_| Ok(())).unwrap();
 		let j_climb: serde_json::Value = serde_json::from_slice(&std::fs::read(out_climb.join("timeline.json")).unwrap()).unwrap();
 		let t_climb = std::fs::read_to_string(out_climb.join("analysis.txt")).unwrap();
 		assert_eq!(j_climb["budget"]["meanKind"], "climbMean");
 		assert!(t_climb.contains("climb-only mean (before steady state): OVER"));
+		let _ = std::fs::remove_dir_all(&temp);
+	}
+
+	#[test]
+	fn every_frame_is_compared_with_the_one_given_before() {
+		let temp = std::env::temp_dir().join(format!("r-object-timeline-every-frame-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&temp);
+		std::fs::create_dir_all(&temp).unwrap();
+		let renderer = make_test_renderer(&temp.join("cache"));
+		let (mut doc, pb) = build_dynamic_scene();
+		let mover = doc.dom.descendants().find(|instance| instance.name == "Mover").unwrap().referent();
+		doc.dom.insert(mover, InstanceBuilder::new("Decal"));
+		let camera = CameraSpec::LookAt { eye: [0.0, 8.0, 22.0], target: [0.0, 2.0, 0.0], fov: 70.0 };
+		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 1280, height: 720, camera, ..Default::default() } }];
+		let options = CostOptions { attribute: true, pixels: false, no_images: true, preset: Some("desktop".into()), ..Default::default() };
+		let mut movers = |every_frame: bool| {
+			let timeline = TimelineOptions { times: Some(vec![0.0, 1.0, 2.0]), every_frame, ..Default::default() };
+			run(&renderer, &mut doc, Some(pb.clone()), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+			let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+			told["frames"].as_array().unwrap().iter().skip(1).map(|frame| ["movers", "carried"].map(|count| frame[count].as_u64().unwrap())).collect::<Vec<_>>()
+		};
+		assert_eq!(movers(false), [[0, 0]; 2], "all had come to rest a sixtieth of a second before");
+		assert_eq!(movers(true), [[2, 1], [0, 0]], "the mover with its picture and the box that fades did between the first two");
+		// A cut between the first two supplied frames, with everything else at rest. The two empty views differ by just the grid.
+		let key = |at, x| crate::video::CameraKey { at, cframe: [x, 2.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0 };
+		let timeline = TimelineOptions {
+			times: Some(vec![0.0, 1.0, 2.0]),
+			every_frame: true,
+			camera_track: Some(vec![key(0.0, 4096.0), key(1.0, 8192.0), key(2.0, 8192.0)]),
+			..Default::default()
+		};
+		let options = CostOptions { pixels: true, ..options };
+		run(&renderer, &mut doc, None, &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+		let frames = told["frames"].as_array().unwrap();
+		assert_eq!(frames[0]["lightGrid"]["made"], 0);
+		for frame in &frames[1..] {
+			assert_eq!(frame["lightGrid"]["made"], 4);
+			assert_eq!(frame["work"]["card"]["gridMade"], 4.0);
+			assert!((frame["gpuMs"].as_f64().unwrap() - frames[0]["gpuMs"].as_f64().unwrap() - 0.21).abs() < 0.0002);
+		}
 		let _ = std::fs::remove_dir_all(&temp);
 	}
 
@@ -1922,13 +2486,13 @@ mod tests {
 				..Default::default()
 			},
 		}];
-		let tl_opts = TimelineOptions { start: 0.0, duration: Some(0.5), auto_duration: false, fps: 10.0, times: None, camera_track: None, keep_default_camera: false, all_emitters_running: false };
+		let tl_opts = TimelineOptions { start: 0.0, duration: Some(0.5), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: None, keep_default_camera: false, all_emitters_running: false };
 
 		// --explain + --top honoured.
 		let out_a = temp.join("before");
 		std::fs::create_dir_all(&out_a).unwrap();
 		let opts_a = CostOptions { attribute: true, pixels: false, no_images: true, top: Some(1), explain: vec!["Root.Mover".into()], ..Default::default() };
-		run(&renderer, &mut doc, Some(&pb), &opts_a, &tl_opts, &views, None, None, &out_a, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(pb.clone()), &opts_a, &tl_opts, &views, None, None, &out_a, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let j_a: serde_json::Value = serde_json::from_slice(&std::fs::read(out_a.join("timeline.json")).unwrap()).unwrap();
 		let t_a = std::fs::read_to_string(out_a.join("analysis.txt")).unwrap();
 		assert_eq!(j_a["topInstances"].as_array().unwrap().len(), 1, "--top 1 must cap topInstances");
@@ -1943,7 +2507,7 @@ mod tests {
 		let out_bad = temp.join("bad_explain");
 		std::fs::create_dir_all(&out_bad).unwrap();
 		let opts_bad = CostOptions { attribute: true, pixels: false, no_images: true, explain: vec!["Root.DoesNotExist".into()], ..Default::default() };
-		assert!(run(&renderer, &mut doc, Some(&pb), &opts_bad, &tl_opts, &views, None, None, &out_bad, None, "test.rbxm", false, &|_| Ok(())).is_err());
+		assert!(run(&renderer, &mut doc, Some(pb.clone()), &opts_bad, &tl_opts, &views, None, None, &out_bad, None, "test.rbxm", false, &|_| Ok(())).is_err());
 
 		// --compare compares two timeline runs and warns on rule/preset changes.
 		let out_b = temp.join("after");
@@ -1952,7 +2516,7 @@ mod tests {
 		pb_smaller.actions[0].emit = Some(Emit::Count(5));
 		let tl_b = TimelineOptions { all_emitters_running: true, ..tl_opts.clone() };
 		let opts_b = CostOptions { attribute: true, pixels: false, no_images: true, ..Default::default() };
-		run(&renderer, &mut doc, Some(&pb_smaller), &opts_b, &tl_b, &views, None, None, &out_b, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(pb_smaller.clone()), &opts_b, &tl_b, &views, None, None, &out_b, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 		let j_b: serde_json::Value = serde_json::from_slice(&std::fs::read(out_b.join("timeline.json")).unwrap()).unwrap();
 		let cmp_lines = compare_timelines(&j_b, &out_a).unwrap();
 		let cmp_text = cmp_lines.join("\n");
@@ -1978,6 +2542,86 @@ mod tests {
 			let err = validate_options(&o, &t, vc).expect_err(&format!("expected refusal containing {expected}"));
 			assert!(err.to_string().contains(expected), "expected {expected} in {err}");
 		}
+		let _ = std::fs::remove_dir_all(&temp);
+	}
+
+	/// Listing every frame must step the emitter just like supplying the same frames in the recording.
+	/// A report without pixels is the same to the byte from the device that draws nothing, and one with pixels is refused there.
+	#[test]
+	fn a_report_without_pixels_needs_no_gpu() {
+		let temp = std::env::temp_dir().join(format!("r-object-counting-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(temp.join("state")) });
+		let counting = Renderer::new(Arc::new(crate::render::Gpu::counting().unwrap()), assets).unwrap();
+		let drawing = make_test_renderer(&temp.join("state"));
+		assert!(drawing.gpu.draws() && !counting.gpu.draws());
+		let (mut document, playback) = build_dynamic_scene();
+		// (an orbit: framing reads the meshes)
+		let camera = CameraSpec::Orbit { yaw: 30.0, pitch: 20.0, distance: None, padding: 0.08, target: None, fov: 70.0 };
+		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 1280, height: 720, camera, ..Default::default() } }];
+		let timeline = TimelineOptions { times: Some(vec![0.0, 0.2, 0.5]), ..Default::default() };
+		let mut report = |renderer: &Renderer, name: &str, pixels: bool| {
+			let out = temp.join(name);
+			std::fs::create_dir_all(&out).unwrap();
+			let options = CostOptions { attribute: true, pixels, no_images: true, memory: true, preset: Some("desktop".into()), ..Default::default() };
+			run(renderer, &mut document, Some(playback.clone()), &options, &timeline, &views, None, None, &out, None, "test.rbxm", false, &|_| Ok(()))?;
+			Ok::<_, anyhow::Error>(std::fs::read(out.join("timeline.json"))?)
+		};
+		assert!(report(&counting, "counting", false).unwrap() == report(&drawing, "drawing", false).unwrap());
+		assert!(report(&counting, "refused", true).unwrap_err().to_string().contains("only counts"));
+		let _ = std::fs::remove_dir_all(&temp);
+	}
+
+	#[test]
+	fn every_frame_steps_rate_only_on_the_frames_given() {
+		let temp = std::env::temp_dir().join(format!("r-object-timeline-rate-{}", std::process::id()));
+		std::fs::create_dir_all(&temp).unwrap();
+		let renderer = make_test_renderer(&temp.join("cache"));
+		let mut model = ModelBuilder::new("Fx");
+		let anchor = model.part(&PartSpec { name: "Anchor".into(), transparency: 1.0, ..Default::default() });
+		model.child(
+			anchor,
+			InstanceBuilder::new("ParticleEmitter")
+				.with_name("Stream")
+				.with_property("Enabled", false)
+				.with_property("Rate", 40.0f32)
+				.with_property("Lifetime", NumberRange::new(20.0, 20.0))
+				.with_property("Speed", NumberRange::new(0.0, 0.0)),
+		);
+		let mut doc = model.into_document();
+		// In the list of consecutive frames the action waits for 0.25. On the ordinary grid it runs by 0.05.
+		let enable = Action { at: 0.05, target: "Fx.Anchor.Stream".into(), enabled: Some(true), ..Default::default() };
+		let pb = Playback { actions: vec![enable], ..Default::default() };
+		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 30.0], target: [0.0; 3], fov: 70.0 };
+		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 1280, height: 720, camera, ..Default::default() } }];
+		let options = CostOptions { attribute: true, pixels: false, no_images: true, preset: Some("desktop".into()), ..Default::default() };
+		let times: Vec<_> = (0..=11).map(|i| i as f32 * 0.25).collect();
+		let mut particles = |every_frame, recorded| {
+			let pb = Playback { frames: if recorded { Some(times.clone()) } else { None }, ..pb.clone() };
+			let timeline = TimelineOptions { times: Some(times.clone()), every_frame, ..Default::default() };
+			run(&renderer, &mut doc, Some(pb.clone()), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+			let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+			assert!(told["frames"].as_array().unwrap().iter().all(|f| f.get("replayWork").is_none()));
+			told["frames"].as_array().unwrap().iter().map(|frame| frame["particles"].as_u64().unwrap()).collect::<Vec<_>>()
+		};
+		let drawn = particles(true, false);
+		assert_eq!(drawn, particles(false, true));
+		assert_eq!(drawn[1], 0, "an emitter has no particles on its first enabled frame");
+		assert!(drawn[11] > 0, "subsequent updates emit particles");
+		assert!(particles(false, false)[1] > 0, "ordinary samples keep the intervening 60 Hz updates");
+
+		// The invisible anchor still belongs to the world, even with no tracks moving.
+		let grid = vec![0.0, 0.25];
+		let recorded = Playback { play: true, frames: Some(grid.clone()), ..pb };
+		let timeline = TimelineOptions { times: Some(grid), every_frame: true, ..Default::default() };
+		run(&renderer, &mut doc, Some(recorded.clone()), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+		assert_eq!(told["frames"][1]["replayWork"], serde_json::json!({ "tracks": 0, "worldParts": 1 }));
+		let key = |at, x| MotionKey { at, cframe: vec![x, 0.0, 0.0], ..Default::default() };
+		let motion = Motion { target: "Fx.Anchor".into(), keys: vec![key(0.0, 0.0), key(0.25, 1.0)], ..Default::default() };
+		let moving = Playback { motion: vec![motion], ..recorded };
+		run(&renderer, &mut doc, Some(moving), &options, &timeline, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+		assert_eq!(told["frames"][1]["replayWork"]["tracks"], 1);
 		let _ = std::fs::remove_dir_all(&temp);
 	}
 
@@ -2033,11 +2677,11 @@ mod tests {
 				..Default::default()
 			},
 		}];
-		let tl_opts = TimelineOptions { start: 0.0, duration: Some(0.6), auto_duration: false, fps: 10.0, times: None, camera_track: None, keep_default_camera: false, all_emitters_running: false };
+		let tl_opts = TimelineOptions { start: 0.0, duration: Some(0.6), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: None, keep_default_camera: false, all_emitters_running: false };
 		let cost_opts = CostOptions { attribute: true, pixels: true, preset: Some("phone".into()), no_images: true, ..Default::default() };
 		let out = temp.join("out");
 		std::fs::create_dir_all(&out).unwrap();
-		run(&renderer, &mut doc, Some(&pb), &cost_opts, &tl_opts, &views, None, None, &out, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		run(&renderer, &mut doc, Some(pb.clone()), &cost_opts, &tl_opts, &views, None, None, &out, None, "test.rbxm", false, &|_| Ok(())).unwrap();
 
 		let j: serde_json::Value = serde_json::from_slice(&std::fs::read(out.join("timeline.json")).unwrap()).unwrap();
 		let txt = std::fs::read_to_string(out.join("analysis.txt")).unwrap();
@@ -2156,25 +2800,54 @@ mod tests {
 		// 1) Burst at 0.1 + 1.3 lifetime = 1.4 (dropping +life yields 0.25).
 		let mut pb_burst = base_pb.clone();
 		pb_burst.actions.push(Action { at: 0.1, target: "TailTest.Host.Burst".into(), emit: Some(Emit::Count(10)), ..Default::default() });
-		let end_burst = pb_burst.natural_end(&doc);
+		let end_burst = pb_burst.natural_end_info(&doc).seconds;
 		assert!((end_burst - 1.4).abs() < 1e-4, "burst tail must be 0.1 + 1.3 = 1.4, got {end_burst}");
 
 		// 2) Attribute emit at 0.1 + 0.2 delay + 0.3 duration + 1.1 lifetime = 1.7 (dropping +life yields 0.6).
 		let mut pb_attr = base_pb.clone();
 		pb_attr.actions.push(Action { at: 0.1, target: "TailTest.Host.AttrEmitter".into(), emit: Some(Emit::Mode("attributes".into())), ..Default::default() });
-		let end_attr = pb_attr.natural_end(&doc);
+		let end_attr = pb_attr.natural_end_info(&doc).seconds;
 		assert!((end_attr - 1.7).abs() < 1e-4, "attribute emit tail must be 0.1 + 0.2 + 0.3 + 1.1 = 1.7, got {end_attr}");
 
 		// 3) Trail enabled at 0.1 + 0.9 lifetime = 1.0 (dropping +life yields 0.25).
 		let mut pb_trail = base_pb;
 		pb_trail.actions.push(Action { at: 0.1, target: "TailTest.Host.TailTrail".into(), enabled: Some(true), ..Default::default() });
-		let end_trail = pb_trail.natural_end(&doc);
+		let end_trail = pb_trail.natural_end_info(&doc).seconds;
 		assert!((end_trail - 1.0).abs() < 1e-4, "trail tail must be 0.1 + 0.9 = 1.0, got {end_trail}");
+	}
+
+	/// A timeline of more frames than are costed is refused, however it is asked for: cut short, it was summed up as the whole one.
+	#[test]
+	fn a_timeline_of_too_many_frames_is_refused() {
+		let natural = crate::scene::playback::Playback::default().natural_end_info(&crate::scene::build::ModelBuilder::new("Fx").into_document());
+		let sampled = |duration: f32, fps: f32| sample_times_with_info(&TimelineOptions { duration: Some(duration), fps, ..Default::default() }, &natural);
+		assert_eq!(sampled(120.0, 60.0).unwrap().0.len(), MAX_TIMELINE_FRAMES);
+		assert!(sampled(130.0, 60.0).unwrap_err().to_string().contains("7800 frames"));
+		let explicit = TimelineOptions { times: Some(vec![0.0; MAX_TIMELINE_FRAMES + 1]), ..Default::default() };
+		assert!(validate_options(&CostOptions::default(), &explicit, 1).unwrap_err().to_string().contains("at most"));
+	}
+
+	/// The current view is the scene's own camera, as for a single moment, and refused where the scene has none.
+	#[test]
+	fn a_timelines_current_view_is_the_scenes_camera() {
+		let mut scene = Scene::default();
+		assert!(camera_in(&CameraSpec::Current, &scene).unwrap_err().to_string().contains("CurrentCamera"));
+		let mut components = [0.0, 7.0, 9.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+		components[0] = 5.0;
+		scene.camera = Some(serde_json::from_value(serde_json::json!({"components": components, "fieldOfView": 33.0})).unwrap());
+		let camera = camera_in(&CameraSpec::Current, &scene).unwrap();
+		assert_eq!((camera.fixed_eye(), camera.fov()), (Some([5.0, 7.0, 9.0]), 33.0));
 	}
 
 	#[test]
 	fn timeline_refuses_out_of_order_times_and_names_missing_textures() {
 		let base = CostOptions::default();
+		let mut recorded = TimelineOptions { every_frame: true, ..Default::default() };
+		assert!(validate_options(&base, &recorded, 1).unwrap_err().to_string().contains("requires --times"));
+		recorded.times = Some(vec![0.0; MAX_TIMELINE_FRAMES + 1]);
+		assert!(validate_options(&base, &recorded, 1).unwrap_err().to_string().contains("at most"));
+		recorded.times = Some(vec![0.0; MAX_TIMELINE_FRAMES]);
+		assert!(validate_options(&base, &recorded, 1).is_ok());
 		let bad = TimelineOptions { times: Some(vec![2.0, 0.5, 1.0]), ..Default::default() };
 		let err = validate_options(&base, &bad, 1).expect_err("out-of-order --times must be refused");
 		assert!(err.to_string().contains("non-decreasing order"), "got: {err}");
@@ -2219,18 +2892,6 @@ mod tests {
 	/// (e.g. `t = 3 s`), and skips + logs via `crate::say` when it arrives within one frame.
 	#[test]
 	fn timeline_camera_track_keeps_late_switch_and_logs_frame0_default_skip() {
-		struct NoteSink(parking_lot::Mutex<Vec<String>>);
-		impl crate::Caller for NoteSink {
-			fn hear(&self, text: &str) {
-				self.0.lock().push(text.to_string());
-			}
-			fn gone(&self) -> bool {
-				false
-			}
-			fn setting(&self, _name: &str) -> Option<String> {
-				None
-			}
-		}
 		let temp = std::env::temp_dir().join(format!("r-object-timeline-cam-track-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&temp);
 		std::fs::create_dir_all(&temp).unwrap();
@@ -2250,7 +2911,7 @@ mod tests {
 		let out_short = temp.join("short");
 		std::fs::create_dir_all(&out_short).unwrap();
 		let tl_short = TimelineOptions { times: Some(vec![0.0]), camera_track: Some(vec![default_key.clone(), scripted_frame1]), ..Default::default() };
-		let sink_short = std::rc::Rc::new(NoteSink(parking_lot::Mutex::new(Vec::new())));
+		let sink_short = std::rc::Rc::new(crate::NoteSink::default());
 		let mut doc_short = base_doc.copy();
 		crate::for_caller(sink_short.clone(), || {
 			run(&renderer, &mut doc_short, None, &CostOptions { attribute: true, pixels: false, no_images: true, ..Default::default() }, &tl_short, &views, None, None, &out_short, None, "cam.rbxmx", false, &|_| Ok(()))
@@ -2262,7 +2923,7 @@ mod tests {
 		let out_late = temp.join("late");
 		std::fs::create_dir_all(&out_late).unwrap();
 		let tl_late = TimelineOptions { times: Some(vec![0.0]), camera_track: Some(vec![default_key, scripted_late]), ..Default::default() };
-		let sink_late = std::rc::Rc::new(NoteSink(parking_lot::Mutex::new(Vec::new())));
+		let sink_late = std::rc::Rc::new(crate::NoteSink::default());
 		let mut doc_late = base_doc.copy();
 		crate::for_caller(sink_late.clone(), || {
 			run(&renderer, &mut doc_late, None, &CostOptions { attribute: true, pixels: false, no_images: true, ..Default::default() }, &tl_late, &views, None, None, &out_late, None, "cam.rbxmx", false, &|_| Ok(()))

@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::cache::Meta;
 use crate::http::Credential;
 use crate::uri::{ContentId, ThumbnailKind};
-use crate::{ApiError, AssetError, Assets, Fetched, Located, PENDING_WAITS_MS, RefusalReason, Source, ThumbnailReply, gunzip_if_needed, http, sniff_kind, thumbnail_endpoint};
+use crate::{ApiError, AssetError, Assets, Fetched, Located, PENDING_WAITS_MS, RefusalReason, Source, ThumbnailReply, http, sniff_kind, thumbnail_endpoint, unpack};
 
 /// Items per batch request (assetdelivery answers up to 256 in one; 257 is refused).
 pub const BATCH: usize = 256;
@@ -224,6 +224,8 @@ impl Assets {
 				}
 			}
 		}
+		// thumbnails still being made when the waits ran out
+		report.failed += round.len();
 		report
 	}
 
@@ -445,9 +447,6 @@ impl Assets {
 
 	/// One item's location from the API key's route (no batch route takes the key).
 	fn locate_with_key(&self, item: &Item, key: &Credential) -> Place {
-		if matches!(item.kind, Kind::Thumbnail(..)) {
-			return Place::Unknown;
-		}
 		match self.asset_location(&self.key_url(item.id, item.version), Some(key), &item.uri) {
 			Ok(Located::Url(location)) => Place::Url(location),
 			Ok(Located::Unauthorized(status, reason)) => Place::Refused(status, reason),
@@ -464,7 +463,7 @@ impl Assets {
 			return unknown();
 		};
 		let url = format!("{}/v1/assets/batch", self.inner.client.endpoints().assetdelivery);
-		let sent = std::time::Instant::now();
+		let sent = self.inner.client.endpoints().limit.now();
 		let Ok(reply) = self.inner.client.post_json_retrying(&url, &body, credential, http::MAX_ATTEMPTS, self.when_limited) else {
 			return unknown();
 		};
@@ -587,7 +586,7 @@ impl Assets {
 		if reply.status != 200 {
 			return failed();
 		}
-		let Ok(bytes) = gunzip_if_needed(reply.body, &item.uri) else {
+		let Ok(bytes) = unpack(reply.body, &item.uri) else {
 			return failed();
 		};
 		let kind = sniff_kind(&bytes);

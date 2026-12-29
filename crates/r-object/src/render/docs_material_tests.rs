@@ -6,18 +6,24 @@
 //! Roblox's own textures are not here: small flat images stand in for them under the asset ids the documentation lists, so a
 //! part that shows a stand-in's colour, lean, gloss or metal draws the asset the documentation names for it.
 //!
-//! Nor is any file of a Roblox install, and no test reads one: each renderer is given a folder of its own as the install, and
-//! looks nowhere else. Where r-object reads a file of an install, that folder holds a gray or striped image made here. The flat
-//! images show the same whatever that file holds; a case that would turn on the file itself is a known failure, here and on a
-//! machine without an install alike.
+//! Nor is any file of a Roblox install, and only the tests held to a recording read one: every other renderer is given a folder of
+//! its own as the install, and looks nowhere else. Where r-object reads a file of an install, that folder holds a gray or striped
+//! image made here. The flat images show the same whatever that file holds; a case that would turn on the file itself is a known
+//! failure, here and on a machine without an install alike.
 
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::cell::OnceCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, Weak};
 
 use glam::Vec3;
 use rbx_dom_weak::types::{Color3, Color3uint8, Content, ContentId, Enum, Ref, Vector3};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
+use super::docs_light_tests::Views;
+use super::documented_tests::dds;
+use super::fixture_state::{FixtureState, cached_file};
 use super::camera::CameraSpec;
+use super::recorded_scenes::Shot;
 use super::{Background, Renderer, ViewRequest};
 use crate::scene::build::cframe;
 use crate::scene::environment::{Environment, Sky};
@@ -26,6 +32,9 @@ use crate::scene::load::Document;
 use crate::scene::playback::{Action, Playback};
 use crate::scene::{Scene, props};
 
+mod base_materials;
+mod newer_materials;
+
 /// A picture's side in pixels.
 const SIDE: usize = 48;
 const MIDDLE: (usize, usize) = (SIDE / 2, SIDE / 2);
@@ -33,9 +42,13 @@ const MIDDLE: (usize, usize) = (SIDE / 2, SIDE / 2);
 type Pixel = [i32; 3];
 
 /// A renderer of its own, offline, whose asset cache holds images of the tests' making.
-struct Bench {
-	renderer: Mutex<Renderer>,
+pub(super) struct Bench {
+	pub(super) renderer: Renderer,
+	_state: Arc<FixtureState>,
 }
+
+/// The images of [`Bench::sharing`], by who asks for them ([`Varied`]'s five, [`bench`], [`ramp`]).
+static SHARED: [Mutex<Weak<FixtureState>>; 7] = [const { Mutex::new(Weak::new()) }; 7];
 
 /// An image 16 texels a side from its texels' colours.
 fn image(texel: impl Fn(usize, usize) -> [u8; 4]) -> Vec<[u8; 4]> {
@@ -46,56 +59,39 @@ fn flat(color: [u8; 4]) -> Vec<[u8; 4]> {
 	vec![color; 256]
 }
 
-/// An uncompressed DDS file of square `pixels`.
-pub(super) fn dds(pixels: &[[u8; 4]]) -> Vec<u8> {
-	let side = pixels.len().isqrt() as u32;
-	let mut bytes = b"DDS ".to_vec();
-	let mut word = |value: u32| bytes.extend_from_slice(&value.to_le_bytes());
-	[124, 0x100f, side, side, side * 4, 0, 1].into_iter().for_each(&mut word);
-	(0..11).for_each(|_| word(0));
-	[32, 0x41, 0, 32, 0x0000_00ff, 0x0000_ff00, 0x00ff_0000, 0xff00_0000].into_iter().for_each(&mut word);
-	[0x1000, 0, 0, 0, 0].into_iter().for_each(&mut word);
-	bytes.extend(pixels.iter().flatten());
-	bytes
-}
-
 impl Bench {
-	/// `images` under their asset ids; `files` in the folder that stands in for a Roblox install's content.
-	fn new(name: &str, images: &[(String, Vec<[u8; 4]>)], files: &[(&str, Vec<u8>)]) -> Self {
-		let state = std::env::temp_dir().join(format!("r-object-docs-materials-{name}-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		let content = state.join("content");
-		std::fs::create_dir_all(&content).unwrap();
-		for (path, bytes) in files {
-			let path = content.join(path);
-			std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-			std::fs::write(path, bytes).unwrap();
-		}
+	/// Square `images` under their asset ids; `files` in the folder that stands in for a Roblox install's content.
+	pub(super) fn new(images: &[(String, Vec<[u8; 4]>)], files: &[(&str, Vec<u8>)]) -> Self {
+		let Views { renderer, state } = Views::with_studio(files);
+		// Warm the asset cache before drawing. The renderer still uses the folder for textures.
 		for (id, pixels) in images {
-			// the asset cache's layout (r_object_assets: FNV-1a 128 of the URI)
-			let hash = format!("rbxassetid://{id}").bytes().fold(0x6c62272e07bb014262b821756295c58du128, |hash, byte| (hash ^ byte as u128).wrapping_mul(0x0000000001000000000000000000013b));
-			let hex = format!("{hash:032x}");
-			let folder = state.join("assets").join(&hex[..2]);
-			std::fs::create_dir_all(&folder).unwrap();
-			std::fs::write(folder.join(format!("{hex}.bin")), dds(pixels)).unwrap();
-		}
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
-		let assets = r_object_assets::Assets::new(config);
-		// read once, every file is answered from memory: the folder can go
-		for (id, _) in images {
-			assets.fetch(&format!("rbxassetid://{id}")).expect("a stand-in");
+			let uri = format!("rbxassetid://{id}");
+			std::fs::write(cached_file(state.path(), &uri, "bin"), dds(pixels.len().isqrt() as u32, pixels)).unwrap();
+			renderer.assets.fetch(&uri).expect("a stand-in");
 		}
 		for (path, _) in files {
-			assets.fetch(&format!("rbxasset://{path}")).expect("a stand-in file");
+			renderer.assets.fetch(&format!("rbxasset://{path}")).expect("a stand-in file");
 		}
-		let renderer = Renderer::new(super::test_gpu(), assets).expect("a renderer");
-		let _ = std::fs::remove_dir_all(&state);
-		Self { renderer: Mutex::new(renderer) }
+		Self { renderer, _state: Arc::new(state) }
+	}
+
+	/// [`Bench::new`] with a renderer of its own over a folder that every test running just now shares: a test only reads the
+	/// images, and each has a thread of its own, so with a folder a thread every test wrote and deleted them anew (some
+	/// seven hundred files). The last test that uses the folder deletes it.
+	fn sharing(of: usize, images: impl FnOnce() -> Vec<(String, Vec<[u8; 4]>)>, files: &[(&str, Vec<u8>)]) -> Self {
+		let mut shared = SHARED[of].lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+		if let Some(state) = shared.upgrade() {
+			drop(shared);
+			return Self { renderer: Views::renderer_in(&state), _state: state };
+		}
+		let bench = Self::new(&images(), files);
+		*shared = Arc::downgrade(&bench._state);
+		bench
 	}
 
 	/// The scene from 10 studs before the face at -Z, nothing missing.
 	fn picture(&self, scene: &Scene, background: f32) -> Picture {
-		self.view(scene, ViewRequest { background: Background::Color([background; 3]), ..front() })
+		self.view(scene, ViewRequest { background: Background::Light([background; 3]), ..front() })
 	}
 
 	fn view(&self, scene: &Scene, request: ViewRequest) -> Picture {
@@ -115,8 +111,7 @@ impl Bench {
 	}
 
 	fn draw(&self, scene: &Scene, request: ViewRequest) -> (Picture, Vec<String>) {
-		let renderer = self.renderer.lock().unwrap_or_else(PoisonError::into_inner);
-		let (mut images, stats) = renderer.render(scene, std::slice::from_ref(&request)).unwrap();
+		let (mut images, stats) = self.renderer.render(scene, std::slice::from_ref(&request)).unwrap();
 		(Picture { rgba: images.remove(0).rgba }, stats.missing)
 	}
 }
@@ -263,7 +258,7 @@ fn stand_in_color(index: usize) -> [u8; 4] {
 	colors.filter(|color| color[..3].iter().any(|&channel| channel <= LEVELS[1])).nth(index).expect("a colour each")
 }
 
-/// What varies from the plain stand-ins (a grey ColorMap, a flat Normal, no Metalness, full Roughness).
+/// What varies from the plain stand-ins (a grey ColorMap, a flat Normal, no Metalness, full Roughness but CrackedLava's).
 #[derive(Clone, Copy, PartialEq)]
 enum Varied {
 	Nothing,
@@ -274,29 +269,38 @@ enum Varied {
 }
 
 /// A bench whose stand-ins for the documented maps differ from the plain ones in `varied`.
-fn listed(varied: Varied) -> &'static Bench {
-	static BENCHES: [OnceLock<Bench>; 5] = [const { OnceLock::new() }; 5];
-	BENCHES[varied as usize]
-		.get_or_init(|| {
-			let mut images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), ("7000001".to_string(), flat([255; 4]))];
-			// (a table at a time: maps that both list are the same image)
-			for (index, (_, maps)) in MAPS_2022.iter().enumerate().chain(MAPS_PRE_2022.iter().enumerate()) {
-				let stand_ins = [
-					if varied == Varied::Color { stand_in_color(index) } else { [150, 150, 150, 255] },
-					// 30 degrees up the picture, the high sun straight on it
-					if varied == Varied::Normal { [127, 191, 237, 255] } else { [127, 127, 254, 255] },
-					if varied == Varied::Metalness { [255; 4] } else { [0, 0, 0, 255] },
-					if varied == Varied::Roughness { [40, 40, 40, 255] } else { [255; 4] },
-				];
-				// Foil lists one image as its ColorMap and its Metalness before 2022: the ColorMap's stands
-				for (id, color) in maps.iter().zip(stand_ins).filter(|(id, _)| !id.is_empty()) {
-					if !images.iter().any(|(known, _)| known == id) {
-						images.push((id.to_string(), flat(color)));
+fn listed(varied: Varied) -> Rc<Bench> {
+	// Reuse a bench on this test thread and drop its files when the thread exits.
+	thread_local! {
+		static BENCHES: [OnceCell<Rc<Bench>>; 5] = const { [const { OnceCell::new() }; 5] };
+	}
+	BENCHES.with(|benches| {
+		benches[varied as usize].get_or_init(|| {
+			let images = || {
+				let mut images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), ("7000001".to_string(), flat([255; 4]))];
+				// (a table at a time: maps that both list are the same image)
+				for (index, (name, maps)) in MAPS_2022.iter().enumerate().chain(MAPS_PRE_2022.iter().enumerate()) {
+					// (CrackedLava glows where it is bright and rough, render::texels::LAVA_GLOW: at this none of its stand-ins does)
+					let rough = if *name == "CrackedLava" { 120 } else { 255 };
+					let stand_ins = [
+						if varied == Varied::Color { stand_in_color(index) } else { [150, 150, 150, 255] },
+						// 30 degrees up the picture, the high sun straight on it
+						if varied == Varied::Normal { [127, 191, 237, 255] } else { [127, 127, 254, 255] },
+						if varied == Varied::Metalness { [255; 4] } else { [0, 0, 0, 255] },
+						if varied == Varied::Roughness { [40, 40, 40, 255] } else { [rough, rough, rough, 255] },
+					];
+					// Foil lists one image as its ColorMap and its Metalness before 2022: the ColorMap's stands
+					for (id, color) in maps.iter().zip(stand_ins).filter(|(id, _)| !id.is_empty()) {
+						if !images.iter().any(|(known, _)| known == id) {
+							images.push((id.to_string(), flat(color)));
+						}
 					}
 				}
-			}
-			Bench::new(&format!("listed-{}", varied as usize), &images, &[])
-		})
+				images
+			};
+			Rc::new(Bench::sharing(varied as usize, images, &[]))
+		}).clone()
+	})
 }
 
 /// A white plate of `name` in a place with or without the 2022 materials.
@@ -309,35 +313,52 @@ fn built_in(name: &str, use_2022: bool, light: impl FnOnce(&mut Environment)) ->
 /// Metalness map's metal under a white sky.
 #[track_caller]
 fn shows_its_documented_maps(name: &str, use_2022: bool) {
-	shows_maps_of(if use_2022 { &MAPS_2022 } else { &MAPS_PRE_2022 }, name, use_2022);
+	shows_maps_of(if use_2022 { &MAPS_2022 } else { &MAPS_PRE_2022 }, name, use_2022, [1.0, 0.0]);
 }
 
 /// In a place without the 2022 materials, a part of a material that was terrain's alone before them (the guide lists it under
-/// "Pre-2022 Terrain" and not under "Pre-2022 Base") shows its 2022 maps, the only ones it has on parts.
+/// "Pre-2022 Terrain" and not under "Pre-2022 Base") shows its 2022 maps, the only ones it has on parts. Roblox staff,
+/// https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or pre-2022 materials, you will receive new “parity” materials
+/// ensuring that materials that were formerly terrain-only are now available on parts. Note there are only 2022 versions of these".
+/// (Ten of them have other colours there, over the same relief: [`shows_its_maps_in_older_colors`].)
 #[track_caller]
 fn shows_its_only_maps(name: &str) {
 	assert!(MAPS_PRE_2022.iter().all(|(listed, _)| *listed != name), "{name} has maps of its own before 2022");
-	shows_maps_of(&MAPS_2022, name, false);
+	shows_maps_of(&MAPS_2022, name, false, [1.0, 0.0]);
+}
+
+/// As [`shows_its_only_maps`], but the ColorMap in the colours recorded without the 2022 materials: the first number x the stored colour
+/// (the square root of light) + the second. Blocks in nine colours under ambient light alone, beside SmoothPlastic greys
+/// (studio-automation older-set-colours, 2026-12-29; materials.rs OLDER_COLORS).
+#[track_caller]
+fn shows_its_maps_in_older_colors(name: &str, recorded: [f32; 2]) {
+	assert!(MAPS_PRE_2022.iter().all(|(listed, _)| *listed != name), "{name} has maps of its own before 2022");
+	shows_maps_of(&MAPS_2022, name, false, recorded);
 }
 
 #[track_caller]
-fn shows_maps_of(table: &[Listed], name: &str, use_2022: bool) {
+fn shows_maps_of(table: &[Listed], name: &str, use_2022: bool, [share, more]: [f32; 2]) {
 	let (_, maps) = table.iter().find(|(listed, _)| *listed == name).expect("a row of the table");
 	// (Foil and Ice share a ColorMap before 2022)
 	let index = table.iter().position(|(_, other)| other[0] == maps[0]).unwrap();
 	let middle = |varied: Varied, light: fn(&mut Environment)| listed(varied).picture(&built_in(name, use_2022, light), 0.0).middle();
 	let compared = |varied: Varied, light: fn(&mut Environment)| (middle(Varied::Nothing, light)[1], middle(varied, light)[1]);
 
-	let [red, green, blue, _] = stand_in_color(index);
+	let [red, green, blue, _] = stand_in_color(index).map(|code| {
+		// (a part's colour is stored as the square root of light, an image as sRGB)
+		let root = r_object_image::linear()[code as usize].sqrt();
+		if (share, more) == (1.0, 0.0) { code } else { ((share * root + more) * 255.0).round() as u8 }
+	});
 	let mut plain = Place::new();
 	plain.block("SmoothPlastic", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [red, green, blue], 0.0);
 	let color = listed(Varied::Color).picture(&plain.scene(flat_light), 0.0).middle();
 	let untextured = painted([255; 3]);
-	assert!(color.iter().zip(untextured).any(|(color, white)| white - color > 40), "its stand-in {color:?} looks as no map does: {untextured:?}");
-	alike(&format!("{name}'s ColorMap {}", maps[0]), middle(Varied::Color, flat_light), color, 10);
+	assert!(color.iter().zip(untextured).any(|(color, white)| white.saturating_sub(*color) > 40), "its stand-in {color:?} looks as no map does: {untextured:?}");
+	alike(&format!("{name}'s ColorMap {}", maps[0]), middle(Varied::Color, flat_light), color, if share < 1.0 { 3 } else { 10 });
 
 	let (upright, leaning) = compared(Varied::Normal, high_sun);
-	assert!(leaning > upright + 5, "{name}'s Normal {}: {leaning} leaning to the sun, {upright} flat", maps[1]);
+	// (a darker map sends less of the sun back)
+	assert!(leaning as f32 > upright as f32 + 5.0 * share, "{name}'s Normal {}: {leaning} leaning to the sun, {upright} flat", maps[1]);
 	if !maps[2].is_empty() && maps[2] != maps[0] {
 		let (dull, metal) = compared(Varied::Metalness, white_sky);
 		assert!(metal > dull + 20, "{name}'s Metalness {}: {metal} as metal, {dull} as none", maps[2]);
@@ -349,14 +370,13 @@ fn shows_maps_of(table: &[Listed], name: &str, use_2022: bool) {
 	// still draws with nothing missing: each map that showed above is its own.
 	let sky = [("7000000".to_string(), flat([0, 0, 0, 255]))];
 	let own = maps.iter().zip([150, 127, 0, 255]).filter(|(id, _)| !id.is_empty()).map(|(id, gray)| (id.to_string(), flat([gray, gray, 255, 255])));
-	Bench::new(&format!("only-{name}-{use_2022}"), &sky.into_iter().chain(own).collect::<Vec<_>>(), &[]).picture(&built_in(name, use_2022, flat_light), 0.0);
+	Bench::new(&sky.into_iter().chain(own).collect::<Vec<_>>(), &[]).picture(&built_in(name, use_2022, flat_light), 0.0);
 }
 
 /// The stand-ins the MaterialVariant tests name.
-fn bench() -> &'static Bench {
-	static BENCH: OnceLock<Bench> = OnceLock::new();
-	BENCH
-		.get_or_init(|| {
+fn bench() -> Rc<Bench> {
+	thread_local! {
+		static BENCH: Rc<Bench> = {
 			let grey = |value: u8| flat([value, value, value, 255]);
 			let images = [
 				("7000000", flat([0, 0, 0, 255])),
@@ -381,13 +401,14 @@ fn bench() -> &'static Bench {
 				(FLAT, flat([127, 127, 255, 255])),
 				(A_BYTE_UP, flat([128, 128, 255, 255])),
 				(BLACK, grey(0)),
-				(MIDDLING, grey(128)),
 				(WHITE, grey(255)),
 				// black in each tile's left half, white in its right
 				(BLACK_WHITE, image(|x, _| if x < 8 { [0, 0, 0, 255] } else { [255; 4] })),
 			];
-			Bench::new("variants", &images.map(|(id, pixels)| (id.to_string(), pixels)), &[])
-		})
+			Rc::new(Bench::sharing(5, || images.map(|(id, pixels)| (id.to_string(), pixels)).into(), &[]))
+		};
+	}
+	BENCH.with(Rc::clone)
 }
 
 const RED: &str = "7000010";
@@ -404,7 +425,6 @@ const LEFT: &str = "7000020";
 const RIGHT: &str = "7000021";
 const FLAT: &str = "7000022";
 const BLACK: &str = "7000023";
-const MIDDLING: &str = "7000024";
 const WHITE: &str = "7000025";
 const BLACK_WHITE: &str = "7000026";
 const A_BYTE_UP: &str = "7000027";
@@ -534,7 +554,7 @@ const MAPS_PRE_2022: [Listed; 18] = [
 fn a_parts_material_sets_its_texture() {
 	let granite = MAPS_2022.iter().find(|(name, _)| *name == "Granite").unwrap().1;
 	let images = [("7000000", flat([0, 0, 0, 255])), (granite[0], image(|x, _| if x < 8 { [255; 4] } else { [60, 60, 60, 255] })), (granite[1], flat([127, 127, 255, 255])), (granite[3], flat([255; 4]))];
-	let bench = Bench::new("granite", &images.map(|(id, pixels)| (id.to_string(), pixels)), &[]);
+	let bench = Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[]);
 	let spread = |name: &str| {
 		let mut place = Place::new().serving("Use2022MaterialsXml", true);
 		place.block(name, "", Vec3::ZERO, Vec3::new(40.0, 40.0, 1.0), [255; 3], 0.0);
@@ -550,27 +570,29 @@ fn a_parts_material_sets_its_texture() {
 /// a striped wall: Glass moves the stripes seen through it and takes on a white sky, SmoothPlastic as clear does neither.
 #[test]
 fn glass_distorts_what_is_behind_it_and_reflects_a_bit() {
-	let picture = |material: Option<&str>, light: fn(&mut Environment)| {
+	let scene = |material: Option<&str>, light: fn(&mut Environment)| {
 		let mut place = Place::new().variant("Stripes", "Plastic", |builder| map(builder, "ColorMap", STRIPES).with_property("StudsPerTile", 2.0f32));
 		place.block("Plastic", "Stripes", Vec3::new(0.0, 0.0, 6.0), Vec3::new(40.0, 40.0, 1.0), [255; 3], 0.0);
 		if let Some(material) = material {
 			let ball = place.block(material, "", Vec3::ZERO, Vec3::splat(4.0), [255; 3], 0.9);
 			place.dom.get_by_ref_mut(ball).unwrap().properties.insert(rbx_dom_weak::ustr("Shape"), Enum::from_u32(0).into());
 		}
-		bench().bare(&place.scene(light))
+		place.scene(light)
 	};
-	// where the wall's stripes change from dark to light and back along the middle row
-	let edges = |picture: &Picture| {
-		let row = picture.row();
+	// where the wall's stripes change from dark to light and back along the middle row, seen close up through one side of the ball: the wall
+	// moves by some 2 pixels there. In the view of the whole ball it moves by less than one, which can leave every edge in its pixel
+	let close = CameraSpec::LookAt { eye: [1.2, 0.0, -10.0], target: [1.2, 0.0, 0.0], fov: 12.0 };
+	let edges = |material: Option<&str>| {
+		let row = bench().draw(&scene(material, flat_light), ViewRequest { camera: close.clone(), background: Background::Color([0.0; 3]), ..front() }).0.row();
 		let half = (row.iter().max().unwrap() + row.iter().min().unwrap()) / 2;
 		row.windows(2).enumerate().filter(|(_, pair)| (pair[0] > half) != (pair[1] > half)).map(|(x, _)| x as i32).collect::<Vec<i32>>()
 	};
-	let bare = edges(&picture(None, flat_light));
-	let (clear, glass) = (edges(&picture(Some("SmoothPlastic"), flat_light)), edges(&picture(Some("Glass"), flat_light)));
+	let bare = edges(None);
+	let (clear, glass) = (edges(Some("SmoothPlastic")), edges(Some("Glass")));
 	assert!(bare.len() >= 2 && clear == bare, "through SmoothPlastic {clear:?}, bare {bare:?}");
 	assert!(glass != bare, "through Glass {glass:?}, bare {bare:?}");
 	// (the ball's rim, 14 pixels off its middle)
-	let rim = |material: &str| picture(Some(material), white_sky).at((MIDDLE.0, MIDDLE.1 - 14))[1];
+	let rim = |material: &str| bench().bare(&scene(Some(material), white_sky)).at((MIDDLE.0, MIDDLE.1 - 14))[1];
 	assert!(rim("Glass") > 12, "Glass reflects {} of the sky", rim("Glass"));
 }
 
@@ -592,6 +614,15 @@ fn glass_hides_see_through_parts_behind_it() {
 	assert!(solid[0] > shown("Glass", None)[0] + 15, "an opaque part shows through Glass: {solid:?}");
 }
 
+fn played(document: &mut Document, actions: &[Action], time: f32) -> Scene {
+	let playback = Playback { time, actions: actions.to_vec(), ..Default::default() };
+	let resolved = playback.resolve(document).expect("a playback");
+	let undo = resolved.apply_state(document).expect("its state");
+	let scene = lit(document, flat_light);
+	undo.restore(document);
+	scene
+}
+
 /// BasePart.MaterialVariant: "The system searches the MaterialVariant instance with the specified `MaterialVariant` name and Material
 /// type. If it successfully finds a matching MaterialVariant instance, it uses that instance to replace the default material. The
 /// default material can be the built-in material or an override MaterialVariant specified in MaterialService."
@@ -609,6 +640,24 @@ fn a_parts_material_variant_replaces_its_default_material() {
 	alike("no such name: the built-in material", shown("Green", false), painted([255; 3]), 2);
 	alike("no such name: the override", shown("Green", true), painted(BLUE_PAINT), 10);
 	alike("a name of another material's variant", shown("Wooden", false), painted([255; 3]), 2);
+
+	// Change and then clear the name on a saved part. The empty name reveals the base override.
+	let mut place = Place::new()
+		.variant("Saved", "Plastic", |builder| map(builder, "ColorMap", RED))
+		.variant("Other", "Plastic", |builder| map(builder, "ColorMap", GREY))
+		.variant("Default", "Plastic", |builder| map(builder, "ColorMap", BLUE))
+		.serving("PlasticName", "Default");
+	let part = place.block("Plastic", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [255; 3], 0.0);
+	let properties = &mut place.dom.get_by_ref_mut(part).unwrap().properties;
+	properties.remove(&rbx_dom_weak::ustr("MaterialVariant"));
+	properties.insert(rbx_dom_weak::ustr("MaterialVariantSerialized"), "Saved".into());
+	let mut document = Document::new(place.dom);
+	let set = |at, value| Action { at, target: "Workspace.Plastic".into(), set: [("MaterialVariant".to_owned(), value)].into(), ..Default::default() };
+	let actions = vec![set(1.0, serde_json::json!("Other")), set(2.0, serde_json::json!("")), set(3.0, serde_json::json!({"initial": true}))];
+	for (time, color) in [(0.0, RED_PAINT), (1.0, [128; 3]), (2.0, BLUE_PAINT), (3.0, RED_PAINT)] {
+		let scene = played(&mut document, &actions, time);
+		alike(&format!("MaterialVariant at {time} s"), bench().glance(&scene), painted(color), 10);
+	}
 }
 
 /// A Plastic part shown through a MaterialVariant, its own or its base material's override, draws none of its surface types: Studio
@@ -649,7 +698,13 @@ fn use_2022_materials_switches_the_material_pack() {
 		plain.block("SmoothPlastic", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [red, green, blue], 0.0);
 		let bench = listed(Varied::Color);
 		let brick = bench.picture(&built_in("Brick", use_2022, flat_light), 0.0).middle();
-		alike(&format!("Use2022Materials {use_2022}"), brick, bench.picture(&plain.scene(flat_light), 0.0).middle(), 10);
+		let expected = bench.picture(&plain.scene(flat_light), 0.0).middle();
+		alike(&format!("Use2022Materials {use_2022}"), brick, expected, 10);
+
+		let mut document = Document::new(Place::new().serving("Use2022MaterialsXml", !use_2022).plate("Brick", "").dom);
+		let switch = Action { at: 1.0, target: "MaterialService".into(), set: [("Use2022Materials".to_owned(), serde_json::json!(use_2022))].into(), ..Default::default() };
+		let changed = played(&mut document, &[switch], 1.5);
+		alike(&format!("switched to Use2022Materials {use_2022}"), bench.picture(&changed, 0.0).middle(), expected, 10);
 	}
 }
 
@@ -660,26 +715,12 @@ fn a_base_material_override_set_during_play_shows_from_then_on() {
 	let mut document = Document::new(Place::new().variant("Worn", "Brick", |builder| map(builder, "ColorMap", RED)).plate("Brick", "").dom);
 	let mut shown = |time: f32| {
 		let actions = vec![Action { at: 1.0, target: "MaterialService".into(), set: [("BrickName".to_string(), serde_json::json!("Worn"))].into(), ..Default::default() }];
-		let playback = Playback { time, actions, ..Default::default() };
-		let resolved = playback.resolve(&document).expect("a playback");
-		let undo = resolved.apply_state(&mut document).expect("its state");
-		let scene = lit(&document, flat_light);
-		undo.restore(&mut document);
-		bench().glance(&scene)
+		bench().glance(&played(&mut document, &actions, time))
 	};
 	let (before, after) = (shown(0.5), shown(1.5));
 	let red = painted(RED_PAINT);
 	assert!(before[1] > red[1] + 40, "before: {before:?}");
 	alike("after", after, red, 10);
-}
-
-/// MaterialService:GetBaseMaterialOverride(): "Get the override MaterialVariant name of specified Material type." The name is MaterialService's
-/// (Material)Name property, which "can read and write using MaterialService:GetBaseMaterialOverride() and
-/// MaterialService:SetBaseMaterialOverride()" (MaterialService's page): BrickName's variant is what a Brick part draws, a variant of that name
-/// on another material is no override of Brick, and another material keeps its own.
-#[test]
-fn the_base_material_override_names_the_variant_a_material_draws() {
-	its_name_overrides_the_built_in("Brick");
 }
 
 /// Of two MaterialVariants of one name and base material in a place, a part draws the one made last, which is the later one in the
@@ -714,6 +755,17 @@ fn the_effective_variant_is_a_descendant_of_material_service() {
 	alike("in a Folder in MaterialService", shown(true), red, 10);
 	let outside = shown(false);
 	assert!(outside[1] > red[1] + 40, "in the Workspace: the built-in Brick, {outside:?}");
+
+	// Borrowing a place's materials cannot turn a stray Workspace variant into the part's red map.
+	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+	let root = dom.root_ref();
+	let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+	let variant = InstanceBuilder::new("MaterialVariant").with_name("Worn").with_property("BaseMaterial", Enum::from_u32(material("SmoothPlastic")));
+	dom.insert(workspace, map(variant, "ColorMap", RED));
+	let lender = Document::new(dom);
+	let mut scene = Place::new().plate("SmoothPlastic", "Worn").scene(flat_light);
+	scene.take_materials(&crate::scene::extract::materials(&lender));
+	alike("the built-in SmoothPlastic", bench().glance(&scene), painted([255; 3]), 2);
 }
 
 /// MaterialVariant.AlphaMode: "This property determines how the alpha channel of the MaterialVariant.ColorMap is used.", each mode as
@@ -721,7 +773,6 @@ fn the_effective_variant_is_a_descendant_of_material_service() {
 /// Transparency "uses the ColorMap alpha channel to control the transparency of the surface", TintMask "to control the amount of
 /// Color tinting", Opaque "ignores the ColorMap alpha channel and assumes an opacity value of 1 everywhere".
 #[test]
-#[ignore = "known failing: docs vs older measurement, waiting for PARITY-2 SURFACE F8"]
 fn a_variants_alpha_mode_decides_what_its_colour_maps_alpha_does() {
 	// a red map, clear above and opaque below, before a black background
 	let shown = |alpha_mode: Option<u32>, color: [u8; 3]| {
@@ -753,6 +804,35 @@ fn a_variants_alpha_mode_decides_what_its_colour_maps_alpha_does() {
 	assert!(tinted[0] < untinted[0] - 40, "TintMask: tinted by the part's colour where it is 1: {tinted:?}, {untinted:?}");
 }
 
+/// A variant whose ColorMap is not here (offline, and never downloaded) leaves the part's colour in every AlphaMode, as Studio 0.751 does
+/// until it has its answer (studio-public-api variant-missing-map: Opaque, Overlay, Transparency and TintMask alike). Its emissive mask
+/// glows in that colour as well, as that of a variant without a ColorMap does (no recording has a mask beside a missing map).
+#[test]
+fn a_variant_without_its_color_map_shows_the_parts_color_in_every_alpha_mode() {
+	let bench = Bench::new(&[("7000002".to_owned(), flat([255; 4]))], &[]);
+	let shown = |mode: Option<u32>, masked: bool, light: fn(&mut Environment)| {
+		let mut place = Place::new().variant("Worn", "SmoothPlastic", |builder| {
+			let builder = if masked { map(builder, "EmissiveMask", "7000002").with_property("EmissiveStrength", 0.2f32) } else { builder };
+			match mode {
+				Some(mode) => map(builder, "ColorMap", "7999999").with_property("AlphaMode", Enum::from_u32(mode)),
+				None => builder,
+			}
+		});
+		place.block("SmoothPlastic", "Worn", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [200, 60, 30], 0.0);
+		let (picture, missing) = bench.draw(&place.scene(light), front());
+		assert_eq!(missing.iter().any(|line| line.contains("7999999")), mode.is_some(), "reported: {missing:?}");
+		picture.middle()
+	};
+	let dark: fn(&mut Environment) = |_| {};
+	for (what, masked, light) in [("lit", false, flat_light as fn(&mut Environment)), ("its glow in the dark", true, dark)] {
+		let plain = shown(None, masked, light);
+		assert!(plain[0] > plain[1] + 40, "{what}, no ColorMap: {plain:?}");
+		for (name, mode) in [("Overlay", 0), ("Transparency", 1), ("TintMask", 2), ("Opaque", 3)] {
+			alike(&format!("{what}, {name}"), shown(Some(mode), masked, light), plain, 2);
+		}
+	}
+}
+
 /// The plate with a white variant in AlphaMode Transparency and `color_map`, at `transparency` before a background.
 fn see_through(color_map: &str, transparency: f32, background: f32) -> Picture {
 	let mut place = Place::new().variant("Worn", "Plastic", |builder| map(builder, "ColorMap", color_map).with_property("AlphaMode", Enum::from_u32(1)).with_property("StudsPerTile", 4.0f32));
@@ -763,7 +843,6 @@ fn see_through(color_map: &str, transparency: f32, background: f32) -> Picture {
 /// MaterialVariant.AlphaMode: "When set to Transparency and the MeshPart.Transparency is set to `0`, opaque pixels in the ColorMap renders
 /// as completely opaque in the 3D scene."
 #[test]
-#[ignore = "known failing: docs vs older measurement, waiting for PARITY-2 SURFACE F8"]
 fn opaque_pixels_of_a_transparency_variant_are_completely_opaque() {
 	let (dark, bright) = (see_through(RED, 0.0, 0.0).middle(), see_through(RED, 0.0, 1.0).middle());
 	assert_eq!(dark, bright, "what stands behind it shows through");
@@ -777,7 +856,6 @@ fn opaque_pixels_of_a_transparency_variant_are_completely_opaque() {
 /// is used that can better represent smooth transparency gradients and soft edges." A map from clear to opaque blends from the
 /// background to the surface without a step.
 #[test]
-#[ignore = "known failing: docs vs older measurement, waiting for PARITY-2 SURFACE F8"]
 fn a_transparency_variant_blends_smooth_gradients() {
 	let row = see_through(FADE, 0.02, 0.0).row();
 	// from the row's darkest pixel on, where a tile begins
@@ -850,7 +928,7 @@ fn a_variants_emissive_mask_adds_its_glow_to_the_light() {
 	};
 	let dark: fn(&mut Environment) = |_| {};
 	assert!(masked(BLACK, None, dark)[1] < 0.01, "a black mask glows");
-	let (half, full) = (masked(MIDDLING, None, dark)[1], masked(WHITE, None, dark)[1]);
+	let (half, full) = (masked(GREY, None, dark)[1], masked(WHITE, None, dark)[1]);
 	assert!(full > half * 1.5 && half > 0.1, "grey {half}, white {full}");
 	// the glow and the light add up
 	let lit = masked(BLACK, None, flat_light)[1];
@@ -976,13 +1054,6 @@ fn one_tile_on(pattern: u32) -> f32 {
 	repeats(&rows, 12)
 }
 
-/// MaterialVariant.MaterialPattern: "Determines texture tiling method." The two patterns lay the same tile out differently.
-#[test]
-fn a_variants_material_pattern_is_its_tiling() {
-	let (regular, organic) = (one_tile_on(0), one_tile_on(1));
-	assert!(regular > organic + 0.2, "Regular {regular}, Organic {organic}");
-}
-
 /// MaterialPattern.Regular (MaterialVariant.MaterialPattern): "Material has ordered pattern, usually man-made, like brick or wood planks." Every tile is like the one
 /// before it.
 #[test]
@@ -996,6 +1067,56 @@ fn a_regular_pattern_repeats_tile_by_tile() {
 fn an_organic_pattern_repeats_less() {
 	let alike = one_tile_on(1);
 	assert!(alike < 0.6, "{alike} alike one tile on");
+}
+
+/// An Organic pattern mixes two copies of its maps, each in the part's colour by its own alpha. So a map painted in the colour beforehand
+/// draws the same wall as one that leaves the tint to its alpha. Roblox's LeafyGrass and Grass show the order (studio-automation
+/// sim-53d9d2c, materials/fuzz-04, -08, -10, -25, -29 and -34): with both copies found on 28 faces of parts, it leaves less of the
+/// picture unexplained than a tint after the mix on 27, by up to 10 %, and as much on one of a nearly white part.
+#[test]
+fn a_masks_tint_comes_before_an_organic_patterns_mix() {
+	const WIDTH: usize = 64;
+	let (masked, painted) = ("7000100", "7000101");
+	// (dark stripes that the colour leaves alone between light ones that take it. A map is sRGB and a colour's light its square, so 82, 120 and
+	// 191 have the light of 237 times that of the colour 80, 120 and 200)
+	let stripes = |light: [u8; 4], dark: [u8; 4]| (0..WIDTH * WIDTH).map(|index| if index % WIDTH < WIDTH / 2 { dark } else { light }).collect::<Vec<_>>();
+	let images = [(masked, stripes([237, 237, 237, 255], [128, 128, 128, 0])), (painted, stripes([82, 120, 191, 255], [128, 128, 128, 255])), ("7000000", flat([0, 0, 0, 255]))];
+	let bench = Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[]);
+	let wall = |id: &str, alpha_mode: u32, color: [u8; 3]| {
+		let mut place = Place::new().variant("Worn", "Plastic", |builder| {
+			map(builder, "ColorMap", id).with_property("StudsPerTile", 4.0f32).with_property("MaterialPattern", Enum::from_u32(1)).with_property("AlphaMode", Enum::from_u32(alpha_mode))
+		});
+		place.block("Plastic", "Worn", Vec3::ZERO, Vec3::new(40.0, 40.0, 1.0), color, 0.0);
+		// 16 studs of the wall's face, 4 tiles of 64 texels, across 320 pixels
+		let request = ViewRequest { width: 320, height: 320, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -30.36], target: [0.0; 3], fov: 30.0 }, background: Background::Color([0.0; 3]), ..front() };
+		bench.view(&place.scene(flat_light), request).rgba
+	};
+	let (tinted, ready) = (wall(masked, 2, [80, 120, 200]), wall(painted, 3, [255; 3]));
+	let off: Vec<u8> = tinted.as_chunks::<4>().0.iter().zip(ready.as_chunks::<4>().0).map(|(a, b)| (0..3).map(|channel| a[channel].abs_diff(b[channel])).max().unwrap()).collect();
+	let alike = off.iter().filter(|&&off| off <= 3).count();
+	// (a texel's width between two stripes is mixed by the card before any tint, in both orders. Tinted after the mix, half the picture has a
+	// light and a dark stripe over each other in another colour)
+	assert!(alike * 100 >= off.len() * 80, "{alike} of {} pixels alike, {} the furthest", off.len(), off.iter().max().unwrap());
+}
+
+/// A mask glows in the part's colour times the map's. In AlphaMode TintMask an Organic pattern's glow takes that colour once, as a Regular
+/// one's does: over a white map both look the same.
+#[test]
+fn an_organic_pattern_glows_as_a_regular_one() {
+	let images = [("7000002", flat([255; 4])), ("7000100", flat([255; 4])), ("7000000", flat([0, 0, 0, 255]))];
+	let bench = Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[]);
+	let shown = |pattern: u32, light: fn(&mut Environment)| {
+		let mut place = Place::new().variant("Worn", "Plastic", |builder| {
+			map(map(builder, "ColorMap", "7000100"), "EmissiveMask", "7000002").with_property("EmissiveStrength", 0.2f32).with_property("AlphaMode", Enum::from_u32(2)).with_property("MaterialPattern", Enum::from_u32(pattern))
+		});
+		place.block("Plastic", "Worn", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [200, 120, 60], 0.0);
+		bench.view(&place.scene(light), front()).middle()
+	};
+	for (what, light) in [("in the dark", (|_| {}) as fn(&mut Environment)), ("lit", flat_light)] {
+		let regular = shown(0, light);
+		assert!(regular[0] > regular[1] + 20 && regular[1] > regular[2] + 20, "{what}: {regular:?}");
+		alike(what, shown(1, light), regular, 2);
+	}
 }
 
 /// MaterialVariant.StudsPerTile: "Larger values for this property will lead to the textures appearing larger, and repeating less
@@ -1060,15 +1181,11 @@ fn its_middle_byte_is_no_lean(property: &str) {
 	alike("a flat map", level, none, 1);
 }
 
-/// MaterialVariant.NormalMap: "This range is stretched slightly from -1 to 1 so that a byte value of 127 maps to exactly 0."
+/// MaterialVariant.NormalMap and MaterialVariant.NormalMapContent: "This range is stretched slightly from -1 to 1 so that a byte value of
+/// 127 maps to exactly 0."
 #[test]
 fn a_variants_normal_map_of_127_is_flat() {
 	its_middle_byte_is_no_lean("NormalMap");
-}
-
-/// MaterialVariant.NormalMapContent: "This range is stretched slightly from -1 to 1 so that a byte value of 127 maps to exactly 0."
-#[test]
-fn a_variants_normal_map_content_of_127_is_flat() {
 	its_middle_byte_is_no_lean("NormalMapContent");
 }
 
@@ -1106,22 +1223,16 @@ fn a_variants_metalness_map_content_makes_parts_of_its_surface_metal() {
 #[track_caller]
 fn black_is_no_metal_and_white_is_metal(property: &str) {
 	let shown = |maps: &[(&str, &str)]| worn(&[&[("ColorMap", GREY)][..], maps].concat(), white_sky).middle();
-	let (non_metal, grey, metal) = (shown(&[(property, BLACK)]), shown(&[(property, MIDDLING)]), shown(&[(property, WHITE)]));
+	let (non_metal, grey, metal) = (shown(&[(property, BLACK)]), shown(&[(property, GREY)]), shown(&[(property, WHITE)]));
 	alike("a black map", non_metal, shown(&[]), 1);
 	assert!(metal[1] > grey[1] + 10 && grey[1] > non_metal[1] + 10, "metal {metal:?}, half {grey:?}, non-metal {non_metal:?}");
 }
 
-/// MaterialVariant.MetalnessMap: "A metalness map is a grayscale image where black pixels correspond to non-metals and white pixels
-/// correspond to metals."
+/// MaterialVariant.MetalnessMap and MaterialVariant.MetalnessMapContent: "A metalness map is a grayscale image where black pixels
+/// correspond to non-metals and white pixels correspond to metals."
 #[test]
 fn a_variants_metalness_map_is_black_for_non_metals_and_white_for_metals() {
 	black_is_no_metal_and_white_is_metal("MetalnessMap");
-}
-
-/// MaterialVariant.MetalnessMapContent: "A metalness map is a grayscale image where black pixels correspond to non-metals and white pixels
-/// correspond to metals."
-#[test]
-fn a_variants_metalness_map_content_is_black_for_non_metals_and_white_for_metals() {
 	black_is_no_metal_and_white_is_metal("MetalnessMapContent");
 }
 
@@ -1138,16 +1249,11 @@ fn metal_reflects_its_own_colour(property: &str) {
 	assert!(metal[0] > non_metal[0] * 4.0, "a metal reflects much more: {metal:?}, {non_metal:?}");
 }
 
-/// MaterialVariant.MetalnessMap: "Metals only reflect light the same color as the metal, and they reflect much more light than non-metals."
+/// MaterialVariant.MetalnessMap and MaterialVariant.MetalnessMapContent: "Metals only reflect light the same color as the metal, and they
+/// reflect much more light than non-metals."
 #[test]
 fn a_variants_metal_reflects_its_own_colour() {
 	metal_reflects_its_own_colour("MetalnessMap");
-}
-
-/// MaterialVariant.MetalnessMapContent: "Metals only reflect light the same color as the metal, and they reflect much more light than
-/// non-metals."
-#[test]
-fn a_variants_metal_by_its_content_map_reflects_its_own_colour() {
 	metal_reflects_its_own_colour("MetalnessMapContent");
 }
 
@@ -1165,15 +1271,11 @@ fn no_metal_without_specular_scale(property: &str) {
 	}
 }
 
-/// MaterialVariant.MetalnessMap: "When Lighting.EnvironmentSpecularScale is 0, metalness has no effect."
+/// MaterialVariant.MetalnessMap and MaterialVariant.MetalnessMapContent: "When Lighting.EnvironmentSpecularScale is 0, metalness has no
+/// effect."
 #[test]
 fn a_variants_metalness_map_needs_an_environment_specular_scale() {
 	no_metal_without_specular_scale("MetalnessMap");
-}
-
-/// MaterialVariant.MetalnessMapContent: "When Lighting.EnvironmentSpecularScale is 0, metalness has no effect."
-#[test]
-fn a_variants_metalness_map_content_needs_an_environment_specular_scale() {
 	no_metal_without_specular_scale("MetalnessMapContent");
 }
 
@@ -1221,61 +1323,45 @@ fn a_variants_roughness_map_content_varies_across_its_surface() {
 /// Black is the smoothest and white the roughest: the glint's peak falls from black through grey to white.
 #[track_caller]
 fn black_is_smoothest_and_white_roughest(property: &str) {
-	let [black, grey, white] = [BLACK, MIDDLING, WHITE].map(|id| sun_glint(&[(property, id)])[0]);
+	let [black, grey, white] = [BLACK, GREY, WHITE].map(|id| sun_glint(&[(property, id)])[0]);
 	assert!(black > grey * 2.0 && grey > white * 2.0, "peaks: black {black}, grey {grey}, white {white}");
 }
 
-/// MaterialVariant.RoughnessMap: "A roughness map is a grayscale image where black pixels correspond to a maximally smooth surface, and
-/// white pixels correspond to a maximally rough surface."
+/// MaterialVariant.RoughnessMap and MaterialVariant.RoughnessMapContent: "A roughness map is a grayscale image where black pixels
+/// correspond to a maximally smooth surface, and white pixels correspond to a maximally rough surface."
 #[test]
 fn a_variants_roughness_map_is_black_where_smooth_and_white_where_rough() {
 	black_is_smoothest_and_white_roughest("RoughnessMap");
-}
-
-/// MaterialVariant.RoughnessMapContent: "A roughness map is a grayscale image where black pixels correspond to a maximally smooth surface,
-/// and white pixels correspond to a maximally rough surface."
-#[test]
-fn a_variants_roughness_map_content_is_black_where_smooth_and_white_where_rough() {
 	black_is_smoothest_and_white_roughest("RoughnessMapContent");
 }
 
 /// A smooth surface's glint is bright and gone a few pixels off its middle.
 #[track_caller]
 fn smooth_reflections_are_sharp(property: &str) {
-	let (smooth, middling) = (sun_glint(&[(property, BLACK)]), sun_glint(&[(property, MIDDLING)]));
+	let (smooth, middling) = (sun_glint(&[(property, BLACK)]), sun_glint(&[(property, GREY)]));
 	assert!(half_width(&smooth) <= 3 && half_width(&smooth) < half_width(&middling), "half as bright {} and {} pixels off", half_width(&smooth), half_width(&middling));
 	assert!(smooth[0] > middling[0] * 2.0, "concentrated: {} against {}", smooth[0], middling[0]);
 }
 
-/// MaterialVariant.RoughnessMap: "Reflections on smooth surfaces are sharp and concentrated."
+/// MaterialVariant.RoughnessMap and MaterialVariant.RoughnessMapContent: "Reflections on smooth surfaces are sharp and concentrated."
 #[test]
 fn a_smooth_variants_reflections_are_sharp() {
 	smooth_reflections_are_sharp("RoughnessMap");
-}
-
-/// MaterialVariant.RoughnessMapContent: "Reflections on smooth surfaces are sharp and concentrated."
-#[test]
-fn a_smooth_variants_reflections_by_its_content_map_are_sharp() {
 	smooth_reflections_are_sharp("RoughnessMapContent");
 }
 
 /// A rough surface's glint is dim in its middle and reaches further off it than a smooth one's.
 #[track_caller]
 fn rough_reflections_are_dispersed(property: &str) {
-	let (rough, middling) = (sun_glint(&[(property, WHITE)]), sun_glint(&[(property, MIDDLING)]));
+	let (rough, middling) = (sun_glint(&[(property, WHITE)]), sun_glint(&[(property, GREY)]));
 	assert!(half_width(&rough) > half_width(&middling) * 3 / 2, "half as bright {} and {} pixels off", half_width(&rough), half_width(&middling));
 	assert!(rough[0] < middling[0] * 0.5, "dispersed: {} against {}", rough[0], middling[0]);
 }
 
-/// MaterialVariant.RoughnessMap: "Reflections on rough surfaces are more blurry and dispersed."
+/// MaterialVariant.RoughnessMap and MaterialVariant.RoughnessMapContent: "Reflections on rough surfaces are more blurry and dispersed."
 #[test]
 fn a_rough_variants_reflections_are_dispersed() {
 	rough_reflections_are_dispersed("RoughnessMap");
-}
-
-/// MaterialVariant.RoughnessMapContent: "Reflections on rough surfaces are more blurry and dispersed."
-#[test]
-fn a_rough_variants_reflections_by_its_content_map_are_dispersed() {
 	rough_reflections_are_dispersed("RoughnessMapContent");
 }
 
@@ -1366,22 +1452,58 @@ fn a_pre_2022_smooth_plastic_part_has_no_texture() {
 	assert!(texture_of("SmoothPlastic", false) <= 4, "{}", texture_of("SmoothPlastic", false));
 }
 
-/// Plastic shows a texture and SmoothPlastic none, and the texture is light: it stays within a quarter of the range. (How light it
-/// is waits for a Studio recording.)
-#[track_caller]
-fn plastic_has_a_light_texture(use_2022: bool) {
-	let (texture, none) = (texture_of("Plastic", use_2022), texture_of("SmoothPlastic", use_2022));
-	assert!(texture > none + 3, "Plastic {texture}, SmoothPlastic {none}");
-	assert!(texture < 64, "Plastic {texture}");
-}
+/// A gray slab 40 studs wide, 3 studs before the camera, lit by a low sun alone: the light in which the grain shows best.
+static GRAIN: Shot = Shot::installed("doc-grain-plastic", [0.0, 0.0, -3.5], [0.0, 0.0, 0.0], 40.0);
+/// The same slab in SmoothPlastic.
+static NO_GRAIN: Shot = Shot::installed("doc-grain-smoothplastic", [0.0, 0.0, -3.5], [0.0, 0.0, 0.0], 40.0);
 
 /// Material.Plastic (pre-2022 materials), BasePart.Material: "The default Plastic material has a very light texture, while the SmoothPlastic
-/// material has no texture at all." No Roblox install stands behind this test, so the texture drawn is
-/// r-object's own (render::plastic_grain), and nothing measured backs how strong that is.
+/// material has no texture at all." The texture is as strong as Roblox's: neighbouring pixels differ by 2.2 to 2.5 levels on Plastic and
+/// by 0.2 on SmoothPlastic, so neither picture can pass for the other. The second recording's grain is the first's moved, so a level at
+/// one point says nothing: Plastic is held to four squares, and only SmoothPlastic to points too.
+/// Recordings: automation/3d-surface/doc-grain-plastic/2026-12-27-212358-62385e and 2026-12-27-220141-9adebf,
+/// automation/3d-surface/doc-grain-smoothplastic/2026-12-27-212416-a6f1b0 and 2026-12-27-220114-eeaa00
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "pending Studio recording plastic-grain-x0 (PARITY-3 SURFACES 2): no accepted source says how strong Plastic's texture is; r-object's own grain is too light to show in this view"]
 fn a_pre_2022_plastic_part_has_a_very_light_texture() {
-	plastic_has_a_light_texture(false);
+	GRAIN.shows_lines(&[
+		([720, 405], 200, [164.121, 2.249]),
+		([2160, 405], 200, [171.445, 2.303]),
+		([720, 1215], 200, [163.216, 2.220]),
+		([2160, 1215], 200, [167.814, 2.545]),
+	]);
+	NO_GRAIN.shows_lines(&[
+		([720, 405], 200, [162.563, 0.242]),
+		([2160, 405], 200, [190.026, 0.157]),
+		([720, 1215], 200, [161.598, 0.183]),
+		([2160, 1215], 200, [169.543, 0.209]),
+	]);
+	NO_GRAIN.shows(&[
+		([480, 330], [161.125, 160.25, 163.0]),
+		([864, 330], [163.0, 162.0, 165.0]),
+		([1248, 330], [166.0, 165.1875, 168.0]),
+		([1632, 330], [174.0, 173.875, 175.9375]),
+		([2016, 330], [187.0, 186.4375, 188.125]),
+		([2400, 330], [197.0, 196.0, 198.0]),
+		([480, 650], [161.0, 160.0, 163.0]),
+		([864, 650], [162.8125, 162.0, 164.4375]),
+		([1248, 650], [165.4375, 165.0, 167.0]),
+		([1632, 650], [172.0, 171.0, 173.875]),
+		([2016, 650], [181.0625, 181.0, 183.0]),
+		([2400, 650], [188.0, 187.0, 189.0]),
+		([480, 970], [161.0, 160.0, 163.0]),
+		([864, 970], [162.0, 161.0, 164.0]),
+		([1248, 970], [164.3125, 163.5625, 166.0]),
+		([1632, 970], [168.0, 167.0, 170.0]),
+		([2016, 970], [173.0, 172.25, 174.4375]),
+		([2400, 970], [176.1875, 175.4375, 177.625]),
+		([480, 1290], [161.0, 160.0, 162.6875]),
+		([864, 1290], [161.4375, 160.625, 163.1875]),
+		([1248, 1290], [163.0, 162.0, 165.0]),
+		([1632, 1290], [165.0, 164.0, 166.25]),
+		([2016, 1290], [167.0, 166.0, 169.0]),
+		([2400, 1290], [168.75, 168.0, 170.3125]),
+	]);
 }
 
 /// Material.Plastic (2022 materials), BasePart.Material: "The default Plastic material has a very light texture, while the SmoothPlastic
@@ -1389,7 +1511,9 @@ fn a_pre_2022_plastic_part_has_a_very_light_texture() {
 #[test]
 #[ignore = "known failing: r-object draws 2022 Plastic smooth, its light texture not being a listed asset; waiting for PARITY-3 SURFACES 2 (plastic-grain-x0-2022)"]
 fn a_2022_plastic_part_has_a_very_light_texture() {
-	plastic_has_a_light_texture(true);
+	let (texture, none) = (texture_of("Plastic", true), texture_of("SmoothPlastic", true));
+	assert!(texture > none + 3, "Plastic {texture}, SmoothPlastic {none}");
+	assert!(texture < 64, "Plastic {texture}: a light texture stays within a quarter of the range");
 }
 
 /// MaterialService.AsphaltName: "Specify MaterialVariant name to override built-in Asphalt. The Specified MaterialVariant must have
@@ -1408,6 +1532,7 @@ fn basalt_name_overrides_the_built_in_basalt() {
 
 /// MaterialService.BrickName: "Specify MaterialVariant name to override built-in Brick. The Specified MaterialVariant must have
 /// BaseMaterial set to Brick."
+/// MaterialService:GetBaseMaterialOverride(): "Get the override MaterialVariant name of specified Material type."
 #[test]
 fn brick_name_overrides_the_built_in_brick() {
 	its_name_overrides_the_built_in("Brick");
@@ -1912,510 +2037,479 @@ fn a_variant_of_rubber_shows_on_rubber_parts_alone() {
 	a_variant_belongs_to("Rubber");
 }
 
-/// Material.Asphalt (2022 materials), G:parts/materials "Current Base": ColorMap 9930003046, Normal 9429449876, Roughness 9429450346.
+/// Material.Asphalt (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_asphalt_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Asphalt", true);
 }
 
-/// Material.Basalt (2022 materials), G:parts/materials "Current Base": ColorMap 9920482056, Normal 9438412214, Roughness 9438412457.
+/// Material.Basalt (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_basalt_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Basalt", true);
 }
 
-/// Material.Brick (2022 materials), G:parts/materials "Current Base": ColorMap 9920482813, Normal 9438453152, Roughness 9438453413.
+/// Material.Brick (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_brick_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Brick", true);
 }
 
-/// Material.Cardboard (2022 materials), G:parts/materials "Current Base": ColorMap 14108651729, Normal 14108654002, Roughness
-/// 14108654299.
+/// Material.Cardboard (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_cardboard_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Cardboard", true);
 }
 
-/// Material.Carpet (2022 materials), G:parts/materials "Current Base": ColorMap 14108662587, Normal 14108663154, Roughness 14108663726.
+/// Material.Carpet (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_carpet_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Carpet", true);
 }
 
-/// Material.CeramicTiles (2022 materials), G:parts/materials "Current Base": ColorMap 17429425079, Normal 17429425915, Metalness
-/// 17429426100, Roughness 17429426861.
+/// Material.CeramicTiles (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_ceramic_tiles_part_shows_its_documented_maps() {
 	shows_its_documented_maps("CeramicTiles", true);
 }
 
-/// Material.ClayRoofTiles (2022 materials), G:parts/materials "Current Base": ColorMap 18147681935, Normal 18147683410, Roughness
-/// 18147684855.
+/// Material.ClayRoofTiles (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_clay_roof_tiles_part_shows_its_documented_maps() {
 	shows_its_documented_maps("ClayRoofTiles", true);
 }
 
-/// Material.Cobblestone (2022 materials), G:parts/materials "Current Base": ColorMap 9919718991, Normal 9438457162, Roughness
-/// 9438457470.
+/// Material.Cobblestone (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_cobblestone_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Cobblestone", true);
 }
 
-/// Material.Concrete (2022 materials), G:parts/materials "Current Base": ColorMap 9920484153, Normal 9466554006, Roughness 9466554186.
+/// Material.Concrete (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_concrete_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Concrete", true);
 }
 
-/// Material.CorrodedMetal (2022 materials), G:parts/materials "Current Base": ColorMap 9920589327, Normal 9439548484, Metalness
-/// 9439548749, Roughness 9439556441.
+/// Material.CorrodedMetal (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_corroded_metal_part_shows_its_documented_maps() {
 	shows_its_documented_maps("CorrodedMetal", true);
 }
 
-/// Material.CrackedLava (2022 materials), G:parts/materials "Current Base": ColorMap 9920484943, Normal 9438508790, Roughness
-/// 9438509046.
+/// Material.CrackedLava (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_cracked_lava_part_shows_its_documented_maps() {
 	shows_its_documented_maps("CrackedLava", true);
 }
 
-/// Material.DiamondPlate (2022 materials), G:parts/materials "Current Base": ColorMap 10237720195, Normal 9438583222, Metalness
-/// 9438583347, Roughness 9438583558.
+/// Material.DiamondPlate (2022 materials), G:parts/materials "Current Base".
 #[test]
 #[ignore = "known failing: docs vs older measurement (no ColorMap, which the guide lists), waiting for PARITY-100 OBJ-MATERIALS 1"]
 fn a_2022_diamond_plate_part_shows_its_documented_maps() {
 	shows_its_documented_maps("DiamondPlate", true);
 }
 
-/// Material.Fabric (2022 materials), G:parts/materials "Current Base": ColorMap 9920517696, Normal 9873280412, Roughness 9873282563.
+/// Material.Fabric (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_fabric_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Fabric", true);
 }
 
-/// Material.Foil (2022 materials), G:parts/materials "Current Base": ColorMap 9466552117, Normal 9424786192, Metalness 9424786272,
-/// Roughness 9424786620.
+/// Material.Foil (2022 materials), G:parts/materials "Current Base".
 #[test]
-#[ignore = "known failing: docs vs older measurement (the Normal map alone, not the ColorMap, Metalness and Roughness the guide lists), waiting for PARITY-100 OBJ-MATERIALS 1"]
+#[ignore = "known failing: docs vs older measurement (no ColorMap, which the guide lists), waiting for PARITY-100 OBJ-MATERIALS 1"]
 fn a_2022_foil_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Foil", true);
 }
 
-/// Material.Glacier (2022 materials), G:parts/materials "Current Base": ColorMap 9920518732, Normal 9438812958, Roughness 9438851286.
+/// Material.Glacier (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_glacier_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Glacier", true);
 }
 
-/// Material.Glass (2022 materials), G:parts/materials "Current Base": ColorMap 9438868521, Normal 7547304785, Roughness 7547304892.
+/// Material.Glass (2022 materials), G:parts/materials "Current Base".
 #[test]
 #[ignore = "known failing: docs vs older measurement (its Normal map, which the guide lists, at a twentieth of its strength), waiting for PARITY-100 OBJ-MATERIALS 1"]
 fn a_2022_glass_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Glass", true);
 }
 
-/// Material.Granite (2022 materials), G:parts/materials "Current Base": ColorMap 9920550238, Normal 9438882935, Roughness 9438883109.
+/// Material.Granite (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_granite_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Granite", true);
 }
 
-/// Material.Grass (2022 materials), G:parts/materials "Current Base": ColorMap 9920551868, Normal 9438955773, Roughness 9438955997.
+/// Material.Grass (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_grass_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Grass", true);
 }
 
-/// Material.Ground (2022 materials), G:parts/materials "Current Base": ColorMap 9920554482, Normal 9439043558, Roughness 9439043765.
+/// Material.Ground (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_ground_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Ground", true);
 }
 
-/// Material.Ice (2022 materials), G:parts/materials "Current Base": ColorMap 9920555943, Normal 9467301039, Roughness 9467301203.
+/// Material.Ice (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_ice_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Ice", true);
 }
 
-/// Material.LeafyGrass (2022 materials), G:parts/materials "Current Base": ColorMap 9920557906, Normal 9439080781, Roughness
-/// 9439080950.
+/// Material.LeafyGrass (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_leafy_grass_part_shows_its_documented_maps() {
 	shows_its_documented_maps("LeafyGrass", true);
 }
 
-/// Material.Leather (2022 materials), G:parts/materials "Current Base": ColorMap 14108670073, Normal 14108670486, Roughness
-/// 14108670748.
+/// Material.Leather (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_leather_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Leather", true);
 }
 
-/// Material.Limestone (2022 materials), G:parts/materials "Current Base": ColorMap 9920561437, Normal 9439415191, Roughness 9439415495.
+/// Material.Limestone (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_limestone_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Limestone", true);
 }
 
-/// Material.Marble (2022 materials), G:parts/materials "Current Base": ColorMap 9439430596, Normal 9439431240, Roughness 9439431383.
+/// Material.Marble (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_marble_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Marble", true);
 }
 
-/// Material.Metal (2022 materials), G:parts/materials "Current Base": ColorMap 9920574687, Normal 9873295432, Metalness 9873318201,
-/// Roughness 9873318890.
+/// Material.Metal (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_metal_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Metal", true);
 }
 
-/// Material.Mud (2022 materials), G:parts/materials "Current Base": ColorMap 9920578473, Normal 9439509827, Roughness 9439510012.
+/// Material.Mud (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_mud_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Mud", true);
 }
 
-/// Material.Pavement (2022 materials), G:parts/materials "Current Base": ColorMap 9920579943, Normal 9439519281, Roughness 9439519532.
+/// Material.Pavement (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_pavement_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Pavement", true);
 }
 
-/// Material.Pebble (2022 materials), G:parts/materials "Current Base": ColorMap 9920581082, Normal 9439528644, Roughness 9439537267.
+/// Material.Pebble (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_pebble_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Pebble", true);
 }
 
-/// Material.Plaster (2022 materials), G:parts/materials "Current Base": ColorMap 14108671255, Normal 14108671870, Roughness
-/// 14108672378.
+/// Material.Plaster (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_plaster_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Plaster", true);
 }
 
-/// Material.Rock (2022 materials), G:parts/materials "Current Base": ColorMap 9920587470, Normal 9439538417, Roughness 9439545859.
+/// Material.Rock (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_rock_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Rock", true);
 }
 
-/// Material.RoofShingles (2022 materials), G:parts/materials "Current Base": ColorMap 119722544879522, Normal 77534750680073, Roughness
-/// 129397260312247.
+/// Material.RoofShingles (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_roof_shingles_part_shows_its_documented_maps() {
 	shows_its_documented_maps("RoofShingles", true);
 }
 
-/// Material.Rubber (2022 materials), G:parts/materials "Current Base": ColorMap 14108673018, Normal 14108674698, Metalness 14108674894,
-/// Roughness 14108675142.
+/// Material.Rubber (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_rubber_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Rubber", true);
 }
 
-/// Material.Salt (2022 materials), G:parts/materials "Current Base": ColorMap 9920590225, Normal 9439565809, Roughness 9439566688.
+/// Material.Salt (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_salt_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Salt", true);
 }
 
-/// Material.Sand (2022 materials), G:parts/materials "Current Base": ColorMap 9920591683, Normal 9439577084, Roughness 9439577327.
+/// Material.Sand (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_sand_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Sand", true);
 }
 
-/// Material.Sandstone (2022 materials), G:parts/materials "Current Base": ColorMap 9920596120, Normal 9439596530, Roughness 9439596711.
+/// Material.Sandstone (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_sandstone_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Sandstone", true);
 }
 
-/// Material.Slate (2022 materials), G:parts/materials "Current Base": ColorMap 9920599782, Normal 9439612514, Roughness 9439612733.
+/// Material.Slate (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_slate_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Slate", true);
 }
 
-/// Material.Snow (2022 materials), G:parts/materials "Current Base": ColorMap 9920620284, Normal 9439632006, Roughness 9439632145.
+/// Material.Snow (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_snow_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Snow", true);
 }
 
-/// Material.Wood (2022 materials), G:parts/materials "Current Base": ColorMap 9920625290, Normal 9439641376, Roughness 9439648605.
+/// Material.Wood (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_wood_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Wood", true);
 }
 
-/// Material.WoodPlanks (2022 materials), G:parts/materials "Current Base": ColorMap 9920626778, Normal 9439650689, Roughness
-/// 9439658127.
+/// Material.WoodPlanks (2022 materials), G:parts/materials "Current Base".
 #[test]
 fn a_2022_wood_planks_part_shows_its_documented_maps() {
 	shows_its_documented_maps("WoodPlanks", true);
 }
 
-/// Material.Brick (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7546648254, Normal 7546649654, Roughness
-/// 7546650017.
+/// Material.Brick (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_brick_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Brick", false);
 }
 
-/// Material.Cobblestone (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7546651802, Normal 7546652689, Roughness
-/// 7546652892.
+/// Material.Cobblestone (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_cobblestone_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Cobblestone", false);
 }
 
-/// Material.Concrete (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7546653328, Normal 7546653707, Roughness
-/// 7546653868.
+/// Material.Concrete (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_concrete_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Concrete", false);
 }
 
-/// Material.CorrodedMetal (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547183598, Normal 7547181182, Metalness
-/// 7547184321, Roughness 7547184588.
+/// Material.CorrodedMetal (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_corroded_metal_part_shows_its_documented_maps() {
 	shows_its_documented_maps("CorrodedMetal", false);
 }
 
-/// Material.DiamondPlate (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7546654401, Normal 7546654536, Metalness
-/// 7547162002, Roughness 7547162137.
+/// Material.DiamondPlate (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_diamond_plate_part_shows_its_documented_maps() {
 	shows_its_documented_maps("DiamondPlate", false);
 }
 
-/// Material.Fabric (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547100606, Normal 7547100915, Roughness
-/// 7547101072.
+/// Material.Fabric (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_fabric_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Fabric", false);
 }
 
-/// Material.Foil (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7546644642, Normal 7546644903, Metalness 7546644642,
-/// Roughness 7546644963.
+/// Material.Foil (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_foil_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Foil", false);
 }
 
-/// Material.Glass (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547304577, Normal 7547304785, Roughness
-/// 7547304892.
+/// Material.Glass (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 #[ignore = "known failing: docs vs older measurement (its Normal map, which the guide lists, at a tenth of its strength), waiting for PARITY-100 OBJ-MATERIALS 1"]
 fn a_pre_2022_glass_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Glass", false);
 }
 
-/// Material.Granite (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547164400, Normal 7546654648, Roughness
-/// 7547164660.
+/// Material.Granite (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_granite_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Granite", false);
 }
 
-/// Material.Grass (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547167347, Normal 7547168653, Roughness
-/// 7547169207.
+/// Material.Grass (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_grass_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Grass", false);
 }
 
-/// Material.Ice (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7546644642, Normal 7547171198, Roughness 7547171276.
+/// Material.Ice (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_ice_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Ice", false);
 }
 
-/// Material.Marble (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547174345, Normal 7547176060, Roughness
-/// 7547177213.
+/// Material.Marble (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_marble_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Marble", false);
 }
 
-/// Material.Metal (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547178395, Normal 7547287997, Metalness
-/// 7547288112, Roughness 7547179082.
+/// Material.Metal (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_metal_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Metal", false);
 }
 
-/// Material.Pebble (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547291174, Normal 7546645052, Roughness
-/// 7547291306.
+/// Material.Pebble (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_pebble_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Pebble", false);
 }
 
-/// Material.Sand (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547294684, Normal 7547294810, Roughness 7547295087.
+/// Material.Sand (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_sand_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Sand", false);
 }
 
-/// Material.Slate (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547297050, Normal 7547297808, Roughness
-/// 7547298051.
+/// Material.Slate (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_slate_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Slate", false);
 }
 
-/// Material.Wood (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547190453, Normal 7547190548, Metalness 7547190619,
-/// Roughness 7547303147.
+/// Material.Wood (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_wood_part_shows_its_documented_maps() {
 	shows_its_documented_maps("Wood", false);
 }
 
-/// Material.WoodPlanks (pre-2022 materials), G:parts/materials "Pre-2022 Base": ColorMap 7547301709, Normal 7547188159, Metalness
-/// 7547188891, Roughness 7547332869.
+/// Material.WoodPlanks (pre-2022 materials), G:parts/materials "Pre-2022 Base".
 #[test]
 fn a_pre_2022_wood_planks_part_shows_its_documented_maps() {
 	shows_its_documented_maps("WoodPlanks", false);
 }
 
-/// Material.Asphalt (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9930003046,
-/// Normal 9429449876, Roughness 9429450346.
+/// Material.Asphalt (pre-2022 materials).
 #[test]
-fn a_pre_2022_asphalt_part_shows_its_2022_maps() {
-	shows_its_only_maps("Asphalt");
+fn a_pre_2022_asphalt_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Asphalt", [0.512, -0.002]);
 }
 
-/// Material.Basalt (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920482056,
-/// Normal 9438412214, Roughness 9438412457.
+/// Material.Basalt (pre-2022 materials): the guide lists no maps of its own for it, and Roblox staff wrote that the formerly terrain-only
+/// materials have "only 2022 versions" (https://devforum.roblox.com/t/1786221), but Studio 0.751 draws it in a colour of its own, at the
+/// 2022 relief: blocks under ambient light alone, in seven values of the part's colour, each as light as SmoothPlastic of the value
+/// beside it (studio-automation oldset, 2026-12-25; two takes in mirrored order, within 1 of each other but for the darkest). CrackedLava
+/// and Glacier beside them showed their 2022 maps.
 #[test]
-fn a_pre_2022_basalt_part_shows_its_2022_maps() {
-	shows_its_only_maps("Basalt");
+fn a_pre_2022_basalt_part_shows_its_2022_relief_in_the_colour_recorded() {
+	let middle = |varied: Varied, light: fn(&mut Environment)| listed(varied).picture(&built_in("Basalt", false, light), 0.0).middle();
+	assert_eq!(middle(Varied::Color, flat_light), middle(Varied::Nothing, flat_light), "the 2022 colour map shows");
+	assert!(middle(Varied::Normal, high_sun)[1] > middle(Varied::Nothing, high_sun)[1] + 5, "the 2022 relief");
+	assert!(middle(Varied::Roughness, facing_sun)[1] > middle(Varied::Nothing, facing_sun)[1] + 5, "the 2022 roughness");
+	let shown = |name: &str, value: f32| {
+		let mut place = Place::new().serving("Use2022MaterialsXml", false);
+		place.block(name, "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [value.round() as u8; 3], 0.0);
+		listed(Varied::Nothing).picture(&place.scene(flat_light), 0.0).middle()[1]
+	};
+	for (value, recorded) in [(255.0, 142.8), (200.0, 116.6), (163.0, 98.4), (120.0, 77.9), (90.0, 63.7), (60.0, 48.6), (40.0, 37.1)] {
+		let (basalt, plastic) = (shown("Basalt", value), shown("SmoothPlastic", recorded));
+		assert!((basalt - plastic).abs() <= 1, "Basalt of {value} shows {basalt}, SmoothPlastic of {recorded} {plastic}");
+	}
 }
 
-/// Material.CrackedLava (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920484943,
-/// Normal 9438508790, Roughness 9438509046.
+/// Material.CrackedLava: without any light the bright cracks of a part still show, in the part's colour, and its rock does not (`material-glass`
+/// CrackedLava-white-dark, -red-dark and -black-dark in notes/materials.md: a red slab glows only in red and a black one not at all). No published
+/// map says where, so its ColorMap and its Roughness do (render::texels::LAVA_GLOW).
+#[test]
+fn cracked_lava_glows_in_the_parts_colour_without_light() {
+	let (_, maps) = MAPS_2022.iter().find(|(name, _)| *name == "CrackedLava").unwrap();
+	let shown = |texel: u8, color: [u8; 3]| {
+		let images = [("7000000", flat([0, 0, 0, 255])), (maps[0], flat([texel, texel, texel, 255])), (maps[1], flat([127, 127, 254, 255])), (maps[3], flat([221, 221, 221, 255]))];
+		let mut place = Place::new().serving("Use2022MaterialsXml", true);
+		place.block("CrackedLava", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), color, 0.0);
+		Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[]).picture(&place.scene(|_| {}), 0.0).middle()
+	};
+	let (rock, crack) = (56, 137);
+	assert_eq!(shown(rock, [255; 3]), [0; 3], "the rock of a white part");
+	assert_eq!(shown(crack, [0; 3]), [0; 3], "a crack of a black part");
+	let (white, red) = (shown(crack, [255; 3]), shown(crack, [255, 0, 0]));
+	// (LAVA_GLOW makes a mask of 0.1725 of these two texels; times LAVA_EMISSION and the colour map's own light, 0.25 at level 137, that is level 56)
+	assert!(white.iter().all(|level| level.abs_diff(56) <= 2), "a crack of a white part: {white:?}");
+	assert!(red[0].abs_diff(56) <= 2 && red[1].max(red[2]) <= 2, "a crack of a red part: {red:?}");
+}
+
+/// Material.CrackedLava (pre-2022 materials).
 #[test]
 fn a_pre_2022_cracked_lava_part_shows_its_2022_maps() {
 	shows_its_only_maps("CrackedLava");
 }
 
-/// Material.Glacier (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920518732,
-/// Normal 9438812958, Roughness 9438851286.
+/// Material.Glacier (pre-2022 materials).
 #[test]
 fn a_pre_2022_glacier_part_shows_its_2022_maps() {
 	shows_its_only_maps("Glacier");
 }
 
-/// Material.Ground (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920554482,
-/// Normal 9439043558, Roughness 9439043765.
+/// Material.Ground (pre-2022 materials).
 #[test]
-fn a_pre_2022_ground_part_shows_its_2022_maps() {
-	shows_its_only_maps("Ground");
+fn a_pre_2022_ground_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Ground", [0.681, -0.005]);
 }
 
-/// Material.LeafyGrass (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920557906,
-/// Normal 9439080781, Roughness 9439080950.
+/// Material.LeafyGrass (pre-2022 materials).
 #[test]
-fn a_pre_2022_leafy_grass_part_shows_its_2022_maps() {
-	shows_its_only_maps("LeafyGrass");
+fn a_pre_2022_leafy_grass_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("LeafyGrass", [0.618, 0.012]);
 }
 
-/// Material.Limestone (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920561437,
-/// Normal 9439415191, Roughness 9439415495.
+/// Material.Limestone (pre-2022 materials).
 #[test]
-fn a_pre_2022_limestone_part_shows_its_2022_maps() {
-	shows_its_only_maps("Limestone");
+fn a_pre_2022_limestone_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Limestone", [0.937, 0.0]);
 }
 
-/// Material.Mud (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920578473,
-/// Normal 9439509827, Roughness 9439510012.
+/// Material.Mud (pre-2022 materials).
 #[test]
-fn a_pre_2022_mud_part_shows_its_2022_maps() {
-	shows_its_only_maps("Mud");
+fn a_pre_2022_mud_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Mud", [0.655, -0.002]);
 }
 
-/// Material.Pavement (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920579943,
-/// Normal 9439519281, Roughness 9439519532.
+/// Material.Pavement (pre-2022 materials).
 #[test]
-fn a_pre_2022_pavement_part_shows_its_2022_maps() {
-	shows_its_only_maps("Pavement");
+fn a_pre_2022_pavement_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Pavement", [0.615, 0.01]);
 }
 
-/// Material.Rock (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920587470,
-/// Normal 9439538417, Roughness 9439545859.
+/// Material.Rock (pre-2022 materials).
 #[test]
-fn a_pre_2022_rock_part_shows_its_2022_maps() {
-	shows_its_only_maps("Rock");
+fn a_pre_2022_rock_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Rock", [0.705, 0.001]);
 }
 
-/// Material.Salt (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920590225,
-/// Normal 9439565809, Roughness 9439566688.
+/// Material.Salt (pre-2022 materials).
 #[test]
-fn a_pre_2022_salt_part_shows_its_2022_maps() {
-	shows_its_only_maps("Salt");
+fn a_pre_2022_salt_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Salt", [0.873, -0.003]);
 }
 
-/// Material.Sandstone (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920596120,
-/// Normal 9439596530, Roughness 9439596711.
+/// Material.Sandstone (pre-2022 materials).
 #[test]
-fn a_pre_2022_sandstone_part_shows_its_2022_maps() {
-	shows_its_only_maps("Sandstone");
+fn a_pre_2022_sandstone_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Sandstone", [0.71, -0.006]);
 }
 
-/// Material.Snow (pre-2022 materials), Roblox staff, https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or
-/// pre-2022 materials, you will receive new “parity” materials ensuring that materials that were formerly terrain-only are now
-/// available on parts. Note there are only 2022 versions of these". G:parts/materials "Current Base": ColorMap 9920620284,
-/// Normal 9439632006, Roughness 9439632145.
+/// Material.Snow (pre-2022 materials).
 #[test]
-fn a_pre_2022_snow_part_shows_its_2022_maps() {
-	shows_its_only_maps("Snow");
+fn a_pre_2022_snow_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Snow", [0.905, -0.007]);
 }
 
 /// The shades across a 4 x 4 stud MeshPart of `name` facing the camera, `seconds` into play, its UVs laid out over the whole 0:1
 /// space and its TextureID a ramp from black to white across them.
 fn ramp(name: &str, use_2022: bool, seconds: f32) -> Vec<i32> {
-	static BENCH: OnceLock<Bench> = OnceLock::new();
 	const RAMP: &str = "7000030";
-	let bench = BENCH.get_or_init(|| {
-		let ramp = image(|x, _| [(x * 17) as u8, (x * 17) as u8, (x * 17) as u8, 255]);
-		let images = [("7000000".to_string(), flat([0, 0, 0, 255])), (RAMP.to_string(), ramp)];
-		Bench::new("forcefield", &images, &[("meshes/plate.mesh", super::vertex_colour_tests::quad_mesh([255; 4]))])
-	});
+	thread_local! {
+		static BENCH: Rc<Bench> = {
+			let ramp = image(|x, _| [(x * 17) as u8, (x * 17) as u8, (x * 17) as u8, 255]);
+			let images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), (RAMP.to_string(), ramp)];
+			Rc::new(Bench::sharing(6, || images, &[("meshes/plate.mesh", super::vertex_colour_tests::quad_mesh([255; 4]))]))
+		};
+	}
+	let bench = BENCH.with(Rc::clone);
 	let mut place = Place::new().serving("Use2022MaterialsXml", use_2022);
 	let size = Vector3::new(4.0, 4.0, 0.05);
 	let plate = InstanceBuilder::new("MeshPart")
@@ -2466,3 +2560,6 @@ fn a_2022_forcefield_displays_its_textures_range_from_dark_to_light() {
 fn a_pre_2022_forcefield_displays_its_textures_range_from_dark_to_light() {
 	displays_its_textures_range(false);
 }
+
+mod mapped_reflections;
+mod mirror_scope;

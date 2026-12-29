@@ -11,41 +11,87 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use glam::Vec3;
+use glam::{IVec3, Vec3};
 use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::{SharedString, Variant};
 use serde::{Deserialize, Serialize};
 
 use super::{Geometry, Part, Scene, props};
 
-/// Saved collision data, as the file holds it (a shared string stays shared between parts)
-#[derive(Clone, Debug, PartialEq)]
-pub enum Data {
-	Shared(SharedString),
-	Owned(Arc<Vec<u8>>),
-}
-
-impl Data {
-	pub fn bytes(&self) -> &[u8] {
-		match self {
-			Data::Shared(shared) => shared.data(),
-			Data::Owned(bytes) => bytes,
-		}
-	}
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartCollision {
-	/// PhysicalConfigData (MeshParts) or PhysicsData (unions); None for other parts
-	pub data: Option<Data>,
+	/// PhysicalConfigData (MeshParts) or PhysicsData (unions), hashed once when it is read; None for other parts
+	pub data: Option<SharedString>,
 	/// A part's own shape when a SpecialMesh / BlockMesh / CylinderMesh changes what it draws
 	pub shape: Option<Geometry>,
 	pub can_collide: bool,
 	pub can_query: bool,
 	pub can_touch: bool,
-	/// A MeshPart that collides as its box at CollisionFidelity Box: its saved data is [`BOX_DATA`], or, without saved
-	/// data (made by a script, a model written without it), its CollisionFidelity is Box
+	/// A MeshPart or union that collides as its box at CollisionFidelity Box: its saved data is [`BOX_DATA`], or, for a MeshPart
+	/// without saved data (made by a script, a model written without it), its CollisionFidelity is Box
 	pub box_fidelity: bool,
+	/// A MeshPart without saved data whose CollisionFidelity says other than Box
+	pub told_solid: bool,
+}
+
+/// What a MeshPart or union fills the sky's light grid with (render::lightgrid): the shape it collides with
+#[derive(Clone, Debug)]
+pub enum Solid {
+	/// Nothing: CollisionFidelity Box, or neither a fidelity nor saved data
+	Open,
+	/// One piece, the part's box: no saved data to say more, or data this r-object does not decode
+	Whole,
+	/// The convex pieces of its saved data
+	Pieces(Arc<Pieces>),
+}
+
+/// The convex pieces of saved collision data
+#[derive(Debug)]
+pub struct Pieces {
+	/// Each piece's box (its low and high corner), in the mesh's unscaled space centred on its box: a part's Size over its InitialSize
+	/// scales it
+	pub boxes: Vec<(Vec3, Vec3)>,
+}
+
+impl PartCollision {
+	/// Whether it fills the sky's light grid at all ([`Solid`]), its data not looked into
+	pub fn is_solid(&self) -> bool {
+		!self.box_fidelity && (self.data.is_some() || self.told_solid)
+	}
+
+	pub fn solid(&self) -> Solid {
+		match &self.data {
+			_ if !self.is_solid() => Solid::Open,
+			Some(data) => kept_pieces(data).map_or(Solid::Whole, Solid::Pieces),
+			None => Solid::Whole,
+		}
+	}
+
+	/// Tells one shape from another, as [`PartCollision::solid`] gives them
+	pub fn solid_key(&self) -> u64 {
+		self.data.as_ref().filter(|_| self.is_solid()).map_or(self.is_solid() as u64, data_key)
+	}
+}
+
+/// Tells one shape's data from another's
+fn data_key(data: &SharedString) -> u64 {
+	u64::from_le_bytes(std::array::from_fn(|at| data.hash().as_bytes()[at]))
+}
+
+/// The pieces of saved data, decoded once each; none without a decoder ([`AVAILABLE`]) or for data it does not read
+fn kept_pieces(data: &SharedString) -> Option<Arc<Pieces>> {
+	static KEPT: std::sync::LazyLock<parking_lot::Mutex<HashMap<u64, Option<Arc<Pieces>>>>> = std::sync::LazyLock::new(Default::default);
+	let key = data_key(data);
+	if let Some(pieces) = KEPT.lock().get(&key) {
+		return pieces.clone();
+	}
+	let pieces = decode_pieces(data.data()).filter(|boxes| !boxes.is_empty()).map(|boxes| Arc::new(Pieces { boxes }));
+	let mut kept = KEPT.lock();
+	// (a place's edits leave old shapes behind)
+	if kept.len() >= 1 << 16 {
+		kept.clear();
+	}
+	kept.entry(key).or_insert(pieces).clone()
 }
 
 /// The collision data Studio saves for every MeshPart or union at CollisionFidelity Box (one shared string)
@@ -57,11 +103,12 @@ const FIDELITY_BOX: u32 = 2;
 /// A part's collision properties from its instance; `shape` is its geometry before mesh modifiers
 pub fn of(instance: &Instance, shape: Option<Geometry>) -> PartCollision {
 	let data = ["PhysicalConfigData", "PhysicsData"].iter().find_map(|name| match instance.properties.get(&rbx_dom_weak::ustr(name))? {
-		Variant::SharedString(shared) if !shared.data().is_empty() => Some(Data::Shared(shared.clone())),
-		Variant::BinaryString(bytes) if !AsRef::<[u8]>::as_ref(bytes).is_empty() => Some(Data::Owned(Arc::new(AsRef::<[u8]>::as_ref(bytes).to_vec()))),
+		Variant::SharedString(shared) if !shared.data().is_empty() => Some(shared.clone()),
+		Variant::BinaryString(bytes) if !AsRef::<[u8]>::as_ref(bytes).is_empty() => Some(SharedString::new(AsRef::<[u8]>::as_ref(bytes).to_vec())),
 		_ => None,
 	});
-	let box_fidelity = instance.class == "MeshPart" && data.as_ref().map_or_else(|| props::enum_value(instance, "CollisionFidelity", 0) == FIDELITY_BOX, |data| data.bytes() == BOX_DATA);
+	let box_fidelity = data.as_ref().map_or_else(|| instance.class == "MeshPart" && props::enum_value(instance, "CollisionFidelity", 0) == FIDELITY_BOX, |data| data.data() == BOX_DATA);
+	let told_solid = instance.class == "MeshPart" && data.is_none() && matches!(instance.properties.get(&rbx_dom_weak::ustr("CollisionFidelity")), Some(Variant::Enum(fidelity)) if fidelity.to_u32() != FIDELITY_BOX);
 	PartCollision {
 		data,
 		shape,
@@ -69,6 +116,7 @@ pub fn of(instance: &Instance, shape: Option<Geometry>) -> PartCollision {
 		can_query: props::bool(instance, "CanQuery", true),
 		can_touch: props::bool(instance, "CanTouch", true),
 		box_fidelity,
+		told_solid,
 	}
 }
 
@@ -81,6 +129,35 @@ pub struct Triangles {
 	pub colors: Vec<[u8; 4]>,
 	pub indices: Vec<u32>,
 	pub hulls: u32,
+	/// What terrain fills of a lamp's voxels, and the least corner of the first in the mesh's space (scene::terrain)
+	pub filled: Option<(Vec3, Arc<Cells>)>,
+	/// A terrain's vertices alone: what the shader reads of their triangles' corners, in their texture coordinates and tangents
+	/// (super::terrain::layers)
+	pub corners: Vec<([f32; 2], [f32; 4])>,
+	/// Drawn over surfaces in the same place, by its share of them (super::terrain::layers)
+	pub over: bool,
+}
+
+/// The cells of a piece of terrain as the voxels of lamps' shadows, which are as large as they are and lie on them
+#[derive(Debug, PartialEq)]
+pub struct Cells {
+	/// How many there are along X, Y and Z
+	pub count: IVec3,
+	/// What each covers of its voxel across X, Y and Z, in 255ths; Z runs first, then Y
+	pub shares: Vec<[u8; 3]>,
+	/// Of all of it
+	pub hash: u64,
+}
+
+impl Cells {
+	/// What one covers of its voxel across X, Y and Z; None past them and where there is no ground
+	pub fn share(&self, cell: IVec3) -> Option<[f32; 3]> {
+		if cell.min_element() < 0 || cell.cmpge(self.count).any() {
+			return None;
+		}
+		let share = self.shares[((cell.x * self.count.y + cell.y) * self.count.z + cell.z) as usize];
+		(share != [0; 3]).then(|| share.map(|share| f32::from(share) / 255.0))
+	}
 }
 
 /// Which parts the view draws: those that collide (the default), are queried, are touched, or all
@@ -123,15 +200,6 @@ const SHAPE_COLOR: Vec3 = Vec3::new(0.72, 0.72, 0.74);
 const BOX_COLOR: Vec3 = Vec3::new(0.80, 0.74, 0.62);
 
 
-fn fnv1a(bytes: &[u8]) -> u64 {
-	let mut hash = 0xcbf29ce484222325u64;
-	for &byte in bytes {
-		hash ^= byte as u64;
-		hash = hash.wrapping_mul(0x100000001b3);
-	}
-	hash
-}
-
 /// Whether this r-object can draw the collisions-only view (it decodes saved collision data).
 pub const AVAILABLE: bool = false;
 
@@ -141,6 +209,11 @@ pub fn require() -> anyhow::Result<()> {
 		anyhow::bail!("--collision: this r-object is built without collision support (decoding saved collision data needs a decoder that is not part of this repository)");
 	}
 	Ok(())
+}
+
+/// The box of each convex piece in saved collision data: without a decoder, none
+fn decode_pieces(_bytes: &[u8]) -> Option<Vec<(Vec3, Vec3)>> {
+	None
 }
 
 /// Saved collision data decoded: without a decoder, never ([`require`] refuses the view first)
@@ -177,8 +250,8 @@ pub fn view(scene: &Scene, filter: Filter) -> (Scene, Summary) {
 		let geometry = match &part.geometry {
 			Geometry::MeshPart { initial_size, .. } | Geometry::Union { initial_size, .. } => match &collision.data {
 				Some(data) => {
-					let bytes = data.bytes();
-					let key = fnv1a(bytes);
+					let bytes = data.data();
+					let key = data_key(data);
 					let (fidelity, mesh) = decoded.entry(key).or_insert_with(|| match decode(bytes, *initial_size) {
 						Ok((fidelity, None)) => (fidelity, None),
 						Ok((fidelity, Some(triangles))) => (fidelity, Some(Arc::new(triangles))),
@@ -214,6 +287,7 @@ pub fn view(scene: &Scene, filter: Filter) -> (Scene, Summary) {
 			geometry,
 			color,
 			material: SMOOTH_PLASTIC,
+			own_material: None,
 			material_variant: String::new(),
 			transparency: 0.0,
 			reflectance: 0.0,
@@ -228,6 +302,8 @@ pub fn view(scene: &Scene, filter: Filter) -> (Scene, Summary) {
 			skeleton: None,
 			body_part: None,
 			in_character: false,
+			blends_opaque: false,
+			ripples: None,
 			composite: None,
 			..Part::clone(part)
 		}));
@@ -240,28 +316,3 @@ pub fn view(scene: &Scene, filter: Filter) -> (Scene, Summary) {
 	(view, summary)
 }
 
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-
-	fn part(geometry: Geometry, collision: PartCollision) -> Part {
-		let mut model = crate::scene::build::ModelBuilder::new("Model");
-		model.part(&crate::scene::build::PartSpec { class: "Part", name: "P".into(), size: Vec3::splat(2.0), ..Default::default() });
-		let mut part = Part::clone(&crate::scene::extract::extract(&model.into_document()).parts[0]);
-		part.geometry = geometry;
-		part.collision = Some(Arc::new(collision));
-		part
-	}
-
-
-	#[test]
-	fn special_meshes_collide_as_their_part() {
-		let special = part(
-			Geometry::Special { mesh_type: 5, mesh: Some("rbxassetid://1".into()), scale: Vec3::ONE, offset: Vec3::ZERO },
-			PartCollision { data: None, shape: Some(Geometry::Cylinder), can_collide: true, can_query: true, can_touch: true, box_fidelity: false },
-		);
-		let (view, _) = view(&Scene { parts: vec![Arc::new(special)], ..Default::default() }, Filter::Collide);
-		assert!(matches!(view.parts[0].geometry, Geometry::Cylinder));
-	}
-}

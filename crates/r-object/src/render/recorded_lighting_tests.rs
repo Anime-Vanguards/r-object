@@ -6,7 +6,7 @@
 use rbx_dom_weak::types::{Color3, Enum};
 
 use super::recorded_light_tests::{Block, Case};
-use super::recorded_scenes::Shot;
+use super::recorded_scenes::{Picture, Shot, Verdict};
 
 static LIGHTING_FOGSTART_20: Shot = Shot::installed("audit-lighting-fogstart-lighting-fogstart-20", [0.0, 6.0, 20.0], [0.0, 4.0, -20.0], 70.0);
 static LIGHTING_FOGSTART_60: Shot = Shot::installed("audit-lighting-fogstart-lighting-fogstart-60", [0.0, 6.0, 20.0], [0.0, 4.0, -20.0], 70.0);
@@ -80,10 +80,10 @@ fn recorded_lighting_ambient_255_255_255() {
 }
 
 /// Decides "Lighting.OutdoorAmbient (0, 0, 0)". Lighting.OutdoorAmbient: the hue applied to outdoor areas. Points: open
-/// floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front.
-/// Recording: automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-0-0-0/2026-12-18-143213-70ec12 and
-/// 2026-12-18-160533-306296 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block,
+/// front. Recording:
+/// automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-0-0-0/2026-12-24-060032-d6961d and
+/// 2026-12-24-062510-c5eb63 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_outdoorambient_0_0_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 0.0).into())];
@@ -98,10 +98,10 @@ fn recorded_lighting_outdoorambient_0_0_0() {
 }
 
 /// Decides "Lighting.OutdoorAmbient (0, 0, 255)". Lighting.OutdoorAmbient: the hue applied to outdoor areas. Points: open
-/// floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front.
-/// Recording: automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-0-0-255/2026-12-18-143213-143b13
-/// and 2026-12-18-160524-9c2def (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block,
+/// front. Recording:
+/// automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-0-0-255/2026-12-24-060041-8a688e and
+/// 2026-12-24-062502-052558 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_outdoorambient_0_0_255() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("OutdoorAmbient", Color3::new(0.0, 0.0, 1.0).into())];
@@ -117,11 +117,9 @@ fn recorded_lighting_outdoorambient_0_0_255() {
 
 /// Decides "Lighting.OutdoorAmbient (255, 255, 255)". Lighting.OutdoorAmbient: the hue applied to outdoor areas. Points:
 /// open floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block,
-/// front.
-/// Recording:
-/// automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-255-255-255/2026-12-18-143213-3c1732 and
-/// 2026-12-18-160516-b58b99 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// front. Recording:
+/// automation/3d-light/audit-lighting-outdoorambient-lighting-outdoorambient-255-255-255/2026-12-24-060049-67d9ca and
+/// 2026-12-24-062454-d35f52 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_outdoorambient_255_255_255() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("OutdoorAmbient", Color3::new(1.0, 1.0, 1.0).into())];
@@ -142,7 +140,6 @@ fn recorded_lighting_outdoorambient_255_255_255() {
 /// Recording:
 /// 3d-light/audit-lighting-ambientocclusionintensity-lighting-ambientocclusionintensity-0/2026-12-17-233825-693c79 (repeat
 /// 1).
-#[ignore = "known failing: 1 of 8 points differ: [0, 0, 3.6]: [95.2, 94.3, 96.7], Studio [92.5, 91.8, 94.1]"]
 #[test]
 fn recorded_lighting_ambientocclusionintensity_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.0f32.into())];
@@ -165,7 +162,6 @@ fn recorded_lighting_ambientocclusionintensity_0() {
 /// Recording:
 /// 3d-light/audit-lighting-ambientocclusionintensity-lighting-ambientocclusionintensity-0-5/2026-12-17-233912-f43c0f
 /// (repeat 3).
-#[ignore = "known failing: 1 of 8 points differ: [0, 0, 3.6]: [95.2, 94.3, 96.7], Studio [92.5, 91.8, 94.1]"]
 #[test]
 fn recorded_lighting_ambientocclusionintensity_0_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 0.5f32.into())];
@@ -188,7 +184,6 @@ fn recorded_lighting_ambientocclusionintensity_0_5() {
 /// Recording:
 /// 3d-light/audit-lighting-ambientocclusionintensity-lighting-ambientocclusionintensity-1/2026-12-17-233953-0b92eb (repeat
 /// 1).
-#[ignore = "known failing: 1 of 8 points differ: [0, 0, 3.6]: [95.2, 94.3, 96.7], Studio [92.5, 91.8, 94.1]"]
 #[test]
 fn recorded_lighting_ambientocclusionintensity_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -360,7 +355,6 @@ fn recorded_lighting_clocktime_6_2() {
 /// Decides "Lighting.ClockTime 7". Lighting.ClockTime: the time of day in hours; the sun and moon stand by it. Points: open
 /// floor, left; open floor, front; open floor, behind; block, top; block, front; dark tile; red tile.
 /// Recording: 3d-light/audit-lighting-clocktime-lighting-clocktime-7/2026-12-17-234747-d213a3 (repeat 3).
-#[ignore = "known failing: 1 of 7 points differ: [-3, 0, 10]: [78.6, 77.8, 80.1], Studio [74.4, 73.8, 75.9]"]
 #[test]
 fn recorded_lighting_clocktime_7() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ClockTime", 7.0f32.into())];
@@ -445,10 +439,9 @@ fn recorded_lighting_clocktime_21() {
 
 /// Decides "Lighting.GeographicLatitude 0". Lighting.GeographicLatitude: the latitude, which moves the sun and moon.
 /// Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's shadow
-/// at 14 o'clock; dark tile; red tile.
-/// Recording: automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-0/2026-12-18-131034-4decfe
-/// and 2026-12-18-142718-934470 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// at 14 o'clock; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-0/2026-12-24-060057-74a529 and
+/// 2026-12-24-062445-77634f (studio-automation), the first read.
 #[test]
 fn recorded_lighting_geographiclatitude_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 0.0f32.into())];
@@ -459,19 +452,16 @@ fn recorded_lighting_geographiclatitude_0() {
 		([0.5, 4.0, 0.3], [175.625, 174.5625, 177.0]),
 		([0.0, 2.5, 2.0], [70.4375, 70.0, 72.0]),
 		([-4.5, 0.0, 3.0], [70.4375, 70.0, 72.0]),
-		([5.0, 0.2, 8.0], [56.0, 56.0, 56.0]),
+		([5.0, 0.2, 8.0], [56.0; 3]),
 		([9.0, 0.2, 8.0], [202.0, 30.0, 30.0]),
 	]);
 }
 
 /// Decides "Lighting.GeographicLatitude 23.5". Lighting.GeographicLatitude: the latitude, which moves the sun and moon.
 /// Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's shadow
-/// at 14 o'clock; dark tile; red tile.
-/// Recording:
-/// automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-23-5/2026-12-18-131034-67c033 and
-/// 2026-12-18-142718-24ff73 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 8 points differ: [-4.5, 0, 3]: [128.1, 127.2, 129.9], Studio [120.2, 119.5, 122.4]"]
+/// at 14 o'clock; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-23-5/2026-12-24-060105-1e6ad9 and
+/// 2026-12-24-062437-4cc7fa (studio-automation), the first read.
 #[test]
 fn recorded_lighting_geographiclatitude_23_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 23.5f32.into())];
@@ -482,17 +472,16 @@ fn recorded_lighting_geographiclatitude_23_5() {
 		([0.5, 4.0, 0.3], [179.0, 177.9375, 180.4375]),
 		([0.0, 2.5, 2.0], [70.4375, 70.0, 72.0]),
 		([-4.5, 0.0, 3.0], [120.1875, 119.5, 122.375]),
-		([5.0, 0.2, 8.0], [51.75, 51.75, 51.75]),
+		([5.0, 0.2, 8.0], [51.75; 3]),
 		([9.0, 0.2, 8.0], [205.625, 27.1875, 27.1875]),
 	]);
 }
 
 /// Decides "Lighting.GeographicLatitude 45". Lighting.GeographicLatitude: the latitude, which moves the sun and moon.
 /// Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's shadow
-/// at 14 o'clock; dark tile; red tile.
-/// Recording: automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-45/2026-12-18-131034-4f6c44
-/// and 2026-12-18-142718-846d6e (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// at 14 o'clock; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-45/2026-12-24-060113-5a1ca8 and
+/// 2026-12-24-062428-670e17 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_geographiclatitude_45() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 45.0f32.into())];
@@ -503,18 +492,16 @@ fn recorded_lighting_geographiclatitude_45() {
 		([0.5, 4.0, 0.3], [174.0, 173.3125, 176.0]),
 		([0.0, 2.5, 2.0], [133.0, 131.4375, 134.1875]),
 		([-4.5, 0.0, 3.0], [174.0, 173.625, 176.0]),
-		([5.0, 0.2, 8.0], [47.0, 47.0, 47.0]),
+		([5.0, 0.2, 8.0], [47.0; 3]),
 		([9.0, 0.2, 8.0], [202.0, 23.625, 23.625]),
 	]);
 }
 
 /// Decides "Lighting.GeographicLatitude 66.5". Lighting.GeographicLatitude: the latitude, which moves the sun and moon.
 /// Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's shadow
-/// at 14 o'clock; dark tile; red tile.
-/// Recording:
-/// automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-66-5/2026-12-18-131034-9af27d and
-/// 2026-12-18-142718-9e9e70 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// at 14 o'clock; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-66-5/2026-12-24-060121-a433d0 and
+/// 2026-12-24-062419-c9bfb6 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_geographiclatitude_66_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 66.5f32.into())];
@@ -525,17 +512,16 @@ fn recorded_lighting_geographiclatitude_66_5() {
 		([0.5, 4.0, 0.3], [160.8125, 159.875, 162.5]),
 		([0.0, 2.5, 2.0], [165.0, 164.0, 166.4375]),
 		([-4.5, 0.0, 3.0], [160.75, 159.9375, 162.6875]),
-		([5.0, 0.2, 8.0], [39.0, 39.0, 39.0]),
+		([5.0, 0.2, 8.0], [39.0; 3]),
 		([9.0, 0.2, 8.0], [190.0, 19.3125, 19.3125]),
 	]);
 }
 
 /// Decides "Lighting.GeographicLatitude 90". Lighting.GeographicLatitude: the latitude, which moves the sun and moon.
 /// Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's shadow
-/// at 14 o'clock; dark tile; red tile.
-/// Recording: automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-90/2026-12-18-143213-036be1
-/// and 2026-12-18-160605-fab2b4 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// at 14 o'clock; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-geographiclatitude-lighting-geographiclatitude-90/2026-12-24-060129-0be02b and
+/// 2026-12-24-062411-6a6d83 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_geographiclatitude_90() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GeographicLatitude", 90.0f32.into())];
@@ -546,17 +532,16 @@ fn recorded_lighting_geographiclatitude_90() {
 		([0.5, 4.0, 0.3], [130.0, 128.875, 131.5]),
 		([0.0, 2.5, 2.0], [182.0, 181.0, 183.9375]),
 		([-4.5, 0.0, 3.0], [130.0, 128.75, 131.4375]),
-		([5.0, 0.2, 8.0], [27.3125, 27.3125, 27.3125]),
+		([5.0, 0.2, 8.0], [27.3125; 3]),
 		([9.0, 0.2, 8.0], [161.5625, 13.0, 13.0]),
 	]);
 }
 
-/// Decides "Lighting.ColorShift_Top (255, 0, 0)". Lighting.ColorShift_Top: the hue of light reflected from surfaces facing
-/// the sun or moon. Points: open floor, left; open floor, front; open floor, behind; block, top; dark tile; red tile;
-/// middle of the slab's shadow at 14 o'clock.
-/// Recording: automation/3d-light/audit-lighting-colorshift-top-lighting-colorshift-top-255-0-0/2026-12-18-131034-c1d64b
-/// and 2026-12-18-142718-eacdbb (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Decides "Lighting.ColorShift_Top (255, 0, 0)". Lighting.ColorShift_Top: the hue of light reflected from surfaces
+/// facing the sun or moon. Points: open floor, left; open floor, front; open floor, behind; block, top; dark tile; red
+/// tile; middle of the slab's shadow at 14 o'clock. Recording:
+/// automation/3d-light/audit-lighting-colorshift-top-lighting-colorshift-top-255-0-0/2026-12-24-060138-1bb613 and
+/// 2026-12-24-062402-7ad4e2 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_colorshift_top_255_0_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ColorShift_Top", Color3::new(1.0, 0.0, 0.0).into())];
@@ -624,12 +609,10 @@ fn recorded_lighting_colorshift_bottom_0_255_0() {
 }
 
 /// Decides "Lighting.ExposureCompensation -3". Lighting.ExposureCompensation: the exposure bias in stops, before tone
-/// mapping. Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's
-/// shadow at 14 o'clock; dark tile; red tile.
-/// Recording:
-/// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-minus3/2026-12-18-131034-d99624
-/// and 2026-12-18-142718-914246 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// mapping. Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the
+/// slab's shadow at 14 o'clock; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-minus3/2026-12-24-060146-3e3d00
+/// and 2026-12-24-062354-a45979 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_exposurecompensation_minus_3() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ExposureCompensation", (-3.0f32).into())];
@@ -638,20 +621,18 @@ fn recorded_lighting_exposurecompensation_minus_3() {
 		([-3.0, 0.0, 10.0], [46.1875, 45.5625, 47.0]),
 		([3.0, 0.0, -9.0], [42.0, 41.875, 43.0625]),
 		([0.5, 4.0, 0.3], [42.25, 42.0, 43.625]),
-		([0.0, 2.5, 2.0], [11.0, 11.0, 11.0]),
-		([-4.5, 0.0, 3.0], [11.0, 11.0, 11.0]),
-		([5.0, 0.2, 8.0], [8.0, 8.0, 8.0]),
+		([0.0, 2.5, 2.0], [11.0; 3]),
+		([-4.5, 0.0, 3.0], [11.0; 3]),
+		([5.0, 0.2, 8.0], [8.0; 3]),
 		([9.0, 0.2, 8.0], [59.625, 4.0, 4.0]),
 	]);
 }
 
 /// Decides "Lighting.ExposureCompensation -1". Lighting.ExposureCompensation: the exposure bias in stops, before tone
-/// mapping. Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's
-/// shadow at 14 o'clock; dark tile; red tile.
-/// Recording:
-/// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-minus1/2026-12-18-131034-9f0d20
-/// and 2026-12-18-142718-f49260 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// mapping. Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the
+/// slab's shadow at 14 o'clock; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-minus1/2026-12-24-060154-0fbeca
+/// and 2026-12-24-062344-a26884 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_exposurecompensation_minus_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ExposureCompensation", (-1.0f32).into())];
@@ -662,18 +643,16 @@ fn recorded_lighting_exposurecompensation_minus_1() {
 		([0.5, 4.0, 0.3], [122.4375, 121.9375, 124.3125]),
 		([0.0, 2.5, 2.0], [39.0, 39.0, 40.4375]),
 		([-4.5, 0.0, 3.0], [39.0, 39.0, 40.375]),
-		([5.0, 0.2, 8.0], [30.125, 30.125, 30.125]),
+		([5.0, 0.2, 8.0], [30.125; 3]),
 		([9.0, 0.2, 8.0], [153.0, 15.875, 15.875]),
 	]);
 }
 
 /// Decides "Lighting.ExposureCompensation 1". Lighting.ExposureCompensation: the exposure bias in stops, before tone
-/// mapping. Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's
-/// shadow at 14 o'clock; dark tile; red tile.
-/// Recording:
-/// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-1/2026-12-18-131034-dee00a and
-/// 2026-12-18-142718-a9f2c4 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// mapping. Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the
+/// slab's shadow at 14 o'clock; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-1/2026-12-24-060202-3f8f1b and
+/// 2026-12-24-062336-180138 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_exposurecompensation_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ExposureCompensation", 1.0f32.into())];
@@ -684,26 +663,24 @@ fn recorded_lighting_exposurecompensation_1() {
 		([0.5, 4.0, 0.3], [219.0, 218.0, 220.0]),
 		([0.0, 2.5, 2.0], [116.0, 115.0, 117.875]),
 		([-4.5, 0.0, 3.0], [116.0625, 115.0, 117.9375]),
-		([5.0, 0.2, 8.0], [95.1875, 95.1875, 95.1875]),
+		([5.0, 0.2, 8.0], [95.1875; 3]),
 		([9.0, 0.2, 8.0], [235.0, 54.875, 54.875]),
 	]);
 }
 
 /// Decides "Lighting.ExposureCompensation 3". Lighting.ExposureCompensation: the exposure bias in stops, before tone
-/// mapping. Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the slab's
-/// shadow at 14 o'clock; dark tile; red tile.
-/// Recording:
-/// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-3/2026-12-18-131034-1a3041 and
-/// 2026-12-18-142718-579079 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// mapping. Points: open floor, left; open floor, front; open floor, behind; block, top; block, front; middle of the
+/// slab's shadow at 14 o'clock; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-exposurecompensation-lighting-exposurecompensation-3/2026-12-24-060211-d6a35c and
+/// 2026-12-24-062328-01c1e8 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_exposurecompensation_3() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ExposureCompensation", 3.0f32.into())];
 	Case { camera: LAYOUT_1_CAMERA, parts: &LAYOUT_1, lighting, children: vec![] }.shows(&[
-		([-12.0, 0.0, 8.0], [255.0, 255.0, 255.0]),
-		([-3.0, 0.0, 10.0], [255.0, 255.0, 255.0]),
-		([3.0, 0.0, -9.0], [255.0, 255.0, 255.0]),
-		([0.5, 4.0, 0.3], [255.0, 255.0, 255.0]),
+		([-12.0, 0.0, 8.0], [255.0; 3]),
+		([-3.0, 0.0, 10.0], [255.0; 3]),
+		([3.0, 0.0, -9.0], [255.0; 3]),
+		([0.5, 4.0, 0.3], [255.0; 3]),
 		([0.0, 2.5, 2.0], [216.3125, 216.0, 217.625]),
 		([-4.5, 0.0, 3.0], [215.0, 214.0, 216.0]),
 		([5.0, 0.2, 8.0], [208.0, 207.9375, 207.8125]),
@@ -712,14 +689,12 @@ fn recorded_lighting_exposurecompensation_3() {
 }
 
 /// Decides "Lighting.ShadowSoftness 0". Lighting.ShadowSoftness: how blurry the shadows are, 0 to 1. Points: floor inside
-/// the slab's shadow, 0.9 studs from its front edge; floor inside the slab's shadow, 0.45 studs from its front edge; floor
-/// inside the slab's shadow, 0.2 studs from its front edge; floor outside the slab's shadow, 0.2 studs from its front edge;
-/// floor outside the slab's shadow, 0.45 studs from its front edge; floor outside the slab's shadow, 0.9 studs from its
-/// front edge; middle of the slab's shadow at 14 o'clock.
-/// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0/2026-12-18-143213-3c19e7 and
-/// 2026-12-18-160500-4f2cd1 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 7 points differ: [-4.5, 0, 6.1]: [107.9, 107.1, 109.5], Studio [96.8, 96.2, 98.6]"]
+/// the slab's shadow, 0.9 studs from its front edge; floor inside the slab's shadow, 0.45 studs from its front edge;
+/// floor inside the slab's shadow, 0.2 studs from its front edge; floor outside the slab's shadow, 0.2 studs from its
+/// front edge; floor outside the slab's shadow, 0.45 studs from its front edge; floor outside the slab's shadow, 0.9
+/// studs from its front edge; middle of the slab's shadow at 14 o'clock. Recording:
+/// automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0/2026-12-24-060219-649f90 and
+/// 2026-12-24-062316-97acc5 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_shadowsoftness_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ShadowSoftness", 0.0f32.into())];
@@ -734,15 +709,13 @@ fn recorded_lighting_shadowsoftness_0() {
 	]);
 }
 
-/// Decides "Lighting.ShadowSoftness 0.5". Lighting.ShadowSoftness: how blurry the shadows are, 0 to 1. Points: floor inside
-/// the slab's shadow, 0.9 studs from its front edge; floor inside the slab's shadow, 0.45 studs from its front edge; floor
-/// inside the slab's shadow, 0.2 studs from its front edge; floor outside the slab's shadow, 0.2 studs from its front edge;
-/// floor outside the slab's shadow, 0.45 studs from its front edge; floor outside the slab's shadow, 0.9 studs from its
-/// front edge; middle of the slab's shadow at 14 o'clock.
-/// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0-5/2026-12-18-143213-bf2ca0 and
-/// 2026-12-18-160452-0391a7 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
-#[ignore = "known failing: 1 of 7 points differ: [-4.5, 0, 6.1]: [124.6, 123.7, 126.1], Studio [126.5, 125.8, 128.2]"]
+/// Decides "Lighting.ShadowSoftness 0.5". Lighting.ShadowSoftness: how blurry the shadows are, 0 to 1. Points: floor
+/// inside the slab's shadow, 0.9 studs from its front edge; floor inside the slab's shadow, 0.45 studs from its front
+/// edge; floor inside the slab's shadow, 0.2 studs from its front edge; floor outside the slab's shadow, 0.2 studs from
+/// its front edge; floor outside the slab's shadow, 0.45 studs from its front edge; floor outside the slab's shadow, 0.9
+/// studs from its front edge; middle of the slab's shadow at 14 o'clock. Recording:
+/// automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-0-5/2026-12-24-060227-f3c978 and
+/// 2026-12-24-062306-213363 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_shadowsoftness_0_5() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ShadowSoftness", 0.5f32.into())];
@@ -758,13 +731,12 @@ fn recorded_lighting_shadowsoftness_0_5() {
 }
 
 /// Decides "Lighting.ShadowSoftness 1". Lighting.ShadowSoftness: how blurry the shadows are, 0 to 1. Points: floor inside
-/// the slab's shadow, 0.9 studs from its front edge; floor inside the slab's shadow, 0.45 studs from its front edge; floor
-/// inside the slab's shadow, 0.2 studs from its front edge; floor outside the slab's shadow, 0.2 studs from its front edge;
-/// floor outside the slab's shadow, 0.45 studs from its front edge; floor outside the slab's shadow, 0.9 studs from its
-/// front edge; middle of the slab's shadow at 14 o'clock.
-/// Recording: automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-1/2026-12-18-143213-164fc6 and
-/// 2026-12-18-160444-41ff7c (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// the slab's shadow, 0.9 studs from its front edge; floor inside the slab's shadow, 0.45 studs from its front edge;
+/// floor inside the slab's shadow, 0.2 studs from its front edge; floor outside the slab's shadow, 0.2 studs from its
+/// front edge; floor outside the slab's shadow, 0.45 studs from its front edge; floor outside the slab's shadow, 0.9
+/// studs from its front edge; middle of the slab's shadow at 14 o'clock. Recording:
+/// automation/3d-light/audit-lighting-shadowsoftness-lighting-shadowsoftness-1/2026-12-24-060235-f3d719 and
+/// 2026-12-24-062255-011e59 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_shadowsoftness_1() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("ShadowSoftness", 1.0f32.into())];
@@ -779,11 +751,11 @@ fn recorded_lighting_shadowsoftness_1() {
 	]);
 }
 
-/// Decides "Lighting.GlobalShadows false". Lighting.GlobalShadows: whether the sun's and moon's shadows are drawn. Points:
-/// middle of the slab's shadow at 14 o'clock; room, floor; floor 1 studs before the block; open floor, left; block, front.
-/// Recording: automation/3d-light/audit-lighting-globalshadows-lighting-globalshadows-false/2026-12-18-143213-d7120f and
-/// 2026-12-18-160557-0e6c5f (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Decides "Lighting.GlobalShadows false". Lighting.GlobalShadows: whether the sun's and moon's shadows are drawn.
+/// Points: middle of the slab's shadow at 14 o'clock; room, floor; floor 1 studs before the block; open floor, left;
+/// block, front. Recording:
+/// automation/3d-light/audit-lighting-globalshadows-lighting-globalshadows-false/2026-12-24-060243-1baee6 and
+/// 2026-12-24-062244-48eb9a (studio-automation), the first read.
 #[test]
 fn recorded_lighting_globalshadows_false() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into()), ("GlobalShadows", false.into())];
@@ -798,11 +770,10 @@ fn recorded_lighting_globalshadows_false() {
 
 /// Decides "Lighting.PrioritizeLightingQuality false". Lighting.PrioritizeLightingQuality: which scales down first as the
 /// quality level falls; at the top level nothing should. Points: open floor, left; open floor, front; open floor, behind;
-/// middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile; red tile.
-/// Recording:
-/// automation/3d-light/audit-lighting-prioritizelightingquality-lighting-prioritizelightingquality-false/2026-12-18-143213-0192cf
-/// and 2026-12-18-160508-3ae821 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-prioritizelightingquality-lighting-prioritizelightingquality-false/2026-12-24-085503-196726
+/// and 2026-12-24-092623-eeacd6 (studio-automation), the first read. A game's script can't set this property:
+/// the place that was recorded holds it.
 #[test]
 fn recorded_lighting_prioritizelightingquality_false() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", false.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -813,17 +784,17 @@ fn recorded_lighting_prioritizelightingquality_false() {
 		([-4.5, 0.0, 3.0], [70.4375, 70.0, 72.0]),
 		([0.5, 4.0, 0.3], [175.625, 174.5625, 177.0]),
 		([0.0, 2.5, 2.0], [70.4375, 70.0, 72.0]),
-		([5.0, 0.2, 8.0], [56.0, 56.0, 56.0]),
+		([5.0, 0.2, 8.0], [56.0; 3]),
 		([9.0, 0.2, 8.0], [202.0, 30.0, 30.0]),
 	]);
 }
 
-/// Decides "Lighting.LightingStyle Soft". Lighting.LightingStyle: the style of the lighting. Points: open floor, left; open
-/// floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile; red
-/// tile.
-/// Recording: automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-soft/2026-12-18-143213-5e3930 and
-/// 2026-12-18-160541-576c7a (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Decides "Lighting.LightingStyle Soft". Lighting.LightingStyle: the style of the lighting. Points: open floor, left;
+/// open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile;
+/// red tile. Recording:
+/// automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-soft/2026-12-24-084651-1f3741 and
+/// 2026-12-24-085234-80f5e1 (studio-automation), the first read. A game's script can't set this property:
+/// the place that was recorded holds it.
 #[test]
 fn recorded_lighting_lightingstyle_soft() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(1).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -834,17 +805,16 @@ fn recorded_lighting_lightingstyle_soft() {
 		([-4.5, 0.0, 3.0], [70.4375, 70.0, 72.0]),
 		([0.5, 4.0, 0.3], [175.625, 174.5625, 177.0]),
 		([0.0, 2.5, 2.0], [70.4375, 70.0, 72.0]),
-		([5.0, 0.2, 8.0], [56.0, 56.0, 56.0]),
+		([5.0, 0.2, 8.0], [56.0; 3]),
 		([9.0, 0.2, 8.0], [202.0, 30.0, 30.0]),
 	]);
 }
 
-/// Decides "Lighting.LightingStyle Realistic". Lighting.LightingStyle: the style of the lighting. Points: open floor, left;
-/// open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front; dark tile;
-/// red tile.
-/// Recording: automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-realistic/2026-12-18-143213-8356db
-/// and 2026-12-18-160549-abb40e (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Decides "Lighting.LightingStyle Realistic". Lighting.LightingStyle: the style of the lighting. Points: open floor,
+/// left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top; block, front; dark
+/// tile; red tile. Recording:
+/// automation/3d-light/audit-lighting-lightingstyle-lighting-lightingstyle-realistic/2026-12-24-060308-610982 and
+/// 2026-12-24-062219-1414fb (studio-automation), the first read.
 #[test]
 fn recorded_lighting_lightingstyle_realistic() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -855,18 +825,16 @@ fn recorded_lighting_lightingstyle_realistic() {
 		([-4.5, 0.0, 3.0], [70.4375, 70.0, 72.0]),
 		([0.5, 4.0, 0.3], [175.625, 174.5625, 177.0]),
 		([0.0, 2.5, 2.0], [70.4375, 70.0, 72.0]),
-		([5.0, 0.2, 8.0], [56.0, 56.0, 56.0]),
+		([5.0, 0.2, 8.0], [56.0; 3]),
 		([9.0, 0.2, 8.0], [202.0, 30.0, 30.0]),
 	]);
 }
 
-/// Decides "Lighting.EnvironmentDiffuseScale 0". Lighting.EnvironmentDiffuseScale 0: no ambient light from the environment.
-/// Points: open floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock; block, top;
-/// block, front; room, floor; room, back wall; room, right wall.
-/// Recording:
-/// automation/3d-light/audit-lighting-environmentdiffusescale-lighting-environmentdiffusescale-0/2026-12-18-131034-4e9eae
-/// and 2026-12-18-142718-eacbc7 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// Decides "Lighting.EnvironmentDiffuseScale 0". Lighting.EnvironmentDiffuseScale 0: no ambient light from the
+/// environment. Points: open floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14
+/// o'clock; block, top; block, front; room, floor; room, back wall; room, right wall. Recording:
+/// automation/3d-light/audit-lighting-environmentdiffusescale-lighting-environmentdiffusescale-0/2026-12-24-060316-f4c5a2
+/// and 2026-12-24-062211-9ab733 (studio-automation), the first read.
 #[test]
 fn recorded_lighting_environmentdiffusescale_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -884,12 +852,10 @@ fn recorded_lighting_environmentdiffusescale_0() {
 }
 
 /// Decides "Lighting.EnvironmentSpecularScale 0". Lighting.EnvironmentSpecularScale 0: no specular light from the
-/// environment. Points: open floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14 o'clock;
-/// block, top; block, front; room, floor; room, back wall; room, right wall.
-/// Recording:
-/// automation/3d-light/audit-lighting-environmentspecularscale-lighting-environmentspecularscale-0/2026-12-18-131034-4bb089
-/// and 2026-12-18-142718-18d0c7 (studio-automation, take 1 read).
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// environment. Points: open floor, left; open floor, front; open floor, behind; middle of the slab's shadow at 14
+/// o'clock; block, top; block, front; room, floor; room, back wall; room, right wall. Recording:
+/// automation/3d-light/audit-lighting-environmentspecularscale-lighting-environmentspecularscale-0/2026-12-24-060324-c9ed6b
+/// and 2026-12-24-062159-0dd5fe (studio-automation), the first read.
 #[test]
 fn recorded_lighting_environmentspecularscale_0() {
 	let lighting = vec![("EnvironmentDiffuseScale", 0.0f32.into()), ("EnvironmentSpecularScale", 0.0f32.into()), ("LightingStyle", Enum::from_u32(0).into()), ("PrioritizeLightingQuality", true.into()), ("AmbientOcclusionIntensity", 1.0f32.into())];
@@ -909,9 +875,8 @@ fn recorded_lighting_environmentspecularscale_0() {
 /// Decides "Lighting.FogStart 20". Lighting.FogStart 20 with FogEnd 100: how much FogColor do blocks at 10 to 110 studs
 /// take? Points: block 20 studs away, front; block 30 studs away, front; block 40 studs away, front; block 60 studs away,
 /// front; block 80 studs away, front; block 110 studs away, front. Recording:
-/// automation/3d-light/audit-lighting-fogstart-lighting-fogstart-20/2026-12-18-131034-9e1398 and 2026-12-18-142718-f8b758
-/// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// automation/3d-light/audit-lighting-fogstart-lighting-fogstart-20/2026-12-24-060332-70de8f and 2026-12-24-062151-d46a43
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_lighting_fogstart_20() {
 	LIGHTING_FOGSTART_20.shows(&[
@@ -927,9 +892,8 @@ fn recorded_lighting_fogstart_20() {
 /// Decides "Lighting.FogStart 60". Lighting.FogStart 60 with FogEnd 100: how much FogColor do blocks at 10 to 110 studs
 /// take? Points: block 20 studs away, front; block 30 studs away, front; block 40 studs away, front; block 60 studs away,
 /// front; block 80 studs away, front; block 110 studs away, front. Recording:
-/// automation/3d-light/audit-lighting-fogstart-lighting-fogstart-60/2026-12-18-131034-f7e4d5 and 2026-12-18-142718-882af8
-/// (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// automation/3d-light/audit-lighting-fogstart-lighting-fogstart-60/2026-12-24-060340-95b813 and 2026-12-24-062142-dd615f
+/// (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_lighting_fogstart_60() {
 	LIGHTING_FOGSTART_60.shows(&[
@@ -942,13 +906,55 @@ fn recorded_lighting_fogstart_60() {
 	]);
 }
 
+/// Lighting's fog takes 2 (1 - 2^-u) of a surface's light at u of the way from FogStart to FogEnd (common.wgsl `linear_fog_share`), wherever it
+/// starts: the fronts of blocks 23 to 94 studs away with FogStart 20, and 32 to 94 studs away with FogStart 60, FogEnd 100 in both. Means of 16x16
+/// pixels in the recordings of the two tests above, whose takes are alike. With u (1 + 0.325 (1 - u)) four points of the first scene and two of the
+/// second were 0.8 to 1.3 of 255 off.
+/// Needs Roblox's default sky from an install.
+#[test]
+fn fog_thickens_the_same_way_from_a_later_start_as_recorded() {
+	LIGHTING_FOGSTART_20.judged(fronts_in_fog(&[
+		([772, 868], [83.301, 82.445, 84.117]),
+		([1001, 829], [111.914, 111.406, 112.195]),
+		([1168, 810], [132.406, 131.984, 133.0]),
+		([1311, 798], [148.0, 148.0, 148.199]),
+		([1440, 791], [161.0, 161.0, 161.0]),
+		([1562, 785], [171.074, 171.008, 171.375]),
+		([1680, 781], [180.148, 180.086, 180.312]),
+		([1795, 778], [188.0, 188.0, 188.0]),
+	]));
+	LIGHTING_FOGSTART_60.judged(fronts_in_fog(&[
+		([1001, 829], [70.344, 70.0, 72.0]),
+		([1311, 798], [70.336, 70.0, 72.0]),
+		([1562, 785], [131.383, 131.066, 132.25]),
+		([1680, 781], [164.98, 164.922, 165.0]),
+		([1795, 778], [184.871, 184.836, 184.906]),
+	]));
+}
+
+/// Every point lies within 0.7 of 255 of what Studio recorded there, by means of 16x16 pixels (at most 0.38 off on a card, 0.52 on Windows' software
+/// renderer).
+fn fronts_in_fog(points: &'static [([usize; 2], [f32; 3])]) -> impl FnOnce(&Picture) -> Verdict {
+	move |picture| {
+		let mut verdict = Verdict { worst: 0.0, misses: Vec::new(), of: points.len() };
+		for &(at, studio) in points {
+			let level = picture.mean(at, 16);
+			let off = level.iter().zip(studio).map(|(level, studio)| (level - studio).abs()).fold(0.0, f32::max);
+			verdict.worst = verdict.worst.max(off);
+			if off > 0.7 {
+				verdict.misses.push(format!("{at:?}: {level:.2?}, Studio {studio:.2?}"));
+			}
+		}
+		verdict
+	}
+}
+
 /// Decides "Lighting.ExtendLightRangeTo120 true". A PointLight of Range 120, alone in the dark, with
 /// Lighting.ExtendLightRangeTo120 left alone: how far does it reach? Points: floor 0 studs from under the light, aside;
 /// floor 20 studs from under the light, aside; floor 40 studs from under the light, aside; floor 60 studs from under the
 /// light, aside; floor 80 studs from under the light, beyond. Recording:
-/// automation/3d-light/audit-lighting-extendlightrangeto120-lighting-extendlightrangeto120-true/2026-12-18-131034-c05e72
-/// and 2026-12-18-142718-1e3d2a (studio-automation, take 1 read). Needs Roblox's default sky from an install.
-/// Not measured: both recordings lack measured frame times and need independent replacements.
+/// automation/3d-light/audit-lighting-extendlightrangeto120-lighting-extendlightrangeto120-true/2026-12-24-060349-bbeee7
+/// and 2026-12-24-062134-16c69e (studio-automation), the first read. Needs Roblox's default sky from an install.
 #[test]
 fn recorded_lighting_extendlightrangeto120_true() {
 	LIGHTING_EXTENDLIGHTRANGETO120_TRUE.shows(&[

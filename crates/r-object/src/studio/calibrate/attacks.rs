@@ -17,17 +17,11 @@ use crate::scene::build::{ModelBuilder, cframe};
 use crate::scene::playback::{Action, Emit, Motion, MotionKey, Playback};
 use crate::scene::props;
 
-pub(super) const ROOT: &str = "VfxAttack";
+#[doc(hidden)]
+pub use r_object_calibrate_scenes::studio::calibrate::attacks::in_calibrate_scenes;
+pub(crate) use in_calibrate_scenes::find;
 
-/// The first instance at a dotted path from the DOM's root.
-pub(super) fn find(dom: &WeakDom, path: &str) -> Result<Ref> {
-	let mut current = dom.root_ref();
-	for segment in crate::scene::load::split_path(path)? {
-		let instance = dom.get_by_ref(current).context("broken DOM")?;
-		current = instance.children().iter().copied().find(|&child| dom.get_by_ref(child).is_some_and(|child| child.name == segment)).with_context(|| format!("no {segment:?} in {path}"))?;
-	}
-	Ok(current)
-}
+pub(super) const ROOT: &str = "VfxAttack";
 
 pub(super) fn descendants(dom: &WeakDom, referent: Ref) -> Vec<Ref> {
 	let mut list = Vec::new();
@@ -144,7 +138,8 @@ pub(super) const VIEW: (u32, u32) = (1644, 1116);
 
 /// The scene r-object draws for `playback` at its moment, as a timeline run draws it (60 frames a second).
 pub(super) fn scene_at(bytes: &[u8], playback: &Playback) -> Result<crate::scene::Scene> {
-	let mut document = crate::scene::load::read_bytes(bytes)?;
+	let mut document = crate::scene::load::read_bytes_as(bytes, playback.play)?;
+	playback.played_on(&mut document);
 	let resolved = playback.resolve(&document)?;
 	resolved.apply_state(&mut document)?;
 	let mut scene = crate::scene::extract::extract(&document);
@@ -207,19 +202,6 @@ pub(super) fn drawn_bounds(bytes: &[u8], playback: &Playback, moments: &[f32]) -
 	Ok((center - half, center + half))
 }
 
-/// A number attribute of an instance.
-pub(super) fn attribute(instance: &rbx_dom_weak::Instance, name: &str) -> Option<f32> {
-	match instance.properties.get(&rbx_dom_weak::ustr("Attributes")) {
-		Some(Variant::Attributes(attributes)) => match attributes.get(name)? {
-			Variant::Float64(value) => Some(*value as f32),
-			Variant::Float32(value) => Some(*value),
-			Variant::Int32(value) => Some(*value as f32),
-			_ => None,
-		},
-		_ => None,
-	}
-}
-
 /// A generic run of any bundle effect, `auto:<effect path>[|move|still][|only:<names>][|bare][|nolights][|<moment>,...]`,
 /// played much as effect scripts play effects by their emit attributes (notes/render.md "Playback"):
 /// at 0 every emitter emits by its attributes as the runs were captured ("delayed": EmitCount, 5
@@ -263,9 +245,7 @@ fn auto(path: &str, spec: &str) -> Result<(String, Attack)> {
 			.into_iter()
 			.filter(|child| bundle.model.dom.get_by_ref(*child).is_some_and(|instance| matches!(instance.class.as_str(), "ParticleEmitter" | "Trail" | "Beam") && !names.iter().any(|name| *name == instance.name)))
 			.collect();
-		for child in dropped {
-			bundle.model.dom.destroy(child);
-		}
+		bundle.model.take_out(dropped);
 	}
 	// `bare`: the effect's parts unseen (their particles, trails and beams alone)
 	if bare {
@@ -276,9 +256,7 @@ fn auto(path: &str, spec: &str) -> Result<(String, Attack)> {
 	}
 	if !lights {
 		let dropped: Vec<rbx_dom_weak::types::Ref> = descendants(&bundle.model.dom, referent).into_iter().filter(|child| bundle.model.dom.get_by_ref(*child).is_some_and(|instance| matches!(instance.class.as_str(), "PointLight" | "SpotLight" | "SurfaceLight"))).collect();
-		for child in dropped {
-			bundle.model.dom.destroy(child);
-		}
+		bundle.model.take_out(dropped);
 	}
 	let moments = moments.unwrap_or_else(|| [0.1f32, 0.3, 0.6].iter().map(|moment| ((moment + play.first_burst) * 1000.0).round() / 1000.0).collect());
 	let playback = Playback { actions: play.actions, motion: play.motion, ..Default::default() };
@@ -322,7 +300,7 @@ pub(super) fn auto_play(bundle: &Bundle, effect: &str, moving: Option<bool>, sta
 	let referent = find(&bundle.model.dom, effect)?;
 	let members: Vec<&rbx_dom_weak::Instance> = descendants(&bundle.model.dom, referent).into_iter().filter_map(|child| bundle.model.dom.get_by_ref(child)).collect();
 	let has_trails = members.iter().any(|child| child.class == "Trail");
-	let first_burst = members.iter().filter(|child| child.class == "ParticleEmitter").map(|emitter| attribute(emitter, "EmitDelay").unwrap_or(0.0).max(0.0)).fold(f32::INFINITY, f32::min);
+	let first_burst = members.iter().filter(|child| child.class == "ParticleEmitter").map(|emitter| props::attribute_number(emitter, "EmitDelay").unwrap_or(0.0).max(0.0)).fold(f32::INFINITY, f32::min);
 	let actions = vec![emit(start, effect), switch(start, effect, true, Some("Trail")), switch(start, effect, true, Some("Beam"))];
 	let moving = moving.unwrap_or(has_trails);
 	let mut motion = Vec::new();
@@ -424,11 +402,11 @@ pub fn vfx_emitter(spec: &str) -> Result<Experiment> {
 			Ok((label.trim().to_string(), sets))
 		})
 		.collect::<Result<_>>()?;
-	let size_estimate = |properties: &rbx_dom_weak::UstrMap<Variant>| match properties.get(&rbx_dom_weak::ustr("Size")) {
+	let size_estimate = match properties.get(&rbx_dom_weak::ustr("Size")) {
 		Some(Variant::NumberSequence(sequence)) => sequence.keypoints.iter().map(|key| key.value + key.envelope.abs()).fold(0.5f32, f32::max),
 		_ => 1.0,
 	};
-	let spacing = (size_estimate(&properties) * 2.5).max(parent_size.map(|size| size.max_element() * 1.5).unwrap_or(0.0)).max(3.0);
+	let spacing = (size_estimate * 2.5).max(parent_size.map(|size| size.max_element() * 1.5).unwrap_or(0.0)).max(3.0);
 	let mut actions = Vec::new();
 	for (index, (label, sets)) in variants.iter().enumerate() {
 		let at = Vec3::new((index as f32 - (variants.len() as f32 - 1.0) * 0.5) * spacing, 4.0, 0.0);
@@ -438,12 +416,7 @@ pub fn vfx_emitter(spec: &str) -> Result<Experiment> {
 			Some(_) => anchor,
 			None => bundle.model.child(anchor, InstanceBuilder::new("Attachment").with_name("At").with_property("CFrame", cframe(Affine3A { matrix3: rotation, translation: glam::Vec3A::ZERO }))),
 		};
-		let mut builder = InstanceBuilder::new("ParticleEmitter").with_name("Emitter");
-		for (name, value) in &properties {
-			if name.as_str() != "Name" {
-				builder = builder.with_property(name.as_str(), value.clone());
-			}
-		}
+		let builder = InstanceBuilder::new("ParticleEmitter").with_name("Emitter").with_properties(properties.clone());
 		bundle.model.child(holder, builder.with_property("Enabled", false));
 		let target = format!("{ROOT}.{label}");
 		let emitter = if parent_size.is_some() { format!("{target}.Emitter") } else { format!("{target}.At.Emitter") };

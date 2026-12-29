@@ -3,17 +3,19 @@
 pub fn main() -> anyhow::Result<()> {
 	let mut args = std::env::args().skip(1);
 	let path = args.next().expect("usage: scene_dump <file> [select] [playback]");
-	let mut document = r_object::scene::load::read_file(std::path::Path::new(&path))?;
-	if let Some(select) = args.next().filter(|select| !select.is_empty()) {
-		document.select(&select)?;
-	}
+	let select = args.next().filter(|select| !select.is_empty());
 	let playback: Option<r_object::scene::Playback> = match args.next() {
 		Some(text) if text.trim_start().starts_with('{') => Some(serde_json::from_str(&text)?),
 		Some(file) => Some(serde_json::from_str(&std::fs::read_to_string(file)?)?),
 		None => None,
 	};
+	let mut document = r_object::scene::load::read_bytes_as(&std::fs::read(&path)?, playback.as_ref().is_some_and(|playback| playback.play))?;
+	if let Some(select) = select {
+		document.select(&select)?;
+	}
 	let scene = match &playback {
 		Some(playback) => {
+			playback.played_on(&mut document);
 			let resolved = playback.resolve(&document)?;
 			resolved.apply_state(&mut document)?;
 			let mut scene = r_object::scene::extract::extract(&document);

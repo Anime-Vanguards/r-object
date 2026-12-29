@@ -3,7 +3,7 @@
 //! is, or expanded to RGBA8 where the device takes no block compression or its size is not whole
 //! blocks) and the `.tex` layout it is written in.
 //!
-//! The code deciding a kept file's bytes is this file and r-object-image, with the locked versions of r-object-image's
+//! The code deciding a kept file's bytes is this file (with its part in texels/in_render.rs) and r-object-image, with the locked versions of r-object-image's
 //! dependencies: build.rs hashes exactly those into `R_OBJECT_TEXTURE_CODE` (tests/texture_code.rs fails
 //! when they use code it leaves out), the folder the files are kept under, so a build whose texels could differ
 //! never reads another's files, and a rebuild that changed none of them keeps every one (the hash took
@@ -15,8 +15,10 @@
 
 use anyhow::Result;
 
+use crate::scene::{is_editable_image_uri, is_image_copy_uri};
+
 /// What a texture is sampled as. All are uploaded raw (UNORM): the shader decodes colour itself (a
-/// square, or sRGB for material maps). Normal and single-channel maps from RGBA8 sources are
+/// square, or sRGB for a SurfaceAppearance's map). Normal and single-channel maps from RGBA8 sources are
 /// compressed on upload (BC5 / BC4: 4x / 8x smaller, error under one fourteenth of a block's range),
 /// so large scenes' textures fit the cache.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -36,58 +38,70 @@ impl TextureUse {
 }
 
 /// A `.tex` file's bytes, as only [`Made::kept`] gives them: what texture_files keeps.
-pub(super) struct Kept(Vec<u8>);
+#[doc(hidden)]
+pub struct Kept(Vec<u8>);
 
 impl Kept {
-	pub(super) fn bytes(&self) -> &[u8] {
+	#[doc(hidden)]
+	pub fn bytes(&self) -> &[u8] {
 		&self.0
 	}
 
 	/// The file of `image` (as uploaded, [`uploadable`]) drawn as `usage`, for tests.
-	#[cfg(test)]
-	pub(super) fn of(image: &r_object_image::Image, usage: TextureUse) -> Option<Kept> {
+	#[doc(hidden)]
+	pub fn of(image: &r_object_image::Image, usage: TextureUse) -> Option<Kept> {
 		file_bytes(image, usage).map(Kept)
 	}
 }
 
 /// A texture as made, before [`uploadable`].
-pub(super) struct Made {
-	image: r_object_image::Image,
+#[doc(hidden)]
+pub struct Made {
+	#[doc(hidden)]
+	pub image: r_object_image::Image,
+	/// Whether the key always makes these texels: not where a map it reads is refused, which the store asks for again after a day
+	/// ([`super::Renderer::rough_levels`])
+	#[doc(hidden)]
+	pub lasting: bool,
 }
 
 impl Made {
 	/// The file to keep of it, drawn as `usage` (`bc`: the device takes block-compressed formats);
-	/// `None` when its levels are not whole (it is then made every time).
-	pub(super) fn kept(&self, usage: TextureUse, bc: bool) -> Option<Kept> {
+	/// `None` when its levels are not whole or not [`Made::lasting`] (it is then made every time).
+	#[doc(hidden)]
+	pub fn kept(&self, usage: TextureUse, bc: bool) -> Option<Kept> {
+		if !self.lasting {
+			return None;
+		}
 		file_bytes(&uploadable(&self.image, bc), usage).map(Kept)
 	}
 
-	pub(super) fn into_image(self) -> r_object_image::Image {
+	#[doc(hidden)]
+	pub fn into_image(self) -> r_object_image::Image {
 		self.image
 	}
 }
 
-/// A `file://` snapshot written for an `EditableImage` (which the client decodes with the square
-/// rather than the sRGB curve on a `SurfaceAppearance` colour map).
-pub(super) fn is_editable_image_uri(uri: &str) -> bool {
-	uri.starts_with("file://") && (uri.contains("/editable-images/") || uri.contains("\\editable-images\\"))
-}
-
 /// An EditableImage drawn as a normal map keeps its blue channel as the normal's z: a Roblox client lights such a map
 /// by (2 x - 1, 2 y - 1, 2 blue - 1) normalised, whatever its blue (0.747, fixtures/sky-reflections.luau "normal-z":
-/// blue 255 to 0 under x 200, 128 and 60), where a BC5 map keeps x and y alone and the shader rebuilds z from them. It stays RGBA8 with box mips of its stored values.
-pub(super) fn keeps_blue(uri: &str, usage: TextureUse) -> bool {
+/// blue 255 to 0 under x 200, 128 and 60), where a BC5 map keeps x and y alone and the shader rebuilds z from them. It stays RGBA8,
+/// a copy's with box mips of its stored values.
+#[doc(hidden)]
+pub fn keeps_blue(uri: &str, usage: TextureUse) -> bool {
 	usage == TextureUse::Normal && is_editable_image_uri(uri)
 }
 
-/// A local image file's texture: its bytes decoded, with its mips and block compression.
-pub(super) fn local_texture(uri: &str, bytes: &[u8], usage: TextureUse, supports_bc: bool) -> Result<Made> {
+/// A local image file's texture: its bytes decoded, with its mips and block compression. An EditableImage has no mips, as in
+/// Studio, so a fine pattern stays one seen small (render::recorded_editable_image_tests); a copy of one has them.
+#[doc(hidden)]
+pub fn local_texture(uri: &str, bytes: &[u8], usage: TextureUse, supports_bc: bool) -> Result<Made> {
 	let mut image = r_object_image::decode(bytes).map_err(|error| anyhow::anyhow!("{uri}: {error}"))?;
 	if image.format == r_object_image::PixelFormat::Rgba8 && image.levels.len() <= 1 {
 		let blue = keeps_blue(uri, usage);
 		match usage {
-			TextureUse::Color => r_object_image::generate_mips_client(&mut image),
+			_ if is_editable_image_uri(uri) && !is_image_copy_uri(uri) => {}
 			TextureUse::Normal if blue => r_object_image::generate_mips(&mut image),
+			TextureUse::Color => r_object_image::generate_mips_client(&mut image),
 			TextureUse::Normal => normal_mips(&mut image),
 			TextureUse::Data | TextureUse::Scalar => r_object_image::generate_mips(&mut image),
 		}
@@ -101,19 +115,23 @@ pub(super) fn local_texture(uri: &str, bytes: &[u8], usage: TextureUse, supports
 			image = compressed;
 		}
 	}
-	Ok(Made { image })
+	Ok(Made { image, lasting: true })
 }
 
 /// A `.tex` file: this, then format, width, height, levels and flags (u32, little-endian), the bytes
 /// its levels hold unpadded and the bytes that follow (u64), then the levels.
 pub(super) const MAGIC: &[u8; 8] = b"RORTEX1\0";
-pub(super) const HEADER: usize = 48;
+#[doc(hidden)]
+pub const HEADER: usize = 48;
 /// Rows padded to this for buffer-to-texture copies.
 const ROW_ALIGNMENT: u64 = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64;
 
-pub(super) const FLAG_ALPHA: u32 = 1;
-pub(super) const FLAG_DXT5NM: u32 = 2;
-pub(super) const FLAG_NORMAL_RG: u32 = 4;
+#[doc(hidden)]
+pub const FLAG_ALPHA: u32 = 1;
+#[doc(hidden)]
+pub const FLAG_DXT5NM: u32 = 2;
+#[doc(hidden)]
+pub const FLAG_NORMAL_RG: u32 = 4;
 
 fn format_code(format: r_object_image::PixelFormat) -> u32 {
 	use r_object_image::PixelFormat;
@@ -144,7 +162,8 @@ fn format_of(code: u32) -> Option<r_object_image::PixelFormat> {
 
 /// A level as it is copied: its copy extent, its rows' bytes unpadded and padded, its rows and its
 /// offset in the file's levels.
-pub(super) struct Level {
+#[doc(hidden)]
+pub struct Level {
 	pub extent: wgpu::Extent3d,
 	pub row: u64,
 	pub padded: u64,
@@ -153,7 +172,8 @@ pub(super) struct Level {
 }
 
 /// Every level's layout and their total size, as [`super::resources::GpuTexture::upload`] copies them.
-pub(super) fn layout(format: r_object_image::PixelFormat, width: u32, height: u32, levels: u32) -> (Vec<Level>, u64) {
+#[doc(hidden)]
+pub fn layout(format: r_object_image::PixelFormat, width: u32, height: u32, levels: u32) -> (Vec<Level>, u64) {
 	let mut offset = 0;
 	let mut out = Vec::with_capacity(levels as usize);
 	for level in 0..levels {
@@ -208,7 +228,8 @@ fn file_bytes(image: &r_object_image::Image, usage: TextureUse) -> Option<Vec<u8
 }
 
 /// What a `.tex` file's header says: format, width, height, levels, flags, unpadded bytes, size.
-pub(super) struct Header {
+#[doc(hidden)]
+pub struct Header {
 	pub format: r_object_image::PixelFormat,
 	pub width: u32,
 	pub height: u32,
@@ -218,7 +239,8 @@ pub(super) struct Header {
 	pub size: u64,
 }
 
-pub(super) fn header(bytes: &[u8; HEADER]) -> Option<Header> {
+#[doc(hidden)]
+pub fn header(bytes: &[u8; HEADER]) -> Option<Header> {
 	if &bytes[..8] != MAGIC {
 		return None;
 	}
@@ -232,9 +254,51 @@ pub(super) fn header(bytes: &[u8; HEADER]) -> Option<Header> {
 /// block-compressed formats): block-compressed as it is where the device takes BC and its size is
 /// whole blocks, else expanded to RGBA8.
 pub(super) fn uploadable(image: &r_object_image::Image, bc: bool) -> std::borrow::Cow<'_, r_object_image::Image> {
+	if expands(image, bc) { std::borrow::Cow::Owned(texels_of(image)) } else { std::borrow::Cow::Borrowed(image) }
+}
+
+/// `image`'s blocks as texels. A normal map's x lies in its alpha (`dxt5nm`), between a block's two alphas in sevenths, which a graphics card doesn't round to
+/// bytes: here each goes to the nearest byte. [`r_object_image::to_rgba8`] lets them fall 2/7 of a byte short on average, which leaned every map by as much: the top
+/// of a black Leather block had 147.1 of 255 in the sun instead of 149.5 (recorded_sun_tests `black_blocks_show_the_suns_highlight_as_recorded`).
+#[doc(hidden)]
+pub fn texels_of(image: &r_object_image::Image) -> r_object_image::Image {
 	use r_object_image::PixelFormat;
+	let mut texels = r_object_image::to_rgba8(image);
+	if image.format == PixelFormat::Bc3 && image.dxt5nm {
+		// (a BC3 block's first half is a BC4 block)
+		let alphas = |level: &Vec<u8>| level.chunks_exact(16).flat_map(|block| &block[..8]).copied().collect();
+		let x = r_object_image::Image { format: PixelFormat::Bc4, width: image.width, height: image.height, levels: image.levels.iter().map(alphas).collect(), ..r_object_image::Image::from_rgba8(1, 1, vec![0; 4]) };
+		for (level, x) in texels.levels.iter_mut().zip(r_object_image::to_rgba8(&x).levels) {
+			level.iter_mut().skip(3).step_by(4).zip(x.iter().step_by(4)).for_each(|(alpha, x)| *alpha = *x);
+		}
+	}
+	texels
+}
+
+fn expands(image: &r_object_image::Image, bc: bool) -> bool {
 	let block_aligned = image.width % 4 == 0 && image.height % 4 == 0;
-	if image.format != PixelFormat::Rgba8 && (!bc || !block_aligned) { std::borrow::Cow::Owned(r_object_image::to_rgba8(image)) } else { std::borrow::Cow::Borrowed(image) }
+	image.format != r_object_image::PixelFormat::Rgba8 && (!bc || !block_aligned)
+}
+
+/// The format of the texture that shows a map kept in `format`: its own, but a normal map's BC3 (`relief`, [`r_object_image::Image::dxt5nm`]) goes up decoded
+/// where Windows' software renderer draws. That one cuts the number between the two greens of a block to a whole byte, a graphics card rounds it to the nearest.
+/// So the flat byte 127, which a block holds as two thirds of 125 and a third of 130, came out as 126, every flat map leaned by a byte, and a plate at the edge of
+/// the sun's light had 143 of 255 instead of 188 (docs_material_tests `a_variants_normal_map_of_127_is_flat`).
+pub(super) fn drawn_format(format: r_object_image::PixelFormat, relief: bool, software: bool) -> r_object_image::PixelFormat {
+	if software && relief && format == r_object_image::PixelFormat::Bc3 { r_object_image::PixelFormat::Rgba8 } else { format }
+}
+
+/// The bytes of [`uploadable`]'s levels, without making them.
+#[doc(hidden)]
+pub fn uploaded_bytes(image: &r_object_image::Image, bc: bool) -> u64 {
+	if !expands(image, bc) {
+		return image.levels.iter().map(|level| level.len() as u64).sum();
+	}
+	let texels = |level: usize| {
+		let (width, height, depth) = image.level_size(level);
+		u64::from(width) * u64::from(height) * u64::from(depth) * u64::from(image.layers.max(1))
+	};
+	(0..image.levels.len()).map(|level| texels(level) * 4).sum()
 }
 
 /// The mip chain of an RGBA8 tangent-space normal map (x in red, y in green, levels 1.. replaced): each texel the
@@ -292,17 +356,18 @@ pub fn normal_mips(image: &mut r_object_image::Image) {
 	}
 }
 
-/// [`normal_mips`] of `image`'s first level, then BC5 of it (`bc`, a size of whole blocks, not DXT5nm)
+/// [`normal_mips`] of `image`'s first level, then `format` of it (BC5 or a material's BC3; a size of whole blocks, not DXT5nm)
 /// as [`r_object_image::encode_bc5`] makes it, bit for bit, made a row at a time ([`NormalChain`]): neither
 /// the levels nor the unit normals of the first one (a 4096² map's 256 MB of floats) are held whole.
 /// Chains normal_mips makes otherwise (sides that do not halve evenly, not one RGBA8 level) are made
 /// whole as before.
-pub fn normal_chain(mut image: r_object_image::Image, bc: bool) -> r_object_image::Image {
+pub fn normal_chain(mut image: r_object_image::Image, format: r_object_image::PixelFormat) -> r_object_image::Image {
 	use r_object_image::PixelFormat;
 	let single = image.format == PixelFormat::Rgba8 && image.levels.len() == 1 && image.depth <= 1 && image.layers <= 1 && image.levels[0].len() == image.width as usize * image.height as usize * 4;
-	let Some(mut chain) = single.then(|| NormalChain::new(image.width, image.height, bc && !image.dxt5nm, false)).flatten() else {
+	let format = if image.dxt5nm { PixelFormat::Rgba8 } else { format };
+	let Some(mut chain) = single.then(|| NormalChain::new(image.width, image.height, format, false)).flatten() else {
 		normal_mips(&mut image);
-		return r_object_image::encode_bc5(&image).filter(|_| bc && !image.dxt5nm).unwrap_or(image);
+		return r_object_image::encode_bc5(&image).filter(|_| format != PixelFormat::Rgba8).unwrap_or(image);
 	};
 	let base = std::mem::take(&mut image.levels[0]);
 	for row in base.chunks_exact(image.width as usize * 4) {
@@ -325,10 +390,11 @@ pub struct NormalChain {
 }
 
 impl NormalChain {
-	/// The chain of a `width` x `height` normal map, BC5 where `compress` and the size is whole blocks;
-	/// `None` where normal_mips makes it otherwise (a side that does not halve evenly at some level).
+	/// The chain of a `width` x `height` normal map in `format`: RGBA8, or where the size is whole blocks BC5, or BC3 as a client keeps a
+	/// material's ([`r_object_image::normal_level`]); `None` where normal_mips makes it otherwise (a side that does not halve evenly at
+	/// some level).
 	/// `keep_first`: the first level's rows are kept too (else the caller has them).
-	pub fn new(width: u32, height: u32, compress: bool, keep_first: bool) -> Option<NormalChain> {
+	pub fn new(width: u32, height: u32, format: r_object_image::PixelFormat, keep_first: bool) -> Option<NormalChain> {
 		use r_object_image::PixelFormat;
 		let count = u32::BITS - width.max(height).max(1).leading_zeros();
 		let dims = |level: u32| ((width >> level).max(1), (height >> level).max(1));
@@ -339,8 +405,12 @@ impl NormalChain {
 		if !halves {
 			return None;
 		}
-		let format = if compress && width.is_multiple_of(4) && height.is_multiple_of(4) { PixelFormat::Bc5 } else { PixelFormat::Rgba8 };
-		let levels = (0..count).map(|level| r_object_image::LevelEncoder::new(format, dims(level).0, dims(level).1)).collect();
+		let format = if width.is_multiple_of(4) && height.is_multiple_of(4) { format } else { PixelFormat::Rgba8 };
+		let encoder = |(width, height)| match format {
+			PixelFormat::Bc3 => r_object_image::normal_level(width, height),
+			_ => r_object_image::LevelEncoder::new(format, width, height),
+		};
+		let levels = (0..count).map(|level| encoder(dims(level))).collect();
 		Some(NormalChain { levels, pending: vec![None; count as usize], format, keep_first: keep_first || format != PixelFormat::Rgba8, width, height })
 	}
 
@@ -415,324 +485,521 @@ impl NormalChain {
 		if format == r_object_image::PixelFormat::Rgba8 {
 			return like;
 		}
-		// as encode_bc5 marks a normal map's blocks
-		r_object_image::Image { format, has_alpha: false, srgb: Some(false), dxt5nm: false, ..like }
+		// as encode_bc5 marks a normal map's blocks; a material's hold x in their alpha
+		r_object_image::Image { format, has_alpha: false, srgb: Some(false), dxt5nm: format == r_object_image::PixelFormat::Bc3, ..like }
 	}
 }
 
 /// Which chain a texture's colour takes ([`super::Renderer::chain`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Colour {
+#[doc(hidden)]
+pub enum Colour {
 	/// An image file's (`r_object_image::generate_mips_client`)
 	ImageFile,
-	/// A downloaded asset's: a box in linear light, stored as sRGB, BC3 where the device takes it
+	/// A downloaded asset's: a box in linear light, stored as sRGB, BC7 where the device takes it (BC3's few steps left a material's
+	/// colour up to 2 levels of 255 off)
 	Asset,
+	/// A material's downloaded colour map ([`material_key`]), built in or a MaterialVariant's, as a client keeps it
+	/// (`r_object_image::MaterialChain`; notes/materials.md "Smaller levels"): the square root of light. The same image on a Texture is
+	/// kept as an image's
+	Material,
+	/// A Texture's and a mesh's own downloaded image, and a Decal's by analogy ([`image_key`]): a box on the stored values, as an image
+	/// file's, packed as a client packs it (`r_object_image::encode_bc3`): BC3, BC1 where it is opaque
+	Image,
 }
 
 /// What [`mask_key`] puts before an EmissiveMask image's URI.
-pub(super) const MASK_PREFIX: &str = "r-object-mask:";
+#[doc(hidden)]
+pub const MASK_PREFIX: &str = "r-object-mask:";
+
+/// What [`material_key`] puts before the URI of a material's colour or normal map, or of a SurfaceAppearance's normal map.
+#[doc(hidden)]
+pub const MATERIAL_PREFIX: &str = "r-object-material:";
+
+/// The texture key of a material's colour or normal map (an asset; other content by its own URI): the image packed as a material's
+/// ([`Colour::Material`], [`r_object_image::normal_level`]), apart from the same image on a Decal or a mesh. The shader squares a colour
+/// map's texels ([`keeps_root_light`]).
+#[doc(hidden)]
+pub fn material_key(uri: &str) -> String {
+	let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
+	if asset { format!("{MATERIAL_PREFIX}{uri}") } else { uri.to_string() }
+}
+
+/// What [`color_key`] puts after [`MATERIAL_PREFIX`], before the two numbers, a `|` and the colour map's URI.
+const OLDER_PREFIX: &str = "r-object-older:";
+
+/// A built-in colour map's [`material_key`]. Both numbers for [`in_older_colors`] go in the key so a change
+/// to either cannot reuse the previous map's file.
+#[doc(hidden)]
+pub fn color_key(uri: &str, older: Option<[f32; 2]>) -> String {
+	let key = material_key(uri);
+	let Some([share, more]) = older else { return key };
+	key.replacen(MATERIAL_PREFIX, &format!("{MATERIAL_PREFIX}{OLDER_PREFIX}{share},{more}|"), 1)
+}
+
+/// The two numbers of a [`color_key`] less its [`MATERIAL_PREFIX`], and the map's URI; of any other key none, and the key.
+#[doc(hidden)]
+pub fn older_map(key: &str) -> (Option<[f32; 2]>, &str) {
+	let read = || {
+		let (numbers, uri) = key.strip_prefix(OLDER_PREFIX)?.split_once('|')?;
+		let (share, more) = numbers.split_once(',')?;
+		Some((Some([share.parse().ok()?, more.parse().ok()?]), uri))
+	};
+	read().unwrap_or((None, key))
+}
+
+/// A material's colour map, its first level alone, so that every surface shows the first number x its stored colour today + the second.
+/// Today's is the texel x (1 - alpha + alpha x the part's colour), all as stored: the texel takes both numbers, and the alpha gives up
+/// what the second adds, which no part's colour tints (by the texel's mean over red, green and blue, as there is one alpha for them).
+#[doc(hidden)]
+pub fn in_older_colors(image: &r_object_image::Image, [share, more]: [f32; 2]) -> r_object_image::Image {
+	let roots = r_object_image::linear().map(f32::sqrt);
+	// (as uploaded again, sRGB, which its levels are made from)
+	let codes = roots.map(|root| {
+		let light = (share * root + more).clamp(0.0, 1.0).powi(2);
+		let code = if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 };
+		(code * 255.0 + 0.5) as u8
+	});
+	let mut image = r_object_image::to_rgba8(image);
+	image.levels.truncate(1);
+	for texel in image.levels.iter_mut().flat_map(|level| level.chunks_exact_mut(4)) {
+		let scaled = share * texel[..3].iter().map(|&code| roots[code as usize]).sum::<f32>() / 3.0;
+		let kept = if scaled + more > 0.0 { (scaled / (scaled + more)).min(1.0) } else { 1.0 };
+		texel[..3].iter_mut().for_each(|code| *code = codes[*code as usize]);
+		texel[3] = (texel[3] as f32 * kept + 0.5) as u8;
+	}
+	image
+}
+
+/// Whether a colour map's texels, by its key, are the square root of light ([`Colour::Material`]) and not sRGB.
+#[doc(hidden)]
+pub fn keeps_root_light(key: &str) -> bool {
+	key.strip_prefix(RAW_PREFIX).unwrap_or(key).starts_with(MATERIAL_PREFIX)
+}
+
+/// What [`image_key`] puts before a Decal's, Texture's or mesh's image's URI.
+#[doc(hidden)]
+pub const IMAGE_PREFIX: &str = "r-object-image:";
+
+/// The texture key of the image a Decal, a Texture or a mesh's TextureID names (an asset; other content by its own URI): the image with its smaller levels
+/// averaged on the stored values ([`Colour::Image`]).
+#[doc(hidden)]
+pub fn image_key(uri: &str) -> String {
+	let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
+	if asset { format!("{IMAGE_PREFIX}{uri}") } else { uri.to_string() }
+}
+
+/// What [`rough_key`] puts before a normal map's URI, a `|`, a metalness map's or nothing, a `|` and a roughness map's.
+const ROUGH_PREFIX: &str = "r-object-rough:";
+
+/// What [`appearance_rough_key`] puts in [`ROUGH_PREFIX`]'s place.
+const APPEARANCE_ROUGH_PREFIX: &str = "r-object-appearance-rough:";
+
+/// The texture key of a material's roughness map beside its normal map (both assets; else the roughness map's own URI) and its metalness
+/// map, if that is one: its smaller levels take in the relief the normal map's level of the same size has lost, and its blocks hold the
+/// metalness too ([`super::Renderer::rough_levels`]). The other two maps keep their plain averages and their own keys.
+#[doc(hidden)]
+pub fn rough_key(normal: Option<&str>, metalness: Option<&str>, roughness: &str) -> String {
+	rough_key_of(ROUGH_PREFIX, normal, metalness, roughness)
+}
+
+/// The texture key of a SurfaceAppearance's own roughness map beside its own normal map (both assets; else the roughness map's own URI): as
+/// [`rough_key`], but its levels stay a map of their own, not in a material's blocks.
+#[doc(hidden)]
+pub fn appearance_rough_key(normal: Option<&str>, roughness: &str) -> String {
+	rough_key_of(APPEARANCE_ROUGH_PREFIX, normal, None, roughness)
+}
+
+fn rough_key_of(prefix: &str, normal: Option<&str>, metalness: Option<&str>, roughness: &str) -> String {
+	let asset = |uri: &str| matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
+	match normal {
+		Some(normal) if asset(normal) && asset(roughness) && !normal.contains('|') => {
+			let metalness = metalness.filter(|metalness| asset(metalness) && !metalness.contains('|')).unwrap_or_default();
+			format!("{prefix}{normal}|{metalness}|{roughness}")
+		}
+		_ => roughness.to_string(),
+	}
+}
+
+/// Whether a key is an [`appearance_rough_key`] that names two maps.
+#[doc(hidden)]
+pub fn is_appearance_rough(key: &str) -> bool {
+	key.starts_with(APPEARANCE_ROUGH_PREFIX)
+}
+
+/// The normal map's and the roughness map's URIs of a [`rough_key`] or an [`appearance_rough_key`], a Pixelated one's ([`raw_key`]) too.
+#[doc(hidden)]
+pub fn rough_maps(key: &str) -> Option<(&str, &str)> {
+	let key = key.strip_prefix(RAW_PREFIX).unwrap_or(key);
+	let (normal, rest) = [ROUGH_PREFIX, APPEARANCE_ROUGH_PREFIX].into_iter().find_map(|prefix| key.strip_prefix(prefix))?.split_once('|')?;
+	Some((normal, rest.split_once('|')?.1))
+}
+
+/// The key of a roughness map without its normal map's relief: what a surface's average roughness is taken from.
+#[doc(hidden)]
+pub fn plain_rough(key: &str) -> &str {
+	rough_maps(key).map_or(key, |(_, roughness)| roughness)
+}
+
+/// The metalness map's URI of a [`rough_key`] that names one.
+#[doc(hidden)]
+pub fn rough_metalness(key: &str) -> Option<&str> {
+	let (_, rest) = key.strip_prefix(ROUGH_PREFIX)?.split_once('|')?;
+	Some(rest.split_once('|')?.0).filter(|metalness| !metalness.is_empty())
+}
+
+/// How long the mean of a GGX surface's normals is, each weighed by the light it takes from straight above (its cosine): 1 for a mirror, 2/3 at
+/// roughness 1. ∫ D(n) cos² with α = `roughness`², in closed form.
+fn mean_normal(roughness: f64) -> f64 {
+	let alpha = (roughness * roughness).max(1e-9);
+	let rest = 1.0 - alpha * alpha;
+	// (the two terms grow without bound towards roughness 1, their difference to 2/3)
+	if rest < 1e-4 {
+		return 2.0 / 3.0;
+	}
+	1.0 / rest - alpha * alpha * ((1.0 + rest.sqrt()) / alpha).ln() / rest.powf(1.5)
+}
+
+/// The roughness of a texel under which the stored roughness squared, GGX's α, averages to `alpha` and the mean of the unit normals is
+/// 1 - `lost` long: that whose own mean normal ([`mean_normal`]) is as long as the two together leave it. Materials, MaterialVariants and
+/// SurfaceAppearances widen alike. No number in it is fitted: the light of six level squares under the sun, 2022 Leather's and Slate's normal
+/// maps over roughness 0.18 to 0.64, is within 2 % of a client's whatever a texel has lost (texels::tests `lost_relief_widens_a_shine_as_recorded`),
+/// and that of thirteen black blocks as near as with the straight line fitted to them (notes/materials.md "Sharpness and relief").
+#[doc(hidden)]
+pub fn relief_roughness(alpha: f32, lost: f32) -> f32 {
+	const STEPS: usize = 1024;
+	static LENGTHS: std::sync::LazyLock<Vec<f32>> = std::sync::LazyLock::new(|| (0..=STEPS).map(|step| mean_normal(step as f64 / STEPS as f64) as f32).collect());
+	let roughness = alpha.clamp(0.0, 1.0).sqrt();
+	// (nothing lost, as everywhere in the first level)
+	if lost <= 0.0 {
+		return roughness;
+	}
+	let (at, lengths) = (roughness * STEPS as f32, &LENGTHS[..]);
+	let step = (at as usize).min(STEPS - 1);
+	let length = (lengths[step] + (lengths[step + 1] - lengths[step]) * (at - step as f32)) * (1.0 - lost);
+	let next = lengths.partition_point(|&other| other > length).max(1);
+	if next > STEPS {
+		return 1.0;
+	}
+	((next as f32 - (length - lengths[next]) / (lengths[next - 1] - lengths[next])) / STEPS as f32).max(roughness)
+}
+
+/// The plain averages of a map's texels, `N` numbers each, whose first level comes a row at a time: every smaller level's texel the
+/// mean of all the texels under it.
+#[doc(hidden)]
+pub struct Averages<const N: usize> {
+	#[doc(hidden)]
+	pub width: usize,
+	#[doc(hidden)]
+	pub height: usize,
+	/// Of each level: how many of its rows came, and the smaller level's row they have begun
+	#[doc(hidden)]
+	pub begun: Vec<(usize, Vec<[f32; N]>)>,
+}
+
+/// What a smaller level's texel `at` takes of the three texels from twice `at` on, along a side of `side`: half of two, or where the side is
+/// odd the share of each that lies under it (as `r_object_image::MipFilter::Box`).
+fn shares(side: usize, at: usize) -> [f32; 3] {
+	if side.is_multiple_of(2) {
+		return [0.5, 0.5, 0.0];
+	}
+	[side / 2 - at, side / 2, at + 1].map(|share| share as f32 / side as f32)
+}
+
+impl<const N: usize> Averages<N> {
+	#[doc(hidden)]
+	pub fn new(width: u32, height: u32) -> Averages<N> {
+		let halvings = width.max(height).max(1).ilog2() as usize;
+		Averages { width: width as usize, height: height as usize, begun: vec![(0, Vec::new()); halvings] }
+	}
+
+	/// Takes the first level's next row; `made` gets every row that completes, with its level.
+	#[doc(hidden)]
+	pub fn push(&mut self, mut row: Vec<[f32; N]>, mut made: impl FnMut(usize, &[[f32; N]])) {
+		made(0, &row);
+		for (level, (came, begun)) in self.begun.iter_mut().enumerate() {
+			let (across, down) = (self.width >> level, self.height >> level);
+			if down > 1 {
+				let (at, second, odd) = (*came / 2, *came % 2 == 1, down % 2 == 1);
+				*came += 1;
+				let mut add = |share: f32| {
+					for (sum, texel) in begun.iter_mut().zip(&row) {
+						*sum = std::array::from_fn(|n| sum[n] + texel[n] * share);
+					}
+				};
+				if second {
+					add(shares(down, at)[1]);
+					if odd {
+						return;
+					}
+					row = std::mem::take(begun);
+				} else {
+					// where the side is odd, a row between two of the smaller level's ends the one and begins the other
+					let ends = odd && at > 0;
+					if ends {
+						add(shares(down, at - 1)[2]);
+					}
+					let share = shares(down, at)[0];
+					let begins = row.iter().map(|texel| texel.map(|value| value * share)).collect();
+					row = std::mem::replace(begun, begins);
+					if !ends {
+						return;
+					}
+				}
+			}
+			if across > 1 {
+				row = (0..across / 2)
+					.map(|x| row[2 * x..].iter().zip(shares(across, x)).fold([0.0; N], |sum, (texel, share)| std::array::from_fn(|n| sum[n] + texel[n] * share)))
+					.collect();
+			}
+			made(level + 1, &row);
+		}
+	}
+}
+
+/// Reads an upload's first level a row of RGBA8 texels at a time into what `begin` makes of its size; `None` where the upload has levels or
+/// blocks of its own.
+#[doc(hidden)]
+pub fn first_level<T>(uri: &str, fetched: &r_object_assets::Fetched, begin: impl FnOnce(u32, u32) -> T, mut push: impl FnMut(&mut T, &[u8])) -> Result<Option<T>> {
+	let failed = |error| anyhow::anyhow!("{uri}: {error}");
+	let (origin, bytes) = (r_object_image::Origin::of(fetched.downloaded()), &fetched.bytes);
+	if let Some(mut rows) = origin.png_rows(bytes) {
+		let mut made = begin(rows.width(), rows.height());
+		while let Some(row) = rows.next_row().map_err(failed)? {
+			push(&mut made, row);
+		}
+		return Ok(Some(made));
+	}
+	let image = origin.decode(bytes).map_err(failed)?;
+	if image.format != r_object_image::PixelFormat::Rgba8 || image.levels.len() != 1 || image.depth > 1 || image.layers > 1 {
+		return Ok(None);
+	}
+	let mut made = begin(image.width, image.height);
+	for row in image.levels[0].chunks_exact(image.width as usize * 4) {
+		push(&mut made, row);
+	}
+	Ok(Some(made))
+}
+
+/// What a normal map's smaller levels have lost of its relief: 1 less the length of the mean of the unit normals under each texel.
+#[doc(hidden)]
+pub struct LostRelief {
+	/// The normal map's own size
+	#[doc(hidden)]
+	pub size: (u32, u32),
+	/// Every level's texels from the second on
+	levels: Vec<Vec<f32>>,
+}
+
+impl LostRelief {
+	/// What is lost under each texel of another map's level of `size`: this map's level of that size; where it has none, the two levels next
+	/// to it in size mixed as the card mixes them there, each read in the texel's middle. Empty for the first level, whose normals are whole.
+	#[doc(hidden)]
+	pub fn at(&self, size: (u32, u32)) -> std::borrow::Cow<'_, [f32]> {
+		let sized = |level: usize| ((self.size.0 >> level).max(1), (self.size.1 >> level).max(1));
+		if let Some(level) = (0..=self.levels.len()).find(|&level| sized(level) == size) {
+			return level.checked_sub(1).map_or(&[][..], |level| self.levels[level].as_slice()).into();
+		}
+		let texels = |(width, height): (u32, u32)| width as f32 * height as f32;
+		let depth = ((texels(self.size) / texels(size)).log2() * 0.5).clamp(0.0, self.levels.len() as f32);
+		let read = |level: usize, x: u32, y: u32| {
+			let Some(lost) = level.checked_sub(1).and_then(|level| self.levels.get(level)) else { return 0.0 };
+			let (width, height) = sized(level);
+			let middle = |at: u32, of: u32, side: u32| ((2 * at + 1) * side / (2 * of)) as usize;
+			lost[middle(y, size.1, height) * width as usize + middle(x, size.0, width)]
+		};
+		let (above, share) = (depth as usize, depth.fract());
+		let mixed = |x: u32, y: u32| read(above, x, y) * (1.0 - share) + read(above + 1, x, y) * share;
+		(0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y))).map(|(x, y)| mixed(x, y)).collect::<Vec<f32>>().into()
+	}
+}
+
+/// A normal map's [`LostRelief`] (x in red, y in green), `None` as for [`first_level`].
+#[doc(hidden)]
+pub fn lost_relief(uri: &str, fetched: &r_object_assets::Fetched) -> Result<Option<LostRelief>> {
+	let begin = |width, height| {
+		let averages = Averages::<3>::new(width, height);
+		let levels = vec![Vec::new(); averages.begun.len()];
+		(averages, LostRelief { size: (width, height), levels })
+	};
+	let made = first_level(uri, fetched, begin, |(averages, lost), row| {
+		let normals = row.chunks_exact(4).map(|texel| {
+			let [x, y] = [texel[0], texel[1]].map(|value| value as f32 / 127.5 - 1.0);
+			[x, y, (1.0 - x * x - y * y).max(0.0).sqrt()]
+		});
+		averages.push(normals.collect(), |level, row| {
+			if level > 0 {
+				lost.levels[level - 1].extend(row.iter().map(|[x, y, z]| (1.0 - (x * x + y * y + z * z).sqrt()).max(0.0)));
+			}
+		});
+	})?;
+	Ok(made.map(|(_, lost)| lost))
+}
+
+/// A metalness map's levels as they lie beside the roughness, each texel the root of the mean of the metalness under it
+/// (r_object_image::rough_level).
+#[doc(hidden)]
+pub struct Metalness {
+	size: (u32, u32),
+	levels: Vec<Vec<u8>>,
+}
+
+impl Metalness {
+	/// What lies under each texel of another map's level of `size`: this map's level of that size, or its largest that is no larger, whose
+	/// texels then lie under several.
+	#[doc(hidden)]
+	pub fn at(&self, size: (u32, u32)) -> std::borrow::Cow<'_, [u8]> {
+		let sized = |level: usize| ((self.size.0 >> level).max(1), (self.size.1 >> level).max(1));
+		let last = self.levels.len() - 1;
+		let level = (0..last).find(|&level| sized(level).0 <= size.0 && sized(level).1 <= size.1).unwrap_or(last);
+		let (texels, (width, height)) = (&self.levels[level], sized(level));
+		if (width, height) == size {
+			return texels.as_slice().into();
+		}
+		let under = |x: u32, y: u32| texels[(y * height / size.1 * width + x * width / size.0) as usize];
+		(0..size.1).flat_map(|y| (0..size.0).map(move |x| (x, y))).map(|(x, y)| under(x, y)).collect::<Vec<u8>>().into()
+	}
+}
+
+/// A metalness map's levels (its red), `None` as for [`first_level`].
+#[doc(hidden)]
+pub fn metalness_levels(uri: &str, fetched: &r_object_assets::Fetched) -> Result<Option<Metalness>> {
+	let begin = |width, height| {
+		let averages = Averages::<1>::new(width, height);
+		let levels = vec![Vec::new(); averages.begun.len() + 1];
+		(averages, Metalness { size: (width, height), levels })
+	};
+	let made = first_level(uri, fetched, begin, |(averages, metalness), row| {
+		let texels = row.chunks_exact(4).map(|texel| [texel[0] as f32]).collect();
+		averages.push(texels, |level, row| metalness.levels[level].extend(row.iter().map(|[value]| ((value * 255.0).sqrt() + 0.5) as u8)));
+	})?;
+	Ok(made.map(|(_, metalness)| metalness))
+}
 
 /// What [`raw_key`] puts before the key of a map that is read uncompressed.
-pub(super) const RAW_PREFIX: &str = "r-object-raw:";
+#[doc(hidden)]
+pub const RAW_PREFIX: &str = "r-object-raw:";
 
 /// The key of a map of a Decal, Texture or SurfaceAppearance whose ResampleMode is Pixelated: Decal.ResampleMode, "Pixelated mode uses
 /// uncompressed texture assets to avoid compression artifacts." Only an asset's levels are block-compressed, so other keys stay as they are.
-pub(super) fn raw_key(key: &str) -> String {
-	let asset = matches!(r_object_assets::ContentId::parse(key.strip_prefix(MASK_PREFIX).unwrap_or(key)), Ok(r_object_assets::ContentId::Asset { .. }));
+#[doc(hidden)]
+pub fn raw_key(key: &str) -> String {
+	let asset = matches!(r_object_assets::ContentId::parse(super::downloads::key_source(key)), Ok(r_object_assets::ContentId::Asset { .. }));
 	if asset { format!("{RAW_PREFIX}{key}") } else { key.to_string() }
 }
 
 /// The texture key of a SurfaceAppearance's EmissiveMask image (an asset; other content by its own URI): the image
 /// read as a single-channel map, its red box-filtered on the stored values into the smaller levels (BC4 where the device
 /// takes it).
-pub(super) fn mask_key(uri: &str) -> String {
+#[doc(hidden)]
+pub fn mask_key(uri: &str) -> String {
 	let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
 	if asset { format!("{MASK_PREFIX}{uri}") } else { uri.to_string() }
 }
 
+/// What [`lava_key`] puts before a colour map's URI, a `|` and a roughness map's.
+const LAVA_PREFIX: &str = "r-object-lava:";
+
+/// How strongly a texel of CrackedLava glows, made of its colour and its roughness map ([`lava_mask`]): the first + the second times the
+/// square root of the colour's light + the third times the roughness, none below 0. Roblox glows by a mask of its own, which no published
+/// asset id names; its other maps say most of it, as the older terrain's do (scene::terrain::old_materials GLOW). Fitted to the glow of a
+/// plate of it under two strengths of ambient light alone, two takes (studio-automation 3d-light/lane-material-levels): it explains 90 % of the
+/// glow's pattern 129 studs away, 85 to 93 % on the quarter of a tile a fit left out, and the glow's mean as drawn at 65, 129 and 258 studs within 6 %.
+#[doc(hidden)]
+pub const LAVA_GLOW: [f32; 3] = [-0.650, 0.662, 0.565];
+
+/// The texture key of CrackedLava's glow, an image made of its colour and its roughness map ([`lava_mask`]).
+#[doc(hidden)]
+pub fn lava_key(color: &str, roughness: &str) -> String {
+	format!("{LAVA_PREFIX}{color}|{roughness}")
+}
+
+/// The colour map's and the roughness map's URIs of a [`lava_key`].
+#[doc(hidden)]
+pub fn lava_maps(key: &str) -> Option<(&str, &str)> {
+	key.strip_prefix(LAVA_PREFIX)?.split_once('|')
+}
+
+/// The mask [`LAVA_GLOW`] makes of CrackedLava's maps, its first level; none where the two differ in size.
+#[doc(hidden)]
+pub fn lava_mask(color: &r_object_image::Image, roughness: &r_object_image::Image) -> Option<r_object_image::Image> {
+	if (color.width, color.height) != (roughness.width, roughness.height) {
+		return None;
+	}
+	let light = r_object_image::linear();
+	let (mut mask, roughness) = (r_object_image::to_rgba8(color), r_object_image::to_rgba8(roughness));
+	mask.levels.truncate(1);
+	let [least, by_root, by_roughness] = LAVA_GLOW;
+	for (texel, rough) in mask.levels.first_mut()?.chunks_exact_mut(4).zip(roughness.levels.first()?.chunks_exact(4)) {
+		let root = (texel[..3].iter().map(|&code| light[code as usize]).sum::<f32>() / 3.0).sqrt();
+		let glow = (least + by_root * root + by_roughness * rough[0] as f32 / 255.0).clamp(0.0, 1.0);
+		texel.copy_from_slice(&[(glow * 255.0 + 0.5) as u8; 4]);
+	}
+	Some(mask)
+}
+
 /// `image`'s level 0 as an EmissiveMask's layer ([`mask_key`]): RGBA8, every smaller level box-filtered on the
 /// stored values, BC4 of its red where the device takes block compression.
-fn mask_layer(mut image: r_object_image::Image, bc: bool) -> r_object_image::Image {
+#[doc(hidden)]
+pub fn mask_layer(mut image: r_object_image::Image, bc: bool) -> r_object_image::Image {
 	image.levels.truncate(1);
 	let mut layer = if image.format == r_object_image::PixelFormat::Rgba8 { image } else { r_object_image::to_rgba8(&image) };
 	r_object_image::generate_mips(&mut layer);
-	match r_object_image::encode_bc4(&layer).filter(|_| bc) {
-		Some(compressed) => compressed,
-		None => layer,
-	}
-}
-
-impl super::Renderer {
-	/// The image a texture key draws, before [`uploadable`]: its upload with r-object's own mips.
-	pub(super) fn texture_image(&self, uri: &str, usage: TextureUse) -> Result<Made> {
-		let (raw, uri) = uri.strip_prefix(RAW_PREFIX).map_or((false, uri), |rest| (true, rest));
-		// an EmissiveMask image (mask_key): its level 0, its red box-filtered into the smaller levels
-		if let Some(mask) = uri.strip_prefix(MASK_PREFIX) {
-			let fetched = self.assets.fetch(mask).map_err(|error| anyhow::anyhow!("{error}"))?;
-			let image = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{mask}: {error}"))?;
-			return Ok(Made { image: mask_layer(image, self.gpu.supports_bc() && !raw) });
-		}
-		let fetched = self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"))?;
-		let asset = matches!(r_object_assets::ContentId::parse(uri), Ok(r_object_assets::ContentId::Asset { .. }));
-		Ok(Made { image: self.upload_levels(uri, &fetched.bytes, usage, if asset { Colour::Asset } else { Colour::ImageFile }, raw)? })
-	}
-
-	/// An upload's levels ([`Self::chain`]), read a row at a time where its chain takes rows (an 8-bit
-	/// PNG, r_object_image::png_rows): neither the upload decoded nor any of its levels uncompressed is then
-	/// held whole, only the levels' blocks (a 4096² map's 64 MB of texels, 112 MB while an RGB PNG's
-	/// were widened to RGBA8, for each of a variant's maps at once). The same texels as decoding it whole.
-	fn upload_levels(&self, uri: &str, bytes: &[u8], usage: TextureUse, colour: Colour, raw: bool) -> Result<r_object_image::Image> {
-		if let Some(mut rows) = r_object_image::png_rows(bytes)
-			&& let Some(mut chain) = self.plan(usage, colour, raw).rows(rows.width(), rows.height())
-		{
-			while let Some(row) = rows.next_row().map_err(|error| anyhow::anyhow!("{uri}: {error}"))? {
-				chain.push(row);
-			}
-			return Ok(chain.finish(rows.has_alpha()));
-		}
-		let image = r_object_image::decode(bytes).map_err(|error| anyhow::anyhow!("{uri}: {error}"))?;
-		Ok(self.chain(image, usage, colour, raw))
-	}
-
-	/// How an upload drawn as `usage` (its colour by `colour`'s chain) takes its levels, block-compressed
-	/// where the device takes it: colour by `colour`, a normal map's renormalised normals as BC5, a single-channel map's
-	/// box as BC4, data
-	/// a box, RGBA8. A `raw` upload (a Pixelated map, [`raw_key`]) is never block-compressed.
-	fn plan(&self, usage: TextureUse, colour: Colour, raw: bool) -> Plan {
-		use r_object_image::{MipFilter, MipSpace, PixelFormat};
-		let bc = self.gpu.supports_bc() && !raw;
-		let compressed = |format: PixelFormat| if bc { format } else { PixelFormat::Rgba8 };
-		match usage {
-			TextureUse::Color => match colour {
-				Colour::ImageFile => Plan::Client,
-				Colour::Asset => Plan::Chain(MipFilter::Box, MipSpace::Linear, compressed(PixelFormat::Bc3)),
-			},
-			TextureUse::Normal => Plan::Normal(bc),
-			TextureUse::Scalar => Plan::Chain(MipFilter::Box, MipSpace::Stored, compressed(PixelFormat::Bc4)),
-			TextureUse::Data => Plan::Chain(MipFilter::Box, MipSpace::Stored, PixelFormat::Rgba8),
-		}
-	}
-
-	/// A decoded upload's levels below its first (one RGBA8 level; others as they are) by [`Self::plan`].
-	/// Each but an image file's colour is made a few rows at a time (r_object_image::generate_mips_encoded,
-	/// [`normal_chain`]): the same texels as their whole chains, without holding those (a 4096² map's
-	/// levels and float copies took 200-450 MB a map while its pack was made).
-	fn chain(&self, mut image: r_object_image::Image, usage: TextureUse, colour: Colour, raw: bool) -> r_object_image::Image {
-		if image.format != r_object_image::PixelFormat::Rgba8 || image.levels.len() > 1 {
-			return image;
-		}
-		match self.plan(usage, colour, raw) {
-			Plan::Client => {
-				r_object_image::generate_mips_client(&mut image);
-				image
-			}
-			Plan::Chain(filter, space, format) => r_object_image::generate_mips_encoded(image, filter, space, format),
-			Plan::Normal(bc) => normal_chain(image, bc),
-		}
-	}
+	if bc { r_object_image::encode_bc4(&layer).unwrap_or(layer) } else { layer }
 }
 
 /// How an upload takes its levels ([`super::Renderer::plan`]).
 #[derive(Clone, Copy, Debug)]
-enum Plan {
+#[doc(hidden)]
+pub enum Plan {
 	/// An image file's colour, as a Roblox client builds it (made whole)
 	Client,
 	/// r_object_image::generate_mips_encoded's chain: its filter, space and format
 	Chain(r_object_image::MipFilter, r_object_image::MipSpace, r_object_image::PixelFormat),
-	/// [`normal_chain`], BC5 where the device takes it
-	Normal(bool),
+	/// A material's colour map as a client keeps it (`r_object_image::MaterialChain`), in blocks where the device takes them
+	Material(bool),
+	/// [`normal_chain`] in this format
+	Normal(r_object_image::PixelFormat),
 }
 
 /// A chain made from its first level's rows as they are decoded.
-enum Rows {
+#[doc(hidden)]
+pub enum Rows {
 	Chain(r_object_image::ChainEncoder),
+	Material(r_object_image::MaterialChain),
 	Normal(NormalChain),
 }
 
 impl Plan {
 	/// The chain of a `width` x `height` first level coming a row at a time, where one takes rows.
-	fn rows(self, width: u32, height: u32) -> Option<Rows> {
+	#[doc(hidden)]
+	pub fn rows(self, width: u32, height: u32) -> Option<Rows> {
 		match self {
 			Plan::Client => None,
 			Plan::Chain(filter, space, format) => r_object_image::ChainEncoder::new(width, height, filter, space, format, true).map(Rows::Chain),
-			Plan::Normal(bc) => NormalChain::new(width, height, bc, true).map(Rows::Normal),
+			Plan::Material(bc) => Some(Rows::Material(r_object_image::MaterialChain::new(width, height, bc))),
+			Plan::Normal(format) => NormalChain::new(width, height, format, true).map(Rows::Normal),
 		}
 	}
 }
 
 impl Rows {
-	fn push(&mut self, row: &[u8]) {
+	#[doc(hidden)]
+	pub fn push(&mut self, row: &[u8]) {
 		match self {
 			Rows::Chain(chain) => chain.push(row),
+			Rows::Material(chain) => chain.push(row),
 			Rows::Normal(chain) => chain.push(row),
 		}
 	}
 
-	fn finish(self, has_alpha: bool) -> r_object_image::Image {
+	#[doc(hidden)]
+	pub fn finish(self, has_alpha: bool) -> r_object_image::Image {
 		match self {
 			Rows::Chain(chain) => chain.finish(has_alpha),
+			Rows::Material(chain) => chain.finish(has_alpha),
 			Rows::Normal(chain) => chain.finish(has_alpha),
 		}
 	}
 }
 
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	#[test]
-	fn layouts_pad_rows_and_round_blocks() {
-		let (levels, size) = layout(r_object_image::PixelFormat::Bc1, 13, 6, 4);
-		assert_eq!(levels.len(), 4);
-		// 4 blocks of 8 bytes a row, 2 rows of blocks, padded to 256
-		assert_eq!((levels[0].row, levels[0].padded, levels[0].rows), (32, 256, 2));
-		assert_eq!((levels[0].extent.width, levels[0].extent.height), (16, 8));
-		// 1 x 1: a whole block
-		assert_eq!((levels[3].row, levels[3].rows, levels[3].extent.width), (8, 1, 4));
-		assert_eq!(size, levels.iter().map(|level| level.padded * level.rows).sum::<u64>());
-		let (levels, _) = layout(r_object_image::PixelFormat::Rgba8, 100, 3, 2);
-		assert_eq!((levels[1].row, levels[1].padded, levels[1].rows, levels[1].offset), (200, 256, 1, 3 * 512));
-	}
-
-	/// A renderer reading assets offline from a cache under the temporary folder `name` that holds `uri` as a 16 x 16 PNG of `rgba`.
-	fn seeded(name: &str, uri: &str, rgba: &[u8]) -> (super::super::Renderer, std::path::PathBuf) {
-		let state = std::env::temp_dir().join(format!("r-object-{name}-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(state.join("no-studio")), ..r_object_assets::AssetConfig::new(&state) };
-		let renderer = super::super::Renderer::new(super::super::test_gpu(), r_object_assets::Assets::new(config)).expect("a renderer");
-		let png = state.join("image.png");
-		crate::output::write_png(&png, 16, 16, rgba, true).unwrap();
-		// the asset cache's layout (r_object_assets: FNV-1a 128 of the URI)
-		let mut hash = 0x6c62272e07bb014262b821756295c58du128;
-		for byte in uri.as_bytes() {
-			hash ^= *byte as u128;
-			hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
-		}
-		let hex = format!("{hash:032x}");
-		let dir = state.join("assets").join(&hex[..2]);
-		std::fs::create_dir_all(&dir).unwrap();
-		let bytes = std::fs::read(&png).unwrap();
-		std::fs::write(dir.join(format!("{hex}.bin")), &bytes).unwrap();
-		std::fs::write(dir.join(format!("{hex}.json")), serde_json::json!({"uri": uri, "fetched_at": 1, "source_host": "test", "size": bytes.len(), "kind": "png"}).to_string()).unwrap();
-		(renderer, state)
-	}
-
-	/// A SurfaceAppearance's EmissiveMask image is drawn as its red alone, box-filtered on the stored values into the
-	/// smaller levels (`mask_key`): a red checker of 0 and
-	/// 255 under blue, green and a varying alpha reads 127.5 at every level above 0, where a colour map's chain in linear
-	/// light would read 188.
-	#[test]
-	fn emissive_masks_box_filter_their_red() {
-		let uri = "rbxassetid://7171717";
-		let rgba: Vec<u8> = (0..16 * 16).flat_map(|index| [if (index % 16 + index / 16) % 2 == 0 { 255 } else { 0 }, 90, 200, (index * 7 % 256) as u8]).collect();
-		let (renderer, state) = seeded("emissive-mask", uri, &rgba);
-
-		let key = mask_key(uri);
-		assert_ne!(key, uri);
-		assert!(key.ends_with(uri));
-		// content that is not an asset keeps its image key
-		assert_eq!(mask_key("rbxasset://textures/x.png"), "rbxasset://textures/x.png");
-		let image = renderer.texture_image(&key, TextureUse::Color).expect("the upload").into_image();
-		let rgba = r_object_image::to_rgba8(&image);
-		assert_eq!(rgba.levels.len(), 5);
-		for level in 1..rgba.levels.len() {
-			let red: Vec<f32> = rgba.levels[level].chunks_exact(4).map(|texel| texel[0] as f32).collect();
-			let mean = red.iter().sum::<f32>() / red.len() as f32;
-			assert!((mean - 127.5).abs() < 3.0, "level {level}: red {mean}");
-		}
-		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// Decal.ResampleMode: "Pixelated mode uses uncompressed texture assets to avoid compression artifacts." Every map of a Pixelated
-	/// asset is read as RGBA8, never block-compressed, under a key of its own, and is fetched as the asset itself.
-	#[test]
-	fn pixelated_maps_are_read_uncompressed() {
-		let uri = "rbxassetid://7272727";
-		let rgba: Vec<u8> = (0..16 * 16u32).flat_map(|index| [(index * 37 % 256) as u8, (index * 91 % 256) as u8, (index * 13 % 256) as u8, 255]).collect();
-		let (renderer, state) = seeded("pixelated", uri, &rgba);
-		let key = raw_key(uri);
-		assert!(key.starts_with(RAW_PREFIX) && key != uri);
-		assert_eq!(super::super::downloads::key_source(&key), uri);
-		assert_eq!(super::super::downloads::key_source(&raw_key(&mask_key(uri))), uri);
-		assert_eq!(raw_key("rbxasset://textures/x.png"), "rbxasset://textures/x.png");
-		for usage in [TextureUse::Color, TextureUse::Normal, TextureUse::Scalar] {
-			let image = renderer.texture_image(&key, usage).expect("the upload").into_image();
-			assert!(!image.format.is_block_compressed(), "{usage:?}: {:?}", image.format);
-			match renderer.plan(usage, Colour::Asset, true) {
-				Plan::Chain(_, _, format) => assert!(!format.is_block_compressed(), "{usage:?}: {format:?}"),
-				Plan::Normal(bc) => assert!(!bc, "{usage:?}"),
-				Plan::Client => {}
-			}
-		}
-		let mask = renderer.texture_image(&raw_key(&mask_key(uri)), TextureUse::Color).expect("the mask").into_image();
-		assert!(!mask.format.is_block_compressed(), "mask: {:?}", mask.format);
-		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	#[test]
-	fn normal_mips_renormalise_the_averaged_normals() {
-		// unit normals (0, 0.707, 0.707) twice and (0, 0, 1) twice: their sum normalised has
-		// y = 0.383, where a box filter of the stored values gives 0.354
-		let tilt = (0.5f32.sqrt() * 127.5 + 127.5).round() as u8;
-		let texels = [[128, tilt, 255, 255], [128, tilt, 255, 255], [128, 128, 255, 255], [128, 128, 255, 255]];
-		let mut image = r_object_image::Image::from_rgba8(2, 2, texels.iter().flatten().copied().collect());
-		normal_mips(&mut image);
-		assert_eq!(image.levels.len(), 2);
-		let y = image.levels[1][1] as f32 / 127.5 - 1.0;
-		assert!((y - 0.383).abs() < 0.01, "y {y}");
-	}
-
-	/// A normal map's chain made a row at a time is normal_mips' then encode_bc5's, bit for bit and
-	/// with the same flags: sides that halve evenly (streamed), thin and unit ones, odd ones (made
-	/// whole), with and without BC, and alpha that varies.
-	#[test]
-	fn normal_chains_match_normal_mips_bit_for_bit() {
-		let mut seed = 4242u32;
-		let mut next = move || {
-			seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-			(seed >> 24) as u8
-		};
-		for (width, height) in [(16u32, 16u32), (32, 8), (8, 32), (64, 4), (4, 4), (2, 2), (1, 1), (1, 8), (12, 12), (20, 8), (6, 4)] {
-			let pixels: Vec<u8> = (0..width * height).flat_map(|_| [next(), next(), 255, next()]).collect();
-			for bc in [false, true] {
-				let mut expected = r_object_image::Image::from_rgba8(width, height, pixels.clone());
-				normal_mips(&mut expected);
-				let expected = r_object_image::encode_bc5(&expected).filter(|_| bc).unwrap_or(expected);
-				let got = normal_chain(r_object_image::Image::from_rgba8(width, height, pixels.clone()), bc);
-				assert_eq!((got.format, got.has_alpha, got.srgb, got.dxt5nm), (expected.format, expected.has_alpha, expected.srgb, expected.dxt5nm), "{width} x {height} bc {bc}");
-				assert!(got.levels == expected.levels, "{width} x {height} bc {bc}");
-				// fed a decoded PNG's rows
-				if let Some(mut chain) = NormalChain::new(width, height, bc, true) {
-					for row in pixels.chunks_exact(width as usize * 4) {
-						chain.push(row);
-					}
-					let rows = chain.finish(expected.has_alpha);
-					assert_eq!((rows.format, rows.has_alpha, rows.srgb, rows.dxt5nm, rows.width), (expected.format, expected.has_alpha, expected.srgb, expected.dxt5nm, expected.width), "rows {width} x {height} bc {bc}");
-					assert!(rows.levels == expected.levels, "rows {width} x {height} bc {bc}");
-				}
-			}
-		}
-	}
-
-	#[test]
-	fn mask_layer_matches_full_expand_reference_bit_for_bit() {
-		let pixels: Vec<u8> = (0..16 * 16).flat_map(|i| [(i * 19 % 256) as u8, (i * 7 % 256) as u8, (i * 3 % 256) as u8, 255]).collect();
-		let mut rgba = r_object_image::Image::from_rgba8(16, 16, pixels);
-		r_object_image::generate_mips(&mut rgba);
-		let bc4 = r_object_image::encode_bc4(&rgba).unwrap();
-		for src in [rgba, bc4] {
-			for bc in [false, true] {
-				let mut expected = r_object_image::to_rgba8(&src);
-				expected.levels.truncate(1);
-				r_object_image::generate_mips(&mut expected);
-				let expected = r_object_image::encode_bc4(&expected).filter(|_| bc).unwrap_or(expected);
-				let got = mask_layer(src.clone(), bc);
-				assert_eq!(got.format, expected.format);
-				assert_eq!(got.levels, expected.levels);
-			}
-		}
-	}
-}
