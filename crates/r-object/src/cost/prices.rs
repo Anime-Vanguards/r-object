@@ -374,6 +374,8 @@ pub const DESKTOP_CARD: Card = Card {
 	near_field_quarter_ms: 0.041,
 	field_full_pass_ms: 0.005,
 	field_small_pass_ms: 0.017,
+	blur_ms: 0.00395,
+	blur_pass_ms: 0.00242,
 	rays_ms: 0.0065,
 	lamp_map_ms: 0.0043,
 	lamp_copy_ms: 0.002,
@@ -441,6 +443,9 @@ pub struct Card {
 	/// The fixed part of each near or far pass, at full size and on a smaller level.
 	pub field_full_pass_ms: f64,
 	pub field_small_pass_ms: f64,
+	/// A million window pixels under a BlurEffect and the fixed part of its one pass.
+	pub blur_ms: f64,
+	pub blur_pass_ms: f64,
 	/// A million pixels of the window under a SunRaysEffect.
 	pub rays_ms: f64,
 	/// A shadow map of a light and one of the sun or moon drawn again, and a million triangles in any (a timeline's: [`super::motion`]).
@@ -505,6 +510,7 @@ impl Card {
 			+ card.field_half * self.field_half_ms
 			+ card.near_field_half * self.near_field_half_ms
 			+ card.near_field_quarter * self.near_field_quarter_ms
+			+ card.blur * self.blur_ms
 			+ card.rays * self.rays_ms
 			+ card.map_triangles * self.map_triangle_ms;
 		by_the_million / 1e6
@@ -512,6 +518,7 @@ impl Card {
 			+ card.shading_passes * self.shading_pass_ms
 			+ card.field_full_passes * self.field_full_pass_ms
 			+ card.field_small_passes * self.field_small_pass_ms
+			+ card.blur_passes * self.blur_pass_ms
 			+ work.screens * self.interface_ms
 			+ work.screen_draws.draws * self.interface_draw_ms / 1e3
 			+ (card.copies * self.copy_ms + work.groups * self.group_ms + card.quads * self.quad_ms + card.pass_only * self.pass_only_ms) / 1e3
@@ -974,6 +981,8 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuFieldFullPass", value: Some(DESKTOP_CARD.field_full_pass_ms), unit: "GPU ms per near or far blur at full size, before pixels", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuFieldSmallPass", value: Some(DESKTOP_CARD.field_small_pass_ms), unit: "GPU ms per near or far blur below full size, before pixels", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuRays", value: Some(DESKTOP_CARD.rays_ms), unit: "GPU ms per million pixels of the window under a SunRaysEffect", basis: Basis::Measured, source: gpu_source },
+		Price { key: "gpuBlur", value: Some(DESKTOP_CARD.blur_ms), unit: "GPU ms per million pixels of the window under a BlurEffect", basis: Basis::Fitted, source: gpu_source },
+		Price { key: "gpuBlurPass", value: Some(DESKTOP_CARD.blur_pass_ms), unit: "GPU ms per view with a BlurEffect, before pixels", basis: Basis::Fitted, source: gpu_source },
 		Price { key: "gpuLampMap", value: Some(DESKTOP_CARD.lamp_map_ms), unit: "GPU ms per shadow map of a local light drawn again (timelines)", basis: Basis::Fitted, source: "the same counter with one thing moved near a map's lights" },
 		Price { key: "gpuLampCopy", value: Some(DESKTOP_CARD.lamp_copy_ms), unit: "GPU ms more per shadow map of a local light drawn over a copy of what rests in it (timelines)", basis: Basis::Fitted, source: "the same" },
 		Price { key: "gpuSunMap", value: Some(DESKTOP_CARD.sun_map_ms), unit: "GPU ms per shadow map of the sun or moon drawn again (timelines)", basis: Basis::Fitted, source: "the same" },

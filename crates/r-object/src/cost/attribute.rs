@@ -519,6 +519,11 @@ pub struct CardWork {
 	pub field_full_passes: f64,
 	#[serde(skip_serializing_if = "is_zero")]
 	pub field_small_passes: f64,
+	/// Window pixels and passes of the winning BlurEffect, separate from depth of field.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub blur: f64,
+	#[serde(skip_serializing_if = "is_zero")]
+	pub blur_passes: f64,
 	#[serde(skip_serializing_if = "is_zero")]
 	pub rays: f64,
 	/// The shadow maps of lights and of the sun or moon drawn again (a timeline's: [`add_motion`]), and the triangles in them.
@@ -604,6 +609,8 @@ impl CardWork {
 			near_field_quarter: of(self.near_field_quarter, other.near_field_quarter),
 			field_full_passes: of(self.field_full_passes, other.field_full_passes),
 			field_small_passes: of(self.field_small_passes, other.field_small_passes),
+			blur: of(self.blur, other.blur),
+			blur_passes: of(self.blur_passes, other.blur_passes),
 			rays: of(self.rays, other.rays),
 			lamp_maps: of(self.lamp_maps, other.lamp_maps),
 			lamp_copies: of(self.lamp_copies, other.lamp_copies),
@@ -652,8 +659,8 @@ struct CardCounts<'a> {
 	pixels: &'a ViewPixels,
 	/// Preset pixels for one counted.
 	scale: f64,
-	/// The height of the window, even if the pixels were counted at a smaller size.
-	height: u32,
+	/// The window, even if the pixels were counted at a smaller size.
+	viewport: (u32, u32),
 	/// As [`times_drawn`] has them.
 	times: &'a HashMap<usize, f64>,
 	quality: &'a Quality,
@@ -661,7 +668,7 @@ struct CardCounts<'a> {
 
 /// Adds [`CardWork`] to what each instance of a view does.
 fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
-	let &CardCounts { scene, analysis, owners, view, pixels, scale, height, times, quality } = counts;
+	let &CardCounts { scene, analysis, owners, view, pixels, scale, viewport, times, quality } = counts;
 	let mut add = |owner: Ref, counts: CardWork| {
 		let entry = work.entry(owner).or_default();
 		entry.card = entry.card.with(&counts, |a, b| a + b);
@@ -730,13 +737,16 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 	for &light in &pixels.lamps {
 		add(owners.light(light), CardWork { lamps: 1.0, ..Default::default() });
 	}
+	use crate::render::post;
+	let effects = &scene.environment.effects;
+	let window = f64::from(pixels.width) * f64::from(pixels.height) * scale;
+	if post::blur(effects, viewport, quality.level).is_some() {
+		add(owners.blur, CardWork { blur: window, blur_passes: 1.0, ..Default::default() });
+	}
 	if crate::quality::Quality::new(quality.level, false, true).sun_rays_depth_of_field {
-		use crate::render::post;
-		let effects = &scene.environment.effects;
-		let window = f64::from(pixels.width) * f64::from(pixels.height) * scale;
 		let owner = |class: &str| owners.features.iter().find(|(_, own)| own == class).map_or_else(Ref::none, |&(owner, _)| owner);
 		if let Some([_, _, far, near]) = post::depth_of_field(effects).filter(|focus| focus[2] > 0.0 || focus[3] > 0.0) {
-			add(owner("DepthOfFieldEffect"), CardWork::depth_of_field(far, near, window, height));
+			add(owner("DepthOfFieldEffect"), CardWork::depth_of_field(far, near, window, viewport.1));
 		}
 		if post::sun_rays(effects).is_some() {
 			add(owner("SunRaysEffect"), CardWork { rays: window, ..Default::default() });
@@ -912,6 +922,8 @@ pub struct Owners {
 	effects: HashMap<usize, Ref>,
 	/// The enabled full-screen features in Lighting (and the Terrain's Clouds): instance and class.
 	pub features: Vec<(Ref, String)>,
+	/// The one BlurEffect drawn over the view, including the current camera's.
+	blur: Ref,
 	/// The Lighting's Sky instance, if any.
 	pub sky: Option<Ref>,
 }
@@ -1008,7 +1020,7 @@ impl Owners {
 			if scene.environment.clouds.is_some() {
 				features.push((Ref::none(), "Clouds".to_string()));
 			}
-			return Self { parts, by_path, lights, effects, features, sky };
+			return Self { parts, by_path, lights, effects, features, blur: Ref::none(), sky };
 		}
 		if let Some(lighting) = document.lighting.and_then(|referent| dom.get_by_ref(referent)) {
 			for &child in lighting.children() {
@@ -1027,7 +1039,29 @@ impl Owners {
 			features.push((clouds, "Clouds".into()));
 		}
 		features.sort_by_key(|(referent, _)| document.path_of(*referent));
-		Self { parts, by_path, lights, effects, features, sky }
+		Self { parts, by_path, lights, effects, features, blur: Self::blur_owner(document, scene), sky }
+	}
+
+	fn blur_owner(document: &Document, scene: &Scene) -> Ref {
+		use crate::scene::environment::PostEffect;
+		// The scene reads enabled effects in Lighting order, then camera order. The feature list is sorted by path.
+		let mut largest = 0.0;
+		let mut winner = None;
+		for (index, size) in scene.environment.effects.iter().filter_map(|effect| match effect {
+			PostEffect::Blur { size } => Some(*size),
+			_ => None,
+		}).enumerate() {
+			if size > largest {
+				largest = size;
+				winner = Some(index);
+			}
+		}
+		let Some(index) = winner else { return Ref::none() };
+		[document.lighting, document.current_camera()].into_iter().flatten()
+			.filter_map(|owner| document.dom.get_by_ref(owner))
+			.flat_map(|instance| instance.children().iter().copied())
+			.filter(|&child| document.dom.get_by_ref(child).is_some_and(|i| i.class == "BlurEffect" && props::bool(i, "Enabled", true)))
+			.nth(index).unwrap_or_else(Ref::none)
 	}
 
 	/// The instance of an analysis item (a part's, or an effect's by its place among same-named ones).
@@ -1231,7 +1265,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 		}
 		*units.entry(owners.sky.unwrap_or_else(Ref::none)).or_default() += pixels.sky_units;
 		if profile.card.is_some() {
-			add_card_work(&mut work, &CardCounts { scene, analysis, owners, view, pixels, scale, height: preset.height, times: &times, quality });
+			add_card_work(&mut work, &CardCounts { scene, analysis, owners, view, pixels, scale, viewport: (preset.width, preset.height), times: &times, quality });
 		}
 	}
 	for (owner, class) in &owners.features {
@@ -1931,6 +1965,50 @@ mod tests {
 		add_motion(&mut work, &motion, &profile);
 		assert!((work.total.cpu_ms - before - profile.mover_ms - 3.0 * profile.carried_ms).abs() < 1e-9);
 		assert_eq!(work.by_instance[&at[0]].carried - had, 3.0);
+	}
+
+	#[test]
+	fn only_the_strongest_enabled_blur_pays_for_one_full_window() {
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-attribute-test")) });
+		let preset = Preset::named("desktop").unwrap();
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1920, 1080);
+		let pixels = ViewPixels { width: 960, height: 540, ..Default::default() };
+		let active = CardWork { blur: 1920.0 * 1080.0, blur_passes: 1.0, ..Default::default() };
+		for (light, lens, level, lent) in [(1.0, 12.0, 21, false), (12.0, 1.0, 1, false), (0.0, 0.0, 21, false), (1.0, 0.0, 21, true)] {
+			let effect = |size: f32| InstanceBuilder::new("BlurEffect").with_property("Size", size);
+			let (a, b) = (effect(light), effect(lens));
+			let owner = if lent { Ref::none() } else if lens > light { b.referent() } else { a.referent() };
+			let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			dom.insert(root, InstanceBuilder::new("Lighting").with_child(effect(50.0).with_property("Enabled", false)).with_child(a));
+			dom.insert(root, InstanceBuilder::new("Workspace").with_child(InstanceBuilder::new("Camera").with_child(b)));
+			let document = Document::new(dom);
+			let scene = crate::scene::extract::extract(&document);
+			let options = super::super::CostOptions { attribute: true, quality: Some(level), ..Default::default() };
+			let analysis = Analysis::new(&scene, &document, &assets, &options);
+			let cost = analysis.view("blur", &camera, 1920.0 / 1080.0, &options);
+			let owners = Owners::new(&document, &scene, &analysis, lent);
+			let ids = InstanceIds::new(&document);
+			let quality = Quality::of_scale(level, None, false);
+			let measure = |pixels| view(&scene, &analysis, &owners, &ids, &cost, &camera, pixels, &preset, &quality);
+			let work = measure(Some(&pixels));
+			if light == 0.0 && lens == 0.0 {
+				assert_eq!(work.total.card.blur_passes, 0.0);
+				assert_eq!(work.total.card.blur, 0.0);
+			} else {
+				assert_eq!(work.by_instance[&owner].card.blur, active.blur);
+				assert_eq!(work.total.card.blur, active.blur);
+				assert_eq!(work.total.card.blur_passes, 1.0);
+				let mut without = work.total;
+				without.card.blur = 0.0;
+				without.card.blur_passes = 0.0;
+				let extra = work.total.gpu_ms.unwrap() - prices::DESKTOP_CARD.ms(&without);
+				assert!((extra - 0.01061072).abs() < 1e-9, "{extra}");
+			}
+			let uncounted = measure(None);
+			assert!(uncounted.total.gpu_ms.is_none());
+			assert_eq!(uncounted.total.card.blur_passes, 0.0);
+		}
 	}
 
 	/// What a view charges its interface: each GUI its own triangles, two of one name too, a turned image's soft edges left out, a BillboardGui once.
