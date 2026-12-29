@@ -449,7 +449,7 @@
 		let roots = r_object_image::linear().map(f32::sqrt);
 		let texels = [[200, 200, 200, 255], [120, 120, 120, 200], [90, 90, 90, 60], [160, 160, 160, 0], [230, 226, 220, 230]];
 		for numbers in [[0.6, 0.02], [0.7, -0.004], [1.0, 0.0]] {
-			let key = older_key(uri, numbers);
+			let key = color_key(uri, Some(numbers));
 			assert!(keeps_root_light(&raw_key(&key)));
 			assert_eq!(super::super::downloads::key_source(&raw_key(&key)), uri);
 			assert_eq!(older_map(key.strip_prefix(MATERIAL_PREFIX).unwrap()), (Some(numbers), uri));
@@ -470,9 +470,11 @@
 			}
 		}
 		assert_eq!((older_map(uri), older_map("r-object-older:x|y")), ((None, uri), (None, "r-object-older:x|y")));
-		// (only what a place without the 2022 materials draws of the materials that have one)
-		assert_eq!([color_key(uri, 1376, true), color_key(uri, 848, false)], [material_key(uri), material_key(uri)]);
-		assert_ne!(color_key(uri, 1376, false), material_key(uri));
+		assert_eq!(color_key(uri, None), material_key(uri));
+		let key = color_key(uri, Some([0.6, 0.02]));
+		assert_ne!(key, material_key(uri));
+		assert_ne!(key, color_key(uri, Some([0.7, 0.02])));
+		assert_ne!(key, color_key(uri, Some([0.6, 0.01])));
 	}
 
 	/// CrackedLava's glow is made of its colour and its roughness map. Its evenly coloured places by the light and the roughness of their texels, and

@@ -13,7 +13,7 @@ fn prune_downloads_enabled() -> bool {
 	std::env::var("R_OBJECT_PRUNE_DOWNLOADS").as_deref() != Ok("0")
 }
 
-/// The asset a texture key draws: an EmissiveMask's ([`mask_key`]), a material's colour map's ([`material_key`], [`super::texels::older_key`]), a Decal's, Texture's
+/// The asset a texture key draws: an EmissiveMask's ([`mask_key`]), a material's colour map's ([`material_key`], [`super::texels::color_key`]), a Decal's, Texture's
 /// or mesh's image's ([`image_key`]), a material's roughness map's ([`rough_key`], which reads the normal and the metalness map too) or a Pixelated
 /// map's ([`raw_key`]), CrackedLava's colour map for its glow ([`super::texels::lava_key`], which reads the roughness map too), else the
 /// key itself.

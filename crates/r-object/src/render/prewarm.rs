@@ -471,7 +471,8 @@ impl CpuPrewarm {
 				let maps_that_glow = color.as_deref().zip(roughness.as_deref()).filter(|_| materials::glows(&part.class, part.material));
 				let glow = maps_that_glow.map(|(color, roughness)| texels::lava_key(color, roughness));
 				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), metalness.as_deref(), &map));
-				let color = color.map(|map| texels::color_key(&map, part.material, materials::shows_2022(&part.class, scene.materials.use_2022)));
+				let use_2022 = materials::shows_2022(&part.class, scene.materials.use_2022);
+				let color = color.map(|map| texels::color_key(&map, materials::older_colors(part.material, use_2022)));
 				let normal = normal.as_deref().map(texels::material_key);
 				for (map, usage) in [
 					(color, TextureUse::Color),

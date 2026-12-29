@@ -525,23 +525,19 @@ pub fn material_key(uri: &str) -> String {
 	if asset { format!("{MATERIAL_PREFIX}{uri}") } else { uri.to_string() }
 }
 
-/// What [`older_key`] puts after [`MATERIAL_PREFIX`], before the two numbers, a `|` and the colour map's URI.
+/// What [`color_key`] puts after [`MATERIAL_PREFIX`], before the two numbers, a `|` and the colour map's URI.
 const OLDER_PREFIX: &str = "r-object-older:";
 
-/// The texture key of a built-in material's colour map: where it shows its 2022 map in other colours without the 2022 materials
-/// ([`super::materials::older_colors`]) that map in those ([`in_older_colors`]).
+/// A built-in colour map's [`material_key`]. Both numbers for [`in_older_colors`] go in the key so a change
+/// to either cannot reuse the previous map's file.
 #[doc(hidden)]
-pub fn color_key(uri: &str, material: u32, use_2022: bool) -> String {
-	super::materials::older_colors(material, use_2022).map_or_else(|| material_key(uri), |numbers| older_key(uri, numbers))
+pub fn color_key(uri: &str, older: Option<[f32; 2]>) -> String {
+	let key = material_key(uri);
+	let Some([share, more]) = older else { return key };
+	key.replacen(MATERIAL_PREFIX, &format!("{MATERIAL_PREFIX}{OLDER_PREFIX}{share},{more}|"), 1)
 }
 
-/// [`material_key`] with [`in_older_colors`]'s two numbers.
-#[doc(hidden)]
-pub fn older_key(uri: &str, [share, more]: [f32; 2]) -> String {
-	material_key(uri).replacen(MATERIAL_PREFIX, &format!("{MATERIAL_PREFIX}{OLDER_PREFIX}{share},{more}|"), 1)
-}
-
-/// The two numbers of an [`older_key`] less its [`MATERIAL_PREFIX`], and the map's URI; of any other key none, and the key.
+/// The two numbers of a [`color_key`] less its [`MATERIAL_PREFIX`], and the map's URI; of any other key none, and the key.
 #[doc(hidden)]
 pub fn older_map(key: &str) -> (Option<[f32; 2]>, &str) {
 	let read = || {

@@ -11840,17 +11840,18 @@ impl Renderer {
 					material.flags |= TEX_EMISSIVE_RED;
 				}
 				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), metalness.as_deref(), &map));
-				if normal.is_some() && materials::normal_flat_between_bytes(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
+				let use_2022 = materials::shows_2022(&part.class, materials.use_2022);
+				if normal.is_some() && materials::normal_flat_between_bytes(part.material, use_2022) {
 					material.flags |= TEX_PACK_NORMAL;
 				}
-				let color = color.map(|map| texels::color_key(&map, part.material, materials::shows_2022(&part.class, materials.use_2022)));
+				let color = color.map(|map| texels::color_key(&map, materials::older_colors(part.material, use_2022)));
 				let normal = normal.as_deref().map(texels::material_key);
 				let mut maps = [color, normal, metalness, roughness, glow];
 				if textures.skip_color {
 					maps[0] = None;
 				}
-				material.albedo = materials::color_level(part.material, materials::shows_2022(&part.class, materials.use_2022));
-				material.own_color = materials::own_color(part.material, materials::shows_2022(&part.class, materials.use_2022));
+				material.albedo = materials::color_level(part.material, use_2022);
+				material.own_color = materials::own_color(part.material, use_2022);
 				// the colour map's alpha masks where the part colour tints it: Brick's mortar and CrackedLava's cracks keep
 				// their own colour on a coloured part (material-tint). Glass's colour map (alpha 0.002 on average) is
 				// tinted all over.
