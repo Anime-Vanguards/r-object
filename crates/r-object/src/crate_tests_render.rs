@@ -285,6 +285,8 @@ pub mod render {
     #[cfg(test)]
     mod surface_light_shadow_tests;
     #[cfg(test)]
+    mod mesh_sky_light_tests;
+    #[cfg(test)]
     mod surface_tests;
     pub mod texels {
         #[cfg(test)]
