@@ -876,7 +876,7 @@ pub fn client_textures(sets: &[(MapSet, f32)], world_bytes: u64, infos: &Texture
 		kept_limit_bytes: loading::KEPT_BYTES,
 		basis: BasisNote {
 			basis: "derived",
-			detail: "from the uploads' sizes and a client's GraphicsTexture memory: BC1/BC3 mip chains, metalness and roughness in one. Of each picture the smallest version 1.535 times as large as one of it stands on the screen, by how a mesh spreads it, its nearest point and the window's area; a third of that for particles. What no view draws loads its smallest version, an effect out of view nothing. Everything seen from near loads whole, so plan for worldBytes",
+			detail: "from the uploads' sizes and a client's GraphicsTexture memory: BC1/BC3 mip chains, metalness and roughness in one. Of each picture the smallest version 1.535 times as large as one of it stands on the screen, by how a mesh spreads it, its nearest point and the window's area; a third of that for particles. What no view draws loads its smallest version, an effect out of view nothing. seenBytes assumes every requested version has arrived. A client still loading images can hold less. Use worldBytes for all sets at full size.",
 			settle_with: Some("Stats:GetMemoryUsageMbForTag(GraphicsTexture) of a client that has the place's images, at the same views."),
 		},
 	}
