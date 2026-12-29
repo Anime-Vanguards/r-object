@@ -289,6 +289,8 @@ pub mod render {
     #[cfg(test)]
     mod tall_head_tests;
     #[cfg(test)]
+    mod mesh_sky_light_tests;
+    #[cfg(test)]
     mod surface_tests;
     pub mod texels {
         #[cfg(test)]
