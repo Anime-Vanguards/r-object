@@ -18,9 +18,13 @@ pub const SHADING_JOINT: u32 = 5;
 pub const SHADING_ADORN: u32 = 6;
 /// A SurfaceSelection's bars: `SHADING_UNLIT`, darker the more they turn from the camera (shaders/mesh.wgsl).
 pub const SHADING_FACING: u32 = 7;
+/// The terrain's water (`Enum.Material.Water`): its own light and reflection over what is behind it (shaders/mesh.wgsl).
+pub const SHADING_WATER: u32 = 8;
 
 /// `Enum.Material` values.
 pub const PLASTIC: u32 = 256;
+/// `Enum.Material.SmoothPlastic`.
+pub const SMOOTH_PLASTIC: u32 = 272;
 pub const NEON: u32 = 288;
 pub const GLASS: u32 = 1568;
 
@@ -29,11 +33,11 @@ pub const GLASS: u32 = 1568;
 /// (Studio 0.751.0.7511587, two takes each). Alone where a ForceField is opaque, its rim on a floor seen almost edge-on
 /// (materials/ForceField-floor-grazing): 1.85 reads it 2 to 3 of 255 dark, 1.95 is closest and 1.93 to 1.97 within 1. The
 /// opacity then on 11 glass scenes of thin blocks (Ball-t0, Ball-t0.6, Block-t0.3, Block-t0.9, Cylinder-t0, Cylinder-t0.6,
-/// layers, over-sky, reflectance, tint-0-0-0, tint-1-1-1): 0.049 to 0.05 is best for 1.93 and 1.95 alike. 1.935, what the sky,
-/// beams and particles give for white, lies in that range. Checked on the board's other 25 ForceField scenes: pixels past the
-/// board's floor, summed, 203 -> 146 % of a picture (crowds/forcefield-layers-8 34.6 -> 3.2 %), where 1.85 with 0.052 had
+/// layers, over-sky, reflectance, tint-0-0-0, tint-1-1-1): 0.049 to 0.05 is best for 1.93 and 1.95 alike. These
+/// recordings can't tell it from white's own (render::scene_scale::WHITE_RADIANCE), which lies in that range. Checked on the board's other 25
+/// ForceField scenes: pixels past the board's floor, summed, 203 -> 146 % of a picture (crowds/forcefield-layers-8 34.6 -> 3.2 %), where 1.85 with 0.052 had
 /// been fitted on the thin blocks alone.
-pub const FORCEFIELD_RADIANCE: f32 = 1.935;
+pub const FORCEFIELD_RADIANCE: f32 = super::scene_scale::WHITE_RADIANCE;
 
 /// [`FORCEFIELD_RADIANCE`], or `R_OBJECT_TUNE_FORCEFIELD=<radiance>` for fits.
 fn forcefield_radiance() -> f32 {
@@ -76,133 +80,121 @@ pub const SKY_SPECULAR_COLOUR: [f32; 3] = [1.0, 1.0, 1.0];
 /// from 12, 48 and 200 studs reads 0.97-0.98 of a white albedo's (fixtures/sky-specular.luau).
 pub const SKIPPED_COLOR_LEVEL: f32 = 0.975;
 
-/// What a colour texture's white reflects, of a white part's (shaders/common.wgsl TEXTURE_ALBEDO_SCALE).
-pub const TEXTURE_ALBEDO: f32 = 0.971;
+/// What an image's white reflects, of a white part's: a Decal's, a Texture's, a mesh's own and a SurfaceAppearance's (shaders/common.wgsl
+/// TEXTURE_ALBEDO_SCALE; a material's packed colour map takes MATERIAL_ALBEDO_SCALE).
+pub const TEXTURE_ALBEDO: f32 = 0.977;
 
-/// How a Decal or Texture without maps of its own shines, by its part's `Enum.Material` and whether the place has the 2022
-/// materials: (roughness, reflectance at normal incidence). Not simply the part's own: over SmoothPlastic the layer shines
-/// sharper than the part's 0.4, and inside a decal Studio shows none of the part's grain, so each is one value.
+/// How a Decal or Texture without maps of its own shines, and a mesh's own texture (TextureID, TextureId), by its part's `Enum.Material` and
+/// whether the part shows the 2022 materials: (roughness, metalness), its highlight by the law of every light's ([`HIGHLIGHT_LEAST`]). It is of the part's own substance: the averages of
+/// the roughness and the metalness map its part's material has, which `mean` gives by a map's asset id, and none of their grain. Where the material
+/// has no such map, or it isn't at hand, what the part itself shines with there.
 ///
-/// Glass, Sand, Fabric and Metal are fitted on Studio recordings through the public API (0.751.0.7511587), of a black decal on a
-/// 12-stud plate of each, seen at the sun's mirror angle and from the other side: studio-harness
-/// `3d-surface/decal-shine-realistic-mirror/2026-12-19-190000-ee702e` and
-/// `3d-surface/decal-shine-realistic-off/2026-12-19-192332-515462` with the pre-2022 materials,
-/// `3d-surface/decal-shine-2022-mirror/2026-12-19-202413-35056e` and `3d-surface/decal-shine-2022-off/2026-12-19-203402-cc22fa` with
-/// the 2022 ones, where SmoothPlastic, Plastic and Glass read the same to the level. Centre at the mirror angle, Studio / here /
-/// at 0.45, green of 255: Glass 126 / 126 / 148; pre-2022 Sand 108 / 106 / 175, Fabric 41 / 41 / 175, Metal 115 / 116 / 165; 2022
-/// Sand 58 / 58 / 175, Fabric 44 / 42 / 175. Over the whole decal, both views, at most 4 levels off. How the glint falls across
-/// the decal sets Metal's and Glass's roughness (Studio's Glass goes from 153 to 102 from side to side, which only 0.15-0.21
-/// gives). 2022 Metal's is fitted on two sun heights at once, those two recordings and
-/// `3d-surface/decal-shine-late-2022-mirror/2026-12-19-213901-1c9e13` and
-/// `3d-surface/decal-shine-late-2022-off/2026-12-19-220738-559145` (ClockTime 16), as one sun height alone had given a value (0.26,
-/// 0.0075) that was further off at the other: over the decal 17.5 -> 3.8 levels rms, and at two sun heights no value was fitted
-/// on, ClockTime 15.25 and 16.75, 21.3 -> 6.7 and 51.9 -> 4.8 at the mirror angle, 11.1 -> 0.1 and 15.0 -> 1.2 from the other
-/// side (notes/render.md). Materials not recorded keep [`DECAL_ROUGHNESS`].
-pub const fn decal_shine(part_material: u32, use_2022: bool) -> (f32, f32) {
-	match (part_material, use_2022) {
-		(272, _) => (DECAL_ROUGHNESS_SMOOTH, F0),
-		(256, _) => (DECAL_ROUGHNESS_PLASTIC, F0),
-		// Glass
-		(1568, _) => (0.18, 0.045),
-		// Sand, Fabric and Metal of the pre-2022 set, then of the 2022 set
-		(1296, false) => (0.57, F0),
-		(1312, false) => (0.91, 0.055),
-		(1088, false) => (0.45, 0.02),
-		(1296, true) => (0.74, 0.045),
-		(1312, true) => (0.88, 0.0525),
-		(1088, true) => (0.21, 0.0076),
-		_ => (DECAL_ROUGHNESS, F0),
+/// Recorded as a black decal on a 12-stud plate at the sun's mirror angle and from the other side, in linear light over r-object's own picture
+/// drawn with no highlight (the scene board's decals/decal-shine-mirror and -off, studio-automation sim-53d9d2c, and for the pre-2022 ones
+/// 3d-surface/decal-shine-realistic-mirror/2026-12-19-190000-ee702e and -off/2026-12-19-192332-515462): 2022 Sand 0.734, Fabric 0.872, Metal 0.168,
+/// Glass 0.117; pre-2022 Sand 0.528, Fabric 0.905, Metal 0.397, each within 0.05 of its map's average, all but the last two within 0.02.
+/// SmoothPlastic and Plastic, which have no maps, came out at 0.24 (sharper than SmoothPlastic's own 0.4) and at Plastic's own 0.6.
+///
+/// The averages, written down before the recording, then gave 35 more plates 34 studs away (studio-automation takes O and P of 25 December: the sun
+/// at five angles, the sky at three): a black Texture over 23 materials of the older set and over 2022 Plastic, SmoothPlastic, Metal and Granite,
+/// and black MeshParts with a TextureID over SmoothPlastic, Plastic, Wood, Slate, Concrete, Granite, Brick and Cobblestone of the 2022 set. The
+/// roughness recorded is 0.01 from the map's average (0.042 at most, Grass's 0.832), the metalness 0.01 (0.03 at most; the older CorrodedMetal's
+/// 0.53, DiamondPlate's 0.66 and Metal's 0.79 among them). A mesh's own texture over a metal is not recorded: as a Texture there.
+///
+/// The metalness: on 2022 Metal, whose map is white, the plate's decal reflected 0.0082 head-on 250 studs away, 0.04 times what the fade with
+/// distance leaves of a dielectric there (0.206); and in the scene board's decals/fuzz-07 and -09, 7 studs away, the black strokes of an image are
+/// 0.6, 0.7 and 0.9 of 255 where a dielectric's 0.04 would show 9, 20 and 25. A coloured image on Metal is a mirror of its colour: over a face
+/// seen in two recordings, bare and under a blue Texture at Transparency 0.7 (decals/fuzz-12 and -26), the light goes up and down with the sky's
+/// reflection as the bare metal's does, 1.55 times it in blue plus 0.04, where diffuse light on the image made that 0.90 times plus 0.40.
+pub fn decal_shine(part_material: u32, shows_2022: bool, mut mean: impl FnMut(&str) -> Option<f32>) -> (f32, f32) {
+	match part_material {
+		SMOOTH_PLASTIC => (DECAL_ROUGHNESS_SMOOTH, 0.0),
+		PLASTIC => (DECAL_ROUGHNESS_PLASTIC, 0.0),
+		_ => {
+			let Some(BuiltInTextures { maps: [_, _, metalness, roughness], .. }) = built_in_textures(part_material, shows_2022) else {
+				return (DECAL_ROUGHNESS, 0.0);
+			};
+			let own = params(part_material);
+			(roughness.and_then(&mut mean).unwrap_or(own.roughness), metalness.and_then(&mut mean).unwrap_or(own.metalness))
+		}
 	}
 }
 
-/// A Decal's or Texture's roughness over most materials: a plain middle value of our own. The scene board's
-/// studio-automation takes (sim-53d9d2c) don't move it over Wood (0.45, 0.6 and 0.7 alike) and lean only slightly rougher
-/// over Metal (decals/fuzz-26).
-pub const DECAL_ROUGHNESS: f32 = 0.45;
+/// How a Decal or Texture without maps of its own shines on a part that shows a MaterialVariant, by the averages of the variant's roughness and
+/// metalness map (None: it has none): (roughness, metalness). The base material counts for nothing. Recorded in the same take O as
+/// [`decal_shine`]'s: a variant with a colour map alone 0.500 over Plastic, Metal and Granite and no metal on any, with a roughness map of 0.159 on
+/// average 0.165, with a white metalness map 0.98 metal.
+pub fn variant_decal_shine(roughness: Option<f32>, metalness: Option<f32>) -> (f32, f32) {
+	(roughness.unwrap_or(DECAL_ROUGHNESS), metalness.unwrap_or(0.0))
+}
 
-/// A Decal's or Texture's roughness over SmoothPlastic, fitted on the scene board's studio-automation takes (sim-53d9d2c):
-/// a Texture over a SmoothPlastic floor seen low read darker toward the horizon at 0.45 while the bare floor matched; at
-/// 0.25 the grazing group's textured floors fall from 6.79 to 0.71 summed shares of pixels past the floor (fuzz-06 0.49
-/// -> 0.06), and the decals group's scenes over SmoothPlastic from 2.92 to 2.58; 0.2 and 0.3 do less.
-pub const DECAL_ROUGHNESS_SMOOTH: f32 = 0.25;
+/// A Decal's or Texture's roughness over what has no roughness map: 127 of 255, the middle grey. Recorded 0.500 over a MaterialVariant without one
+/// and 0.505 over Neon ([`variant_decal_shine`]); over a ForceField and a SurfaceAppearance not recorded.
+pub const DECAL_ROUGHNESS: f32 = 127.0 / 255.0;
 
-/// A Decal's or Texture's roughness over Plastic, a little over Plastic's own 0.6 (see [`params`]): fitted on Studio recordings
-/// through the public API of a black decal on a Plastic plate (the four `3d-surface/decal-shine-*` takes named at [`decal_shine`],
-/// the same with the pre-2022 and the 2022 materials). At the sun's mirror angle the decal goes from 6.3 levels of 255 off at 0.6
-/// to 1.1, from the other side from 1.7 to 0.8; at a later sun no value was fitted on, from 17 to 7.7 at the mirror angle
-/// and 0.5 from the other side with either.
-pub const DECAL_ROUGHNESS_PLASTIC: f32 = 0.62;
+/// A Decal's or Texture's roughness over SmoothPlastic: 0.236 by its highlight (see [`decal_shine`]), and by the sky's reflection
+/// 0.25 (the scene board's studio-automation takes, sim-53d9d2c: a Texture over a SmoothPlastic floor seen low read darker toward the
+/// horizon at 0.45 while the bare floor matched; at 0.25 the grazing group's textured floors fall from 6.79 to 0.71 summed shares of pixels
+/// past the floor, and 0.2 and 0.3 do less).
+pub const DECAL_ROUGHNESS_SMOOTH: f32 = 0.24;
+
+/// A Decal's or Texture's roughness over Plastic: Plastic's own (see [`params`] and [`decal_shine`]).
+pub const DECAL_ROUGHNESS_PLASTIC: f32 = 0.6;
 
 /// A SurfaceAppearance's roughness where it has no roughness map: the middle of the range.
 pub const SA_DEFAULT_ROUGHNESS: f32 = 0.5;
 
-/// The roughness of a MeshPart or SpecialMesh that its own texture draws (TextureID, TextureId), by its `Enum.Material`, `own` being
-/// the material's: over SmoothPlastic the image shines sharper than the part's 0.4, as a Decal's over it does, at the same value
-/// ([`DECAL_ROUGHNESS_SMOOTH`], fitted apart from this). On the textured mesh cubes of studio-automation
-/// `3d-surface/audit-mesh-csg-uvs/2026-12-20-124331-21e256` the sky's reflection was too weak the more a face turns from the camera: their
-/// tops 11 of 255 low in blue at 0.4, at 0.25 every recorded point within 1.2 (3.7 at 0.3, 5.4 at 0.15), and their steep sides, not in the
-/// fit, 22 low -> 1. The scene board's five textured SpecialMeshes on SmoothPlastic (sim-53d9d2c, not in the fit either) all come closer,
-/// 12.95 -> 12.39 % of their pixels past its rule summed (12.46 at 0.2, 12.46 at 0.3). Over the other materials it isn't recorded, and
-/// keeps the part's own.
-pub const fn own_texture_roughness(material: u32, own: f32) -> f32 {
-	if material == 272 { DECAL_ROUGHNESS_SMOOTH } else { own }
+/// How rough a part is to the highlight it has where it is lit by vertex, at graphics quality levels 1 to 4 and far off at others (mesh.wgsl
+/// `vertex_glint`, exp(2 (n·h - 1) / r²) / r²): the average of the roughness map it is drawn with (`map_mean`), SmoothPlastic what a Decal on it
+/// has ([`DECAL_ROUGHNESS_SMOOTH`]), else its own. Read off black plates at level 1: SmoothPlastic 0.240, Plastic 0.604, and where the map's
+/// average is 0.114, 0.177, 0.433, 0.629, 0.710 and 0.887 (Glass, Metal, Marble, Wood, Concrete, Fabric) 0.118, 0.184, 0.435, 0.631, 0.716 and 0.904.
+pub fn vertex_roughness(material: u32, own: f32, map_mean: Option<f32>) -> f32 {
+	map_mean.unwrap_or(if material == SMOOTH_PLASTIC { DECAL_ROUGHNESS_SMOOTH } else { own })
 }
 
-/// One law for the highlight of every light: of a PointLight, SpotLight and SurfaceLight, and of the sun on a part with no textures
-/// (shaders/mesh.wgsl `highlight_lobe`, which mirrors this and the next two). D V F: GGX at √(r² + HIGHLIGHT_WIDEN), so that
-/// SmoothPlastic (0.4) shines as if at 0.453; a masking V = ¼ / mix([`HIGHLIGHT_MASK`], 1, (n·l + n·v) / 2); Schlick's Fresnel term
-/// with its whole rise; [`HIGHLIGHT_STRENGTH`] times that. n·l is the angle's, not the one a SurfaceLight's size raises
-/// (shaders/lights.wgsl `LightShare::wrap`).
+/// One law for the highlight of every light, the sun's and a PointLight's, SpotLight's and SurfaceLight's, on every surface, textured or
+/// not and Glass too (shaders/mesh.wgsl `highlight_lobe`, which mirrors this and the next three). D V F: GGX at r' =
+/// mix(HIGHLIGHT_LEAST, 1, r), so that SmoothPlastic (0.4) shines as if at 0.453; a masking V = ¼ / mix([`HIGHLIGHT_MASK`], 1,
+/// (n·h)(v·h)); Schlick's Fresnel term with its whole rise; [`HIGHLIGHT_STRENGTH`] (1 + [`HIGHLIGHT_ROUGH`] r'⁴) times that. The masking
+/// goes by the angles alone, not by the n·l a SurfaceLight's size raises (shaders/lights.wgsl `LightShare::wrap`): where such a light reaches
+/// past n·l 0 the highlight is slightly stronger for it, which no recording has been read for.
 ///
-/// Fitted on the scene board's frames from our own automation tool (studio-automation sim-53d9d2c), in linear light, from what each
-/// pixel shows over r-object's own picture drawn with no highlight, at its own angles and down to a quarter of a level: 143 sunlit
-/// surfaces of SmoothPlastic in 83 scenes (ClockTime 7 to 17.6, EnvironmentSpecularScale 1) and 148 lit by one PointLight in 56. The
-/// sun's are 0.93 of 255 off (rms) and the lamps' 0.67, for 1.53 and 0.68 with the laws before: the sun's own lobe with a lowered peak,
-/// a quarter of a wider one's shoulders and a levelled-off rise, and the lamps' at √(r² + 0.0457) with Schlick's masking at k = 0.5.
-/// Fitted apart the two kinds of light give the same width, masking and strength, and F0 comes out as 0.0403. The masking goes by the
-/// sum of n·l and n·v: a product term gets a weight of 0.007; Smith's (height-correlated or Schlick's), Hammon's, Kelemen's, Cook and
-/// Torrance's and one over v·h fit worse. A roughness other than SmoothPlastic's was not fitted, nor a surface drawn from textures,
-/// which keeps its own lobe in the sun (`direct_lobe`).
+/// The masking, and the width and strength at SmoothPlastic's roughness: fitted on the scene board's frames from our own automation tool
+/// (studio-automation sim-53d9d2c), in linear light, from what each pixel shows over r-object's own picture drawn with no highlight, at its
+/// own angles and down to a quarter of a level: 143 sunlit surfaces of SmoothPlastic in 83 scenes (ClockTime 7 to 17.6,
+/// EnvironmentSpecularScale 1) and 148 lit by one PointLight in 56. The sun's are 0.93 of 255 off (rms) and the lamps' 0.67. Fitted apart
+/// the two kinds of light give the same width, masking and strength, and F0 comes out as 0.0403. The masking goes by the sum of n·l and
+/// n·v, which is 2 (n·h)(v·h): a product of the two gets a weight of 0.007; Smith's (height-correlated or Schlick's), Hammon's, Kelemen's, Cook and Torrance's and one
+/// over v·h fit worse. At other EnvironmentSpecularScales it was not fitted, and holds: over the 63 recorded Lighting and Atmosphere scenes,
+/// most of them at scale 0, 3.68 -> 3.56 % of the pixels were more than 2 of 255 off with it.
 ///
-/// At other EnvironmentSpecularScales it was not fitted, and holds: over the 63 recorded Lighting and Atmosphere scenes, most of them
-/// at scale 0, 3.68 -> 3.56 % of the pixels are more than 2 of 255 off, 16 scenes closer and 2 further (Brightness 10, 1.68 -> 1.95 %,
-/// and Glare 10, 42.59 -> 42.72); the sunlit floor of the case Density 0, which the sun's law before was fitted on, 2.29 -> 1.76 %.
-pub const HIGHLIGHT_WIDEN: f32 = 0.0453;
-/// See [`HIGHLIGHT_WIDEN`].
+/// Those surfaces all face the eye. Where a smoothed mesh's normal has turned from it, n·v is under 0 and the sum goes on falling:
+/// with n·v held at 0 the sunlit edge of an R6 arm came out 9 to 10 thousandths darker than a client's
+/// (direct_light_tests.rs `a_limb_s_rounded_edge_shines_where_its_normal_has_turned_from_the_eye`).
+///
+/// The width at other roughnesses is the straight line through SmoothPlastic's 0.4 -> 0.453 and Glass's 0.11 -> 0.18 (the highlight of
+/// six recordings of a Glass ball), and gives 1 at 1. On the scene board's red balls of the other materials (materials/*-ball-red, not in the
+/// line) the highlight's width, by the angle from the half vector, is Studio's within 0.3 % on Plastic, Cardboard, Plaster, Rubber, Salt and
+/// ClayRoofTiles and within 4 % on Metal. Checked on the same materials' floors seen at a grazing angle, in no fit: 0.98 to 1.15 times the
+/// law's.
+///
+/// The strength by roughness: black blocks of 24 materials under a sun of Brightness 10 and nothing else, whose colour maps let none of
+/// their own colour through (studio-automation sim-84ee404, mat-black and mat-levels-b of 2026-12-24), each worked out from the maps as
+/// Roblox packs them. 1.122 (1 + 0.96 r'⁴) keeps SmoothPlastic's strength where its own 291 surfaces put it and is 2.3 % off (rms);
+/// the fit gives 0.954 ± 0.016, and other terms than r'⁴ gain nothing. The six rough ones, r'⁴ over 0.3, are within 1.3 %;
+/// 1.128 (1 + 0.82 r'⁴), fitted on six materials' balls before, left them 3 to 8 % too dark (direct_light_tests.rs).
+/// Before, a surface drawn from textures had a narrower and weaker highlight of its own in the sun, Glass a width of its own, and
+/// the 2022 materials kept all of the sun's diffuse light to make up for it.
+pub const HIGHLIGHT_LEAST: f32 = 0.0884;
+/// See [`HIGHLIGHT_LEAST`].
 pub const HIGHLIGHT_MASK: f32 = 0.145;
-/// See [`HIGHLIGHT_WIDEN`].
-pub const HIGHLIGHT_STRENGTH: f32 = 1.167;
-
-/// How much wider the sun's highlight on Glass is than Glass's own roughness (its texture's, about 0.11) makes it, as an
-/// addition to the lobe's width α = roughness² (shaders/mesh.wgsl, where the sun's light is drawn): it shines as if at
-/// √(0.11² + 0.02) = 0.18. Glass draws its normal map at GLASS_NORMAL_STRENGTH, next to none of it, and relief too fine to
-/// see widens a highlight. Fitted on six recordings by our own automation tool (studio-automation session mxvbntk9-c33b) of a
-/// 2-stud Glass ball at Transparency 0.3, 0.6 and 0.9, the highlight's mean level by distance from its middle out to 16
-/// pixels: 10.0 to 13.9 of 255 off (RMS) without it, 0.4 to 3.3 at 0.016, 0.5 to 2.0 at 0.02, 0.8 to 2.9 at 0.024. Checked on
-/// the 168 scene board cases with Glass in them whose two recordings agree to 0.5 of 255 on average (studio-automation
-/// sim-53d9d2c): 16 % less error in all on the pixels it moves, 7 cases closer and 3 further by more than 0.05 % of their
-/// pixels, none starting or ceasing to match. The sky's reflection keeps the texture's roughness: widened too, it darkens the
-/// sides of a Glass block by 4.5 (pairs/single-material-glass), which are within 1 without it. The one law of the other highlights
-/// ([`HIGHLIGHT_WIDEN`]) leaves it: the sun on Glass shines with Glass's own lobe at this width, as on a surface drawn from textures.
-pub const GLASS_SUN_WIDEN: f32 = 0.02;
-
-/// How much of Schlick's rise from F0 toward white a local light's diffuse light loses (shaders/mesh.wgsl `direct_light`, which mirrors
-/// it), scaled as the sun's loss is by EnvironmentSpecularScale. Its highlight takes the whole rise ([`HIGHLIGHT_WIDEN`]). On the scene
-/// board's 90 scenes of local lights, losing the whole rise draws 2 % more pixels past the rule than this (41 scenes further, 4 closer).
-pub const LOCAL_LIGHT_FRESNEL: f32 = 0.6;
+/// See [`HIGHLIGHT_LEAST`].
+pub const HIGHLIGHT_STRENGTH: f32 = 1.122;
+/// See [`HIGHLIGHT_LEAST`].
+pub const HIGHLIGHT_ROUGH: f32 = 0.96;
 
 /// A dielectric's specular reflectance at normal incidence (the usual 4 % of the open literature).
-const F0: f32 = 0.04;
-
-/// 2022 Rubber's specular reflectance at normal incidence: four fifths of [`F0`]. With F0 its reflections were too strong
-/// in every view while its shaded face matched (the sky's light, so its colour map is right): fitted on Studio Edit's block
-/// (3d-surface/audit-materials-realistic-2022, takes 2-6), whose sunlit top read 1.5 / 1.0 / 1.3 of 255 too bright, flat
-/// from back to front (0.7 / 0.1 / 0.4 so; its worst point 1.88 -> 1.00); checked on the board's sim Rubber cases, not
-/// used for the fit: the red ball's highlight 5.1 / 7.2 / 7.6 too bright -> 3.6 / -1.1 / -1.7, a wall 0.7 / 0.5 / 0.9 ->
-/// 0.0 / -0.5 / -0.1, a floor at grazing 2.4 / 2.0 / 2.2 -> 1.7 / 1.1 / 1.4 (the ball's shaded body 1.2 / 0.5 / 0.9 ->
-/// 0.8 / -2.1 / -2.6). A rougher lobe instead (its roughness map x1.15) overshot the ball's highlight and brightened the
-/// top further.
-const RUBBER_F0: f32 = 0.032;
+pub const F0: f32 = 0.04;
 
 const fn standard(roughness: f32, metalness: f32) -> MaterialParams {
 	MaterialParams { shading: SHADING_STANDARD, roughness, metalness, emissive: 0.0, f0: F0 }
@@ -211,17 +203,30 @@ const fn standard(roughness: f32, metalness: f32) -> MaterialParams {
 /// Parameters of an `Enum.Material` value; unknown values shade as SmoothPlastic.
 /// The materials on which Studio shows no Part.Reflectance: a block at 0.5 is the block at 0. Read off Studio Edit's
 /// 3d-surface/reflectance-materials-2022 and -pre-2022 (42 materials side by side, each top's mean): these show -0.04 to 0.10 of the
-/// mirror r-object drew, with either material set. Plastic, SmoothPlastic, Glass, Foil and CeramicTiles do mirror; Ice, Metal,
-/// DiamondPlate, Rock, CorrodedMetal and Neon are not settled by it and keep the mirror they had.
-const NO_REFLECTANCE: [u32; 31] = [
+/// mirror r-object drew, with either material set. Plastic, SmoothPlastic and Glass do mirror. Foil, Metal and DiamondPlate of the 2022
+/// set keep theirs, but look the same with and without it: their metalness maps leave nothing of it (mesh.wgsl).
+///
+/// Rock, CorrodedMetal and CeramicTiles have too much of a pattern for one mean, and theirs starts elsewhere on every block. Drawn like
+/// the recording, with the mirror and without, all three turn blue with it, and Studio's don't. r-object's fronts at 0.5 less Studio's (R, G, B
+/// of 255, the 2022 set): Rock -12 17 43 with it, 4 4 5 without; CorrodedMetal -17 16 48, 3 8 13; CeramicTiles -1 13 27, 9 7 5.
+///
+/// Ice since then, of both sets (studio-automation sim-53d9d2c, the scene board's color/Ice-reflectance-*: the ball at Reflectance 1 is the
+/// ball at 0 within 5 of 255, where the mirror made it 60 too blue; and materials-legacy, below). 2022 Metal and Neon keep theirs
+/// (composite/street-*, color/fuzz-06: 0.2 to 2.2 off with it, 1.6 to 5.0 without).
+const NO_REFLECTANCE: [u32; 35] = [
 	512, 528, 784, 788, 800, 804, 816, 820, 832, 836, // Wood, WoodPlanks, Marble, Basalt, Slate, CrackedLava, Concrete, Limestone, Granite, Pavement
-	848, 864, 880, 912, 1280, 1284, 1296, 1312, 1328, 1344, // Brick, Pebble, Cobblestone, Sandstone, Grass, LeafyGrass, Sand, Fabric, Snow, Mud
-	1360, 1376, 1392, 1552, 2304, 2305, 2307, 2308, 2309, 2310, 2311, // Ground, Asphalt, Salt, Glacier, Cardboard, Carpet, ClayRoofTiles, RoofShingles, Leather, Plaster, Rubber
+	848, 864, 880, 896, 912, 1040, 1280, 1284, 1296, 1312, 1328, 1344, // Brick, Pebble, Cobblestone, Rock, Sandstone, CorrodedMetal, Grass, LeafyGrass, Sand, Fabric, Snow, Mud
+	1360, 1376, 1392, 1536, 1552, 2304, 2305, 2306, 2307, 2308, 2309, 2310, 2311, // Ground, Asphalt, Salt, Ice, Glacier, Cardboard, Carpet, CeramicTiles, ClayRoofTiles, RoofShingles, Leather, Plaster, Rubber
 ];
 
-/// Whether a part of this built-in material shows its Reflectance ([`NO_REFLECTANCE`]).
-pub fn shows_reflectance(material: u32) -> bool {
-	!NO_REFLECTANCE.contains(&material)
+/// DiamondPlate and Metal, which show no Reflectance either as they looked before 2022 (studio-automation measure-tex, materials-legacy/Metal-,
+/// DiamondPlate- and Ice-reflectance-0.5 and fuzz-15's Metal at 0.3, each side's mean: the block without a Reflectance within 1.6 of 255,
+/// with the mirror up to 46 too blue).
+const NO_REFLECTANCE_PRE2022: [u32; 2] = [1056, 1088];
+
+/// Whether a part of this built-in material, of the 2022 set or the one before, shows its Reflectance ([`NO_REFLECTANCE`]).
+pub fn shows_reflectance(material: u32, look_2022: bool) -> bool {
+	!NO_REFLECTANCE.contains(&material) && (look_2022 || !NO_REFLECTANCE_PRE2022.contains(&material))
 }
 
 pub fn params(material: u32) -> MaterialParams {
@@ -239,25 +244,24 @@ pub fn params(material: u32) -> MaterialParams {
 		1040 => standard(0.7, 0.8),
 		// DiamondPlate
 		1056 => standard(0.4, 1.0),
-		// Foil (its pack has no roughness map): 0.45 catches the low sun's glints off its crumples
-		// (metal-diffuse, the slab at EnvironmentSpecularScale 1: Studio 0.750, r-object 0.567 at 0.3,
-		// 0.767 at 0.45, 0.993 at 0.6; at 0.5: 0.672 / 0.550 / 0.645); pre-2022 Foil in the client
-		// alike (fixtures/sky-specular.luau: within 0.96-1.04 at 12, 48 and 200 studs). The 2022 pack's
-		// lobe widens with the view depth instead (FOIL_LOBE)
+		// Foil, where its maps aren't at hand
 		1072 => standard(0.45, 1.0),
 		// Metal
 		1088 => standard(0.35, 1.0),
 		// Ice, Glacier
 		1536 | 1552 => standard(0.2, 0.0),
+		// Water
+		2048 => MaterialParams { shading: SHADING_WATER, roughness: 0.2, metalness: 0.0, emissive: 0.0, f0: F0 },
 		// Glass
 		1568 => MaterialParams { shading: SHADING_GLASS, roughness: 0.05, metalness: 0.0, emissive: 0.0, f0: F0 },
 		// ForceField: unlit, emissive is its radiance per c² (the shader's forcefield())
 		1584 => MaterialParams { shading: SHADING_FORCEFIELD, roughness: 1.0, metalness: 0.0, emissive: forcefield_radiance(), f0: F0 },
-		// Rubber: reflects less than other dielectrics (RUBBER_F0)
-		2311 => MaterialParams { f0: RUBBER_F0, ..standard(0.75, 0.0) },
 		_ => standard(0.75, 0.0),
 	}
 }
+
+/// Glass on a character's classic Head: lit as any solid surface, with the shine recorded of a Decal on Glass ([`decal_shine`]).
+pub const HEAD_GLASS: MaterialParams = MaterialParams { shading: SHADING_STANDARD, roughness: 0.117, metalness: 0.0, emissive: 0.0, f0: F0 };
 
 /// The Organic pattern's noise frequency on MaterialVariants: noise uv per tile (organic-variant;
 /// notes/materials.md "Organic pattern").
@@ -274,11 +278,24 @@ pub const VARIANT_UNLOADED_ALBEDO: f32 = 0.25;
 
 /// A MaterialVariant's emission per unit of part colour (decoded), colour map, mask (as stored, not
 /// squared), EmissiveTint (as stored) and EmissiveStrength: a white part with a uniform mask of 255 at
-/// strength 1 emits 1.94 in darkness, 0.97 at strength 0.5, 0.506 and 0.299 of it with masks of 130
+/// strength 1 emits 1.94 in darkness (1.937 by a SurfaceAppearance's mask: white's own, render::scene_scale::WHITE_RADIANCE),
+/// 0.97 at strength 0.5, 0.506 and 0.299 of it with masks of 130
 /// and 76; a gray (128) part 0.25 of it, a purple one its colour squared; a tint (1, 0.5, 0.25) as
 /// stored; a colour map of 130 0.223 (variant-emission). In AlphaMode Overlay it takes the overlaid colour
 /// (render::Renderer::part_material).
-pub const VARIANT_EMISSION: f32 = 1.94;
+pub const VARIANT_EMISSION: f32 = super::scene_scale::WHITE_RADIANCE;
+
+/// CrackedLava's emission per unit of part colour (decoded), colour map and mask: a white block's cracks in darkness
+/// (notes/materials.md, "CrackedLava's emissive mask").
+pub const LAVA_EMISSION: f32 = 3.55;
+
+/// Whether a part of `class` glows by its built-in maps (render::texels::LAVA_GLOW): the cracks of a part of CrackedLava do. A terrain's
+/// don't: the scene board's block of it (not-emulated/terrain-CrackedLava) is no brighter in its brightest cracks than r-object without a
+/// glow, where this one would double them. (Its older textures glow: scene::terrain::old_materials.)
+pub fn glows(class: &str, material: u32) -> bool {
+	const CRACKED_LAVA: u32 = 804;
+	material == CRACKED_LAVA && class != "Terrain"
+}
 
 /// A colour map's second, larger tiling, blended in with view depth.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -303,6 +320,9 @@ pub type Maps = [Option<&'static str>; 4];
 /// A built-in material's textures: its maps and how they tile.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BuiltInTextures {
+	/// The roughness map is read as it is. Pulling it 0.3 toward the material's own roughness made sunlit tops nearer Studio's and floors
+	/// seen low, which reflect the sky, further off; for the sun's and lamps' highlights alone it was worse still: the scene board's
+	/// materials scenes, pixels past the limit summed, 1,542 as it is, 1,577 and 1,586.
 	pub maps: Maps,
 	/// The colour map's alpha masks where the part colour tints it, in both generations, Glass aside. Pre-2022 Brick, Cobblestone,
 	/// CorrodedMetal, Fabric and WoodPlanks have such maps: in a Studio recording through the public API (0.751.630,
@@ -317,45 +337,99 @@ pub struct BuiltInTextures {
 	pub wang: bool,
 	pub far: Option<FarTiling>,
 	/// The normal map's far tiling: Foil's crumples, in both generations, blend into 4 x larger tiles with view depth
-	/// ([`FOIL_FAR`], [`FOIL_PRE2022_FAR`]); no other pack's relief does.
+	/// ([`FOIL_FAR`], [`FOIL_PRE2022_FAR`]), and the roughness, which holds the relief its levels have lost, with them; no other pack's
+	/// relief does.
 	pub normal_far: Option<FarTiling>,
-	/// Studio shifts the texture by a random offset per part (material-offsets: a new one each time
-	/// the part is created), so no capture can be matched exactly; r-object derives one from the part.
-	/// The Organic materials too (organic-anchor, organic-reset), and every pre-2022 pack but the
-	/// newer materials'.
+	/// The texture starts at a place of its own on every part ([`texture_start`]), a new one each time Studio makes the part
+	/// (material-offsets); r-object draws it from the part's seed. The Organic materials too (organic-anchor, organic-reset), and every
+	/// pre-2022 pack but the newer materials'.
 	pub random_offset: bool,
+	/// Its start is a whole number of tiles: pre-2022 Brick's and WoodPlanks' ([`WANG_TILES`]).
+	pub whole_starts: bool,
+	/// How many of its tiles the start counts for one: 0.65 for pre-2022 Grass, whose start goes by tiles of 20/3 studs.
+	pub start_tiles: f32,
 	/// Studio draws the pack without its colour map (DiamondPlate: its flat-lit swatch is uniform,
 	/// std 0.0, and its sun-lit one is a white albedo's, while the pack's normal map matches), the
-	/// part colour at [`untextured_level`].
+	/// part colour at [`color_level`]; and r-object Basalt's without the 2022 materials ([`own_color`]).
 	pub skip_color: bool,
-	/// How strongly the pack's normal map tilts the surface (1: as stored), from `normal_falloff`'s view depth on.
+	/// How strongly the pack's normal map tilts the surface (1: as stored), from `normal_falloff`'s view depth on. Foil's is as stored in
+	/// both generations: on 40 scenes of the scene board with 2022 Foil, from 5 to 600 studs away (studio-automation sim-53d9d2c, Roblox
+	/// 0.751) every picture comes nearer Roblox's so, and the contrast of its fine detail on blocks and floors is 0.93 to 1.13 of Roblox's, where
+	/// twice the relief, and more up close, a fit on an earlier Studio, gave 1.06 to 1.59, and a red ball too much blue (48 of 255 for 29.5; 31.5 so).
 	pub normal_strength: f32,
 	/// (view depth in studs, power): nearer than that depth the strength grows as (depth / it) to the power (a
 	/// negative one; 0: the same strength at every depth).
 	pub normal_falloff: (f32, f32),
-	/// A lobe widening with the view depth where the pack has no roughness map: (roughness at depth 0, the GGX
-	/// width α = roughness²'s growth per stud of depth); growth 0: the material's roughness at every depth (2022
-	/// Foil: FOIL_LOBE).
-	/// (A pack's roughness map is read as it is. Pulling it 0.3 toward the material's own roughness made sunlit tops nearer Studio's
-	/// and floors seen low, which reflect the sky, further off; for the sun's and lamps' highlights alone it was worse still:
-	/// the scene board's materials scenes, pixels past the limit summed, 1,542 as it is, 1,577 and 1,586.)
-	pub lobe: (f32, f32),
 }
 
-/// Foil's crumples tilt about twice as far as its normal map says, and more up close:
-/// 2.0 from 40 studs of view depth on, nearer (depth / 40)^-0.15 times that (2.66 at 6 studs, 2.40 at 12, 2.16 at
-/// 24). material-zoom's sun-lit slab (straight down from 6 to 96 studs) against Studio's, per band of the high-pass
-/// (1.5-4 / 4-12 px): at a constant 2.0 1.27 / 1.37 at 6 studs, 1.21 / 1.24 at 12, 1.11 / 1.05 at 24, 0.95 / 0.85 at
-/// 48, 0.97 / 1.05 at 96 (rms log 0.157); with the falloff 0.98 / 1.06, 1.04 / 1.06, 1.04 / 0.98, 0.95 / 0.85, 0.97 /
-/// 1.05 (0.063). A falloff past 40 studs flattens 96 (1.20-1.34 x at (12, -0.15)). The swatch (59 studs), surfaces
-/// (40) and metal-diffuse (200) keep 2.0. DiamondPlate's matches at 1 (0.99-1.07 from 6 to 48 studs).
-const FOIL_NORMAL_STRENGTH: f32 = 2.0;
-const FOIL_NORMAL_FALLOFF: (f32, f32) = (40.0, -0.15);
+/// Where a texture that starts at a place of its own on every part starts, for a part whose sides are 1 stud long on average ([`texture_start`]):
+/// tiles, right and down from each side's top left corner.
+const TEXTURE_STARTS: [f32; 64] = [
+	-1.49435, -1.35436, -1.34038, -1.29156, -1.17495, -0.98345, -0.89597, -0.87717,
+	-0.85947, -0.82371, -0.80857, -0.76411, -0.67294, -0.65724, -0.57255, -0.53538,
+	-0.52682, -0.48188, -0.45811, -0.40430, -0.39742, -0.38611, -0.37487, -0.37148,
+	-0.32473, -0.22822, -0.21605, -0.13508, -0.04540, 0.07948, 0.11137, 0.15308,
+	0.20764, 0.37765, 0.38798, 0.44686, 0.54081, 0.57657, 0.59947, 0.61747,
+	0.62136, 0.70373, 0.72201, 0.87748, 0.88493, 0.89272, 0.91522, 0.97633,
+	0.97998, 0.98196, 1.00101, 1.04139, 1.04413, 1.06416, 1.06475, 1.20508,
+	1.24779, 1.24875, 1.34353, 1.38338, 1.40924, 1.44639, 1.46284, 1.49125,
+];
+/// The whole tiles a start keeps: as many as make whole ones of every far tiling too ([`FarTiling::scale`] 0.25, 0.5 and 0.6), which reads
+/// the same start in its own tiles.
+const START_WRAPS: f32 = 20.0;
+
+/// The tiles after which the Wang index comes round again, right and down: its 128 cells of a quarter tile. Pre-2022 Brick and WoodPlanks start
+/// at one of these whole tiles, the same for all sides of a part and another one each time it is made: in Studio's recordings of a WoodPlanks slab of 16
+/// x 2 x 16 studs (3d-surface/audit-materials-realistic-pre-2022-large-5) the 64 cells on its top name the start of each of the six takes, (15, -13),
+/// (4, 13), (-11, -5), (3, -14), (-9, -12) and (-13, 5), and those of a Brick slab (-large-1) (8, -14), (-4, 10), (-1, -1), (-4, 15), (-11, -1)
+/// and (-10, -13); in 18 takes of a Brick block of 4 x 2 x 4 (audit-materials-soft-pre-2022 and -realistic-pre-2022) the six cells in view fit whole
+/// tiles every time, on the top and the front alike. Unlike the other packs' starts ([`TEXTURE_STARTS`]) they reach far past the part's own size.
+const WANG_TILES: u64 = 32;
+
+/// Where `textures` start on a part of this `size`, drawn from its `seed`: tiles right and down from each side's top left corner, the same for
+/// all of its sides. Along each axis it is the mean of the part's three sides, in studs, times one of 64 numbers ([`TEXTURE_STARTS`]), which
+/// Studio draws anew for each axis every time a part is made, each as often as any other.
+///
+/// Read from pictures of our own automation tool (studio-automation sim-53d9d2c, measure-tex, Roblox 0.751): 98 % of 7,062 starts of 2- and
+/// 3-stud cubes lie within 0.0012 of a tile of it (14 % would by chance), 98 % of 124 at 0.3 studs, and all of 48 of 64 x 1 x 64 floors, which
+/// it was not made from. The whole tiles show in the far tilings alone ("a quarter of the near tiling's offset (+ whole tiles)": [`GRANITE_FAR`]).
+pub fn texture_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f32; 2] {
+	if textures.whole_starts {
+		return [seed, seed >> 16].map(|drawn| (drawn % WANG_TILES) as f32);
+	}
+	drawn_start(textures, size, seed).map(|start| start.rem_euclid(START_WRAPS))
+}
+
+/// `seed` with the start at the places `start` of [`TEXTURE_STARTS`], right and down (a job's `texture_starts`).
+pub fn seed_with_start(seed: u64, start: [u8; 2]) -> u64 {
+	(seed & !(63 | (63 << 16))) | u64::from(start[0] % 64) | (u64::from(start[1] % 64) << 16)
+}
+
+/// The start with all its whole tiles.
+fn drawn_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f32; 2] {
+	let mean = (size[0] + size[1] + size[2]) / 3.0 * textures.start_tiles;
+	[seed, seed >> 16].map(|drawn| mean * TEXTURE_STARTS[(drawn % 64) as usize])
+}
+
+/// Where the noise that mixes an Organic material's copies starts on such a part (noise uv): where its texture does, whole tiles and all, at
+/// the noise's own frequency. Roblox draws no second start for it.
+///
+/// Read from the same pictures as [`texture_start`]: the noise's start was searched for by itself on 3-stud cubes of Rock and Basalt, and of
+/// the 44 numbers that both halves of a cube's windows agree on 38 lie within 0.01 of this (3 would by chance), half of them within 0.0002.
+/// On nine cubes of eight other materials this start explains more of the pattern than any of 300 others that the 64 allow.
+pub fn noise_start(textures: &BuiltInTextures, size: [f32; 3], seed: u64) -> [f32; 2] {
+	let frequency = textures.organic.unwrap_or(0.0);
+	drawn_start(textures, size, seed).map(|start| (start * frequency).rem_euclid(1.0))
+}
 
 /// 2022 Glass barely shows its normal map: the sun-lit swatch's high-pass is 5.0 x Studio's at 1,
 /// 1.10 at 0.1, 1.01 at 0.05 and 0.93 without (its colour map's own contrast); within 2 of 255 22 /
 /// 82 / 87 / 89 % (material-swatches; surfaces' Glass block from 40 studs alike, 23 / 82 / 86 / 89 %).
 const GLASS_NORMAL_STRENGTH: f32 = 0.05;
+/// How steep a SurfaceAppearance's relief is for its normal map's slopes, along u and along up alike, for an uploaded map and an EditableImage
+/// (direct_light_tests `a_surface_appearance_s_relief_is_a_little_flatter_than_its_map_s` names the recordings). MaterialVariants keep 1.
+#[doc(hidden)]
+pub const SURFACE_APPEARANCE_RELIEF: f32 = 0.9635;
 
 /// Pre-2022 Glass (4 studs per tile) shows a tenth of its normal map's relief, as 2022
 /// Glass shows little of its own: the sun-lit swatch's contrast 7.5 x Studio's at 1, 1.10 / 1.00 / 0.91 at 0.12
@@ -370,7 +444,7 @@ const GLASS_PRE2022_NORMAL_STRENGTH: f32 = 0.1;
 /// every 40 (its tile 10), where r-object repeated every 8 and 10 and showed 1.2-21 x less relief in the wider bands of the
 /// high-pass. Fitted on r-object's renders against the client's, every band (finest, 1.5-4, 4-12, 12-40 px) at every depth:
 /// 2022 Foil over 340 studs (rms log of client / r-object 1.16 -> 0.14 over 13 views; 320 / 360 studs 0.16 / 0.15), pre-2022
-/// Foil over 300 (1.01 -> 0.017; 280 / 320 studs 0.041 / 0.049). The near law stays (`FOIL_NORMAL_FALLOFF`); a later
+/// Foil over 300 (1.01 -> 0.017; 280 / 320 studs 0.041 / 0.049). The relief is as stored in both ([`BuiltInTextures::normal_strength`]); a later
 /// start, a finer level for the far tiles or its own strength fitted no better.
 const FOIL_FAR: FarTiling = FarTiling { scale: 0.25, depth: 340.0 };
 const FOIL_PRE2022_FAR: FarTiling = FarTiling { scale: 0.25, depth: 300.0 };
@@ -462,10 +536,17 @@ const MAPS_2022: [(u32, Maps); 39] = [
 	(2311, [Some("14108673018"), Some("14108674698"), Some("14108674894"), Some("14108675142")]), // Rubber
 ];
 
-/// The built-in materials' maps before 2022 (the same page, "Pre-2022 Base"). The materials that list lacks show
-/// [`MAPS_2022`]'s on a part in both sets: the ones that were terrain's alone (Asphalt ... Snow), since "there are only 2022
-/// versions of these" whichever set a place uses (Roblox's announcement of the 2022 materials,
-/// https://devforum.roblox.com/t/1786221), and the newer ones (Cardboard ... Rubber).
+/// The built-in materials' maps before 2022 (the same page, "Pre-2022 Base"). The materials that list lacks show [`MAPS_2022`]'s on a part
+/// in both sets: the newer ones (Cardboard ... Rubber), and the ones that were terrain's alone (Asphalt ... Snow), of which Roblox's
+/// announcement of the 2022 materials says "there are only 2022 versions of these" (https://devforum.roblox.com/t/1786221).
+///
+/// Of those, CrackedLava and Glacier do. In Studio 0.751 Asphalt, Ground, LeafyGrass, Limestone, Mud, Pavement, Rock, Salt, Sandstone and Snow
+/// keep the 2022 map's scale, layout and relief, but have darker colours of their own ([`OLDER_COLORS`]), as Basalt has ([`BASALT_PRE2022_COLOR`]);
+/// no published asset id names them. Each recorded top was held against every one of the 4,096 starts a part can have ([`TEXTURE_STARTS`]): it
+/// follows the 2022 colour map by 0.60 to 0.91 (correlation; 0.60 to 0.93 in recordings with the 2022 materials), LeafyGrass by 0.24, Asphalt by -0.73,
+/// its light and dark swapped. The guide's "Pre-2022 Terrain" maps (scene::terrain::old_materials) reach 0.21 at most, which is
+/// chance, and drawn on parts they pass none of the 20 recorded cases: at 8 studs a tile or at the terrain's sizes, over the 2022 relief, or in the
+/// terrain's colour rule. One share of the 2022 colours for all ten doesn't fit either.
 const MAPS_PRE2022: [(u32, Maps); 18] = [
 	(512, [Some("7547190453"), Some("7547190548"), Some("7547190619"), Some("7547303147")]), // Wood
 	(528, [Some("7547301709"), Some("7547188159"), Some("7547188891"), Some("7547332869")]), // WoodPlanks
@@ -486,6 +567,57 @@ const MAPS_PRE2022: [(u32, Maps); 18] = [
 	(1536, [Some("7546644642"), Some("7547171198"), None, Some("7547171276")]), // Ice
 	(1568, [Some("7547304577"), Some("7547304785"), None, Some("7547304892")]), // Glass
 ];
+
+/// The maps a terrain's sides show of the materials that have others there than on top, and its bottom's where the guide lists them apart from
+/// both (the same page, "Current Terrain"). [`MAPS_2022`] has the top's, the ones of parts. Grass's and LeafyGrass's side is bare earth whose
+/// alpha is 0 all over: the slot's colour doesn't tint it.
+const MAPS_OF_SIDES: [(u32, Maps, Option<Maps>); 12] = [
+	(800, [Some("9920614158"), Some("9439615040"), None, Some("9439621979")], None), // Slate
+	(820, [Some("9920562675"), Some("9439417923"), None, Some("9439418334")], None), // Limestone
+	(836, [Some("9920580293"), Some("9439527387"), None, Some("9439527572")], None), // Pavement
+	(912, [Some("9920628274"), Some("9439605275"), None, Some("9439605506")], None), // Sandstone
+	(1280, [Some("9932815307"), Some("9438958337"), None, Some("9439010060")], Some([Some("9932815307"), Some("9439011893"), None, Some("9439012136")])), // Grass
+	(1284, [Some("9932815307"), Some("9439151713"), None, Some("9439151929")], None), // LeafyGrass
+	(1296, [Some("9920592270"), Some("9439586304"), None, Some("9439593887")], None), // Sand
+	(1328, [Some("9920620898"), Some("9439639648"), None, Some("9439640077")], None), // Snow
+	(1376, [Some("9930005689"), Some("9429465046"), None, Some("9429466226")], None), // Asphalt
+	(1392, [Some("9920590689"), Some("9439568299"), None, Some("9439575868")], None), // Salt
+	(1536, [Some("9920556722"), Some("9439071195"), None, Some("9439071371")], None), // Ice
+	(1552, [Some("9920520269"), Some("9438853412"), None, Some("9438853585")], Some([Some("9920521000"), Some("9438867267"), None, Some("9438867465")])), // Glacier
+];
+
+/// The names a terrain's part has in place of a MaterialVariant's where it shows a built-in material's own maps of its sides or its bottom
+const SIDE: &str = "\0side";
+const BOTTOM: &str = "\0bottom";
+
+/// The name of what a terrain shows of a built-in material on a face (Enum.TerrainFace: 0 top, 1 side, 2 bottom), empty where that is what a
+/// part shows. A bottom the guide lists no set for shows the top's (studio-automation fl-terrain/r4c, a ball of Pavement from below).
+pub fn terrain_look(material: u32, face: usize) -> &'static str {
+	match MAPS_OF_SIDES.iter().find(|(value, ..)| *value == material) {
+		Some(_) if face == 1 => SIDE,
+		Some((_, _, Some(_))) if face == 2 => BOTTOM,
+		_ => "",
+	}
+}
+
+impl BuiltInTextures {
+	/// The maps a render reads: without the colour map of a material drawn without it, but for one that glows by it ([`glows`]).
+	pub fn read(&self, glows: bool) -> Maps {
+		let [color, normal, metalness, roughness] = self.maps;
+		[color.filter(|_| !self.skip_color || glows), normal, metalness, roughness]
+	}
+}
+
+/// The textures a part of `class` shows of its built-in material: a terrain's may be its sides' ([`terrain_look`], as `name`)
+pub fn part_textures(class: &str, material: u32, name: &str, use_2022: bool) -> Option<BuiltInTextures> {
+	let textures = built_in_textures(material, shows_2022(class, use_2022))?;
+	let own = MAPS_OF_SIDES.iter().find(|(value, ..)| *value == material && class == "Terrain").and_then(|&(_, side, bottom)| match name {
+		SIDE => Some(side),
+		BOTTOM => bottom,
+		_ => None,
+	});
+	Some(BuiltInTextures { maps: own.unwrap_or(textures.maps), ..textures })
+}
 
 /// A material's maps in `table`, none where it lists none.
 const fn maps_in(table: &[(u32, Maps)], material: u32) -> Maps {
@@ -522,27 +654,10 @@ const ORGANIC_2022: [(u32, f32); 17] = [
 ];
 
 /// A 2022 material (and the newer ones in both generations): 8 studs per tile, Organic where it has a noise frequency.
-const fn current(material: u32) -> BuiltInTextures {
-	let mut noise = 0.0;
-	let mut index = 0;
-	while index < ORGANIC_2022.len() {
-		if ORGANIC_2022[index].0 == material {
-			noise = ORGANIC_2022[index].1;
-		}
-		index += 1;
-	}
-	let mut random_offset = noise > 0.0;
-	let mut index = 0;
-	while index < RANDOM_OFFSET.len() {
-		random_offset |= RANDOM_OFFSET[index] == material;
-		index += 1;
-	}
-	let mut organic = noise > 0.0;
-	let mut index = 0;
-	while index < ORGANIC_FIXED.len() {
-		organic |= ORGANIC_FIXED[index] == material;
-		index += 1;
-	}
+fn current(material: u32) -> BuiltInTextures {
+	let noise = ORGANIC_2022.iter().find(|(value, _)| *value == material).map_or(0.0, |&(_, noise)| noise);
+	let random_offset = noise > 0.0 || RANDOM_OFFSET.contains(&material);
+	let organic = noise > 0.0 || ORGANIC_FIXED.contains(&material);
 	BuiltInTextures {
 		maps: maps_in(&MAPS_2022, material),
 		tint_mask: true,
@@ -552,21 +667,28 @@ const fn current(material: u32) -> BuiltInTextures {
 		far: None,
 		normal_far: None,
 		random_offset,
+		whole_starts: false,
+		start_tiles: 1.0,
 		skip_color: material == 1056,
 		normal_strength: 1.0,
 		normal_falloff: (1.0, 0.0),
-		lobe: (0.0, 0.0),
 	}
 }
 
-/// A pre-2022 material, tiling regularly from a random offset per part.
+/// A pre-2022 material, tiling regularly from a start of its own on every part.
 const fn pre(material: u32, studs_per_tile: f32) -> BuiltInTextures {
-	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: material != 1568, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0), lobe: (0.0, 0.0) }
+	BuiltInTextures { maps: maps_in(&MAPS_PRE2022, material), tint_mask: material != 1568, studs_per_tile, organic: None, wang: false, far: None, normal_far: None, random_offset: true, whole_starts: false, start_tiles: 1.0, skip_color: false, normal_strength: 1.0, normal_falloff: (1.0, 0.0) }
 }
 
 /// A pre-2022 material tiled in Wang cells.
 const fn pre_wang(material: u32, studs_per_tile: f32) -> BuiltInTextures {
 	BuiltInTextures { wang: true, ..pre(material, studs_per_tile) }
+}
+
+/// A pre-2022 material in Wang cells whose bricks or planks lie alike from every side's corner, but in an order of their own on every part: its
+/// start is a whole number of tiles ([`WANG_TILES`]).
+const fn pre_wang_whole(material: u32, studs_per_tile: f32) -> BuiltInTextures {
+	BuiltInTextures { whole_starts: true, ..pre_wang(material, studs_per_tile) }
 }
 
 /// A pre-2022 material whose colour map blends to `1 / scale` times larger tiles by `depth` studs.
@@ -584,19 +706,19 @@ const CONCRETE_PRE2022_FAR_DEPTH: f32 = 75.0;
 /// [`DETAIL_PRE2022`]; SmoothPlastic, Neon and ForceField have no textures.
 const TEXTURES_PRE2022: [(u32, BuiltInTextures); 18] = [
 	(512, pre(512, 5.0)),                          // Wood
-	(528, pre_wang(528, 8.0)),                     // WoodPlanks
+	(528, pre_wang_whole(528, 8.0)),               // WoodPlanks
 	(784, pre_wang(784, 10.0)),                    // Marble
 	(800, pre_far(800, 10.0, 0.25, 72.0)),         // Slate
 	(816, pre_far(816, 20.0 / 3.0, 0.25, CONCRETE_PRE2022_FAR_DEPTH)), // Concrete
 	(832, pre_far(832, 10.0, 0.25, FAR_DEPTH)),    // Granite
-	(848, pre_wang(848, 8.0)),                     // Brick
+	(848, pre_wang_whole(848, 8.0)),               // Brick
 	(864, pre(864, 10.0)),                         // Pebble
 	(880, pre_wang(880, 400.0 / 27.0)),            // Cobblestone
 	(1040, pre_far(1040, 10.0, 0.5, FAR_DEPTH)),    // CorrodedMetal
 	(1056, pre(1056, 5.0)),                         // DiamondPlate
 	(1072, BuiltInTextures { normal_far: Some(FOIL_PRE2022_FAR), ..pre(1072, 10.0) }), // Foil (its relief as stored)
 	(1088, pre(1088, 5.0)),                         // Metal
-	(1280, pre_wang(1280, 400.0 / 39.0)),           // Grass
+	(1280, BuiltInTextures { start_tiles: 0.65, ..pre_wang(1280, 400.0 / 39.0) }), // Grass
 	(1296, pre(1296, 10.0)),                        // Sand
 	(1312, pre(1312, 20.0 / 3.0)),                  // Fabric
 	(1536, pre(1536, 10.0)),                        // Ice (a normal map; white colour)
@@ -644,39 +766,94 @@ fn tune_detail_normal() -> Option<[f32; 1]> {
 	})
 }
 
-/// The part colour's level where a material is drawn without its colour map ([`BuiltInTextures::skip_color`], 2022
-/// DiamondPlate): [`SKIPPED_COLOR_LEVEL`], else 1.
-pub fn untextured_level(material: u32, use_2022: bool) -> f32 {
+/// Basalt without the 2022 materials: the 2022 pack's relief under a colour map of its own, which no published asset id names, so its mean
+/// stands for it. A part's colour as stored, c, shows as this + this c (a part of the map keeps its own colour, as the alpha of a 2022
+/// colour map has it). Read from blocks of five colours beside SmoothPlastic ones under ambient light alone, both takes alike
+/// (studio-automation oldset, 2026-12-25): within 0.4 of 255 for each of the seven values. Two scenes of the scene board from 4 studs away
+/// (44 pictures) agree: a plain map of 163.0 to 164.4 tinted by their 163 grey, where this is one of 163.5. The map itself spreads by 0.006 (part colour
+/// 163) to 0.014 (white) about it, the 2022 map by 0.020 to 0.028 about a mean a tenth lighter. CrackedLava and Glacier show their 2022
+/// maps there.
+const BASALT_PRE2022_COLOR: [f32; 2] = [0.0762, 0.4849];
+
+/// What a built-in material drawn without its colour map makes of the part's colour c, as stored: the first + the second c
+/// ([`BASALT_PRE2022_COLOR`]). [0, 1], the colour as it is, on every other.
+pub fn own_color(material: u32, use_2022: bool) -> [f32; 2] {
+	if material == 788 && !use_2022 { BASALT_PRE2022_COLOR } else { [0.0, 1.0] }
+}
+
+/// The materials that show their 2022 map in colours of their own in a place without the 2022 materials ([`MAPS_PRE2022`]): the first number x
+/// what a surface shows with them, as stored (the texel tinted by the part's colour, the square root of light), + the second. Measured from the average colour of
+/// flat tops 16 studs a side under ambient light alone, beside SmoothPlastic greys, alike in a place whose MaterialService has
+/// Use2022Materials off and in one saved without a MaterialService (studio-automation older-set-colours, 2026-12-29, two takes each):
+/// fitted on parts of grey 0, 80, 160 and 255, and within 0.9 of 255 (rms) on parts of grey 40, 120 and 200, (200, 90, 60) and (60, 110, 190),
+/// where the 2022 colours were 7 to 50 off. The fine pattern is the 2022 map's: close in most, but Asphalt's own has its light and dark
+/// swapped and LeafyGrass's is another.
+const OLDER_COLORS: [(u32, [f32; 2]); 10] = [
+	(820, [0.937, 0.0]), // Limestone
+	(836, [0.615, 0.01]), // Pavement
+	(896, [0.705, 0.001]), // Rock
+	(912, [0.71, -0.006]), // Sandstone
+	(1284, [0.618, 0.012]), // LeafyGrass
+	(1328, [0.905, -0.007]), // Snow
+	(1344, [0.655, -0.002]), // Mud
+	(1360, [0.681, -0.005]), // Ground
+	(1376, [0.512, -0.002]), // Asphalt
+	(1392, [0.873, -0.003]), // Salt
+];
+
+/// How a built-in material shows its 2022 map without the 2022 materials, where that isn't as with them ([`OLDER_COLORS`]).
+pub fn older_colors(material: u32, use_2022: bool) -> Option<[f32; 2]> {
+	OLDER_COLORS.iter().find(|(older, _)| !use_2022 && *older == material).map(|(_, numbers)| *numbers)
+}
+
+/// The part colour's level: [`SKIPPED_COLOR_LEVEL`] where a material is drawn without its colour map
+/// ([`BuiltInTextures::skip_color`], 2022 DiamondPlate), else 1.
+pub fn color_level(material: u32, use_2022: bool) -> f32 {
 	match (material, use_2022) {
 		(1056, true) => SKIPPED_COLOR_LEVEL,
 		_ => 1.0,
 	}
 }
 
+/// Whether a built-in material's own normal map runs from -1 at 0 to 1 at 255, so that its flat byte 127 leans a surface by 1/255
+/// against u and against up (direct_light_tests `a_built_in_normal_map_s_flat_byte_leans_by_half_a_step`): 2022 Metal and DiamondPlate and the
+/// eight newest materials, Cardboard to Rubber. Metal, CeramicTiles, ClayRoofTiles and DiamondPlate were recorded on turned plates.
+/// DiamondPlate's four (uploaded-20261227T004525: sun alone, turned by 0 to 270 degrees, each drawn here at the same start of the texture) leave
+/// 0.23, 0.18, 0.40 and 0.27 % of their light over the turns this way, 4.07 % together with 127 as no slope. The others are read off black blocks
+/// in the sun alone (studio-automation 3d-surface/lane-mat-black, 2026-12-24): so read, the light of a pixel is 1.6 % off on Cardboard, 2.4 on
+/// Leather and 1.4 on Rubber, with 127 as no slope 2.7, 4.3 and 3.1, and their mean 2.5, 3.2 and 2.9 % too high. The pattern alone, its strength
+/// left free, fits better too, on Carpet as well; RoofShingles and Plaster can't tell and go with the rest. A MaterialVariant with Rubber's own
+/// two maps fits 127 as no slope, as documented. So do Wood's plates, and Foil's don't agree (three of four fit this way better, one 127):
+/// both are read as every other map is.
+pub fn normal_flat_between_bytes(material: u32, use_2022: bool) -> bool {
+	matches!((material, use_2022), (1056 | 1088, true) | (2304..=2311, _))
+}
+
 /// Whether a part of `class` shows the 2022 maps of its built-in material in a place whose MaterialService says `use_2022`. The
-/// terrain always does: the pre-2022 maps the Materials guide lists are those of parts, and the terrain's materials take the
-/// guide's 2022 maps (scene::terrain), whether or not the place uses the 2022 materials on its parts (own choice where it doesn't).
+/// terrain always does: its materials take the Materials guide's 2022 maps (scene::terrain) where the place uses the 2022 materials, and
+/// elsewhere the guide's "Pre-2022 Terrain" ones, which it draws as MaterialVariants (scene::terrain::old_materials). The other pre-2022
+/// maps the guide lists are those of parts.
 pub fn shows_2022(class: &str, use_2022: bool) -> bool {
 	use_2022 || class == "Terrain"
 }
 
 /// The textures a built-in material shows in a place with or without the 2022 materials. One without maps of its own before
-/// them shows the same in both ([`MAPS_PRE2022`]).
+/// them shows the same in both ([`MAPS_PRE2022`]), but for its colours ([`older_colors`], Basalt's [`own_color`]).
 pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTextures> {
 	if use_2022 || !MAPS_PRE2022.iter().any(|(value, _)| *value == material) {
 		MAPS_2022.iter().any(|(value, _)| *value == material).then(|| {
 			let textures = current(material);
 			BuiltInTextures {
-				// 2022 Foil shows its relief alone (its flat-lit swatch is uniform), glass none of its colour map's mask
-				maps: if material == 1072 { [None, textures.maps[1], None, None] } else { textures.maps },
+				skip_color: textures.skip_color || own_color(material, use_2022) != [0.0, 1.0],
+				// 2022 Foil shows no colour map (its flat-lit swatch is uniform), glass none of its colour map's mask
+				maps: if material == 1072 { [None, textures.maps[1], textures.maps[2], textures.maps[3]] } else { textures.maps },
 				tint_mask: material != 1568,
 				normal_strength: match material {
-					1072 => tune_foil_normal().map_or(FOIL_NORMAL_STRENGTH, |(strength, _)| strength),
+					1072 => tune_foil_normal().map_or(1.0, |(strength, _)| strength),
 					1568 => GLASS_NORMAL_STRENGTH,
 					_ => 1.0,
 				},
-				normal_falloff: if material == 1072 { tune_foil_normal().map_or(FOIL_NORMAL_FALLOFF, |(_, falloff)| falloff) } else { (1.0, 0.0) },
-				lobe: if material == 1072 { foil_lobe() } else { (0.0, 0.0) },
+				normal_falloff: if material == 1072 { tune_foil_normal().map_or((1.0, 0.0), |(_, falloff)| falloff) } else { (1.0, 0.0) },
 				normal_far: (material == 1072).then_some(FOIL_FAR),
 				far: FAR_2022.iter().find(|(value, _)| *value == material).map(|&(_, far)| far),
 				..textures
@@ -703,45 +880,72 @@ fn tune_foil_normal() -> Option<(f32, (f32, f32))> {
 	})
 }
 
-/// 2022 Foil's lobe, (roughness at view depth 0, the GGX width's growth per stud of view depth): α = roughness²
-/// grows linearly with the depth, sharp glints off its crumples up close and a wide sheen far away. The client
-/// (fixtures/sky-specular.luau, 2022 Foil at EnvironmentSpecularScale 1 under a low sun and the sky) wants
-/// roughness 0.20-0.21 at 12 studs in every view (straight down, and 40 and 70 degrees up from four sides: at 0.2
-/// client / r-object 0.97-1.02 in green radiance, at 0.45 0.63-0.97), 0.25-0.27 at 48 and 0.44 at 200 (straight down;
-/// metal-diffuse's 200-stud slab in Studio was fitted at 0.45). Straight down at 12 / 24 / 48 / 200 studs r-object
-/// at the fixed 0.45 read 1.38 / 1.34 / 1.32 / 1.03 x the client's sun and sky together, the sky alone 1.11 /
-/// 1.10 / 1.12 / 1.03 x. Pre-2022 Foil keeps 0.45 at every depth (the client within 0.96-1.04 of it at 12, 48 and
-/// 200 studs; this lobe would read 0.68 at 200).
-const FOIL_LOBE: (f32, f32) = (0.1817, 0.00078);
-
-/// [`FOIL_LOBE`], or `R_OBJECT_TUNE_FOIL_ROUGHNESS=<roughness at depth 0>,<growth of α per stud>` (2022 Foil) for fits.
-fn foil_lobe() -> (f32, f32) {
-	static TUNE: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
-	*TUNE.get_or_init(|| {
-		let tuned = std::env::var("R_OBJECT_TUNE_FOIL_ROUGHNESS").ok().and_then(|text| {
-			let numbers: Vec<f32> = text.split(',').map(|number| number.trim().parse().ok()).collect::<Option<_>>()?;
-			match numbers[..] {
-				[roughness, growth] => Some((roughness, growth)),
-				_ => None,
-			}
-		});
-		tuned.unwrap_or(FOIL_LOBE)
-	})
-}
-
 #[cfg(test)]
 mod tests {
 	use super::*;
 
-	/// A mesh's own texture shines over SmoothPlastic as a Decal's image does, and over any other material as the material
+	/// A colour map that is never drawn is not read, so neither downloaded nor opened.
 	#[test]
-	fn a_meshs_own_texture_shines_over_smooth_plastic_as_a_decal_does() {
-		for material in [256, 272, 512, 1088, 1312] {
-			let own = params(material).roughness;
-			let want = if material == 272 { decal_shine(272, true).0 } else { own };
-			assert_eq!(own_texture_roughness(material, own), want, "material {material}");
+	fn a_colour_map_that_is_not_drawn_is_not_read() {
+		let read = |material: u32, use_2022: bool| {
+			let textures = built_in_textures(material, use_2022).unwrap();
+			(textures.maps, textures.read(glows("Part", material)))
+		};
+		let (listed, read_of) = read(1056, true);
+		assert!(listed[0].is_some() && read_of[0].is_none() && read_of[1..] == listed[1..], "2022 DiamondPlate");
+		for (material, use_2022) in [(1056, false), (804, true), (512, true)] {
+			let (listed, read) = read(material, use_2022);
+			assert_eq!(listed, read, "{material}");
 		}
-		assert!(own_texture_roughness(272, params(272).roughness) < params(272).roughness);
+	}
+
+	/// A terrain's sides and bottom take the maps the Materials guide lists for them ("Current Terrain"), a bottom it lists none for the
+	/// top's, and parts never do.
+	#[test]
+	fn a_terrains_sides_have_the_maps_the_guide_lists() {
+		let color = |class: &str, material: u32, face: usize| part_textures(class, material, terrain_look(material, face), true).unwrap().maps[0].unwrap();
+		assert_eq!([0, 1, 2].map(|face| color("Terrain", 836, face)), ["9920579943", "9920580293", "9920579943"], "Pavement");
+		assert_eq!([0, 1, 2].map(|face| color("Terrain", 1552, face)), ["9920518732", "9920520269", "9920521000"], "Glacier");
+		assert_eq!([0, 1, 2].map(|face| color("Terrain", 816, face)), ["9920484153"; 3], "Concrete has one set");
+		assert_eq!(color("Part", 836, 1), "9920579943");
+		for (material, side, _) in MAPS_OF_SIDES {
+			assert!(maps_in(&MAPS_2022, material) != side, "{material}");
+		}
+	}
+
+	/// An image on a part shines with the averages of its part's own maps (`decal_shine`'s comment names the recordings), and as the part does where
+	/// there is no such map; over SmoothPlastic and Plastic, which have none, as recorded.
+	#[test]
+	fn an_image_shines_with_the_average_of_its_parts_maps() {
+		let map = |material, shows_2022, index: usize| built_in_textures(material, shows_2022).unwrap().maps[index].unwrap();
+		for (material, shows_2022, recorded) in [(1296, true, 0.734), (1312, true, 0.872), (1088, true, 0.168), (1568, true, 0.117), (1296, false, 0.528), (1312, false, 0.905), (1088, false, 0.397)] {
+			let own = (params(material).roughness, params(material).metalness);
+			let shine = decal_shine(material, shows_2022, |id| (id == map(material, shows_2022, 3)).then_some(recorded));
+			assert_eq!(shine, (recorded, own.1), "material {material}, 2022 {shows_2022}");
+			assert_eq!(decal_shine(material, shows_2022, |_| None), own, "material {material}, 2022 {shows_2022}, its maps not at hand");
+		}
+		for (material, recorded) in [(272, 0.236), (256, 0.598)] {
+			let (roughness, metalness) = decal_shine(material, true, |_| unreachable!("it has no maps"));
+			assert!((roughness - recorded).abs() < 0.005 && metalness == 0.0, "material {material}: {roughness}, {recorded} recorded");
+		}
+		// 2022 Metal's metalness map is white: what its decal reflected head-on 250 studs away, a dielectric's share, less by the distance
+		let (_, metalness) = decal_shine(1088, true, |id| (id == map(1088, true, 2)).then_some(1.0));
+		assert!((F0 * (1.0 - metalness * (1.0 - 250.0 / SPECULAR_FADE[1])) - 0.0082).abs() < 0.0002);
+		// a material without a map of its own in the older set shows the 2022 one's
+		assert_eq!(decal_shine(2305, false, |id| (id == map(2305, true, 3)).then_some(0.3)).0, 0.3);
+	}
+
+	/// What an image shone with on the plates of studio-automation take O of 25 December (its roughness by the sun at five angles, its metalness by
+	/// the sky), beside the averages of the maps under it. Over a variant with a colour map alone that is 127 / 255 and no metal, on Metal too.
+	#[test]
+	fn an_image_shines_as_recorded_over_variants_and_neon() {
+		// (the averages of the variant's roughness and metalness map, None without one; then the roughness and metalness recorded)
+		for (roughness, metalness, recorded) in [(None, None, [0.500, 0.0]), (Some(0.159), None, [0.165, 0.0]), (Some(0.159), Some(1.0), [0.165, 0.98])] {
+			let shine = variant_decal_shine(roughness, metalness);
+			assert!((shine.0 - recorded[0]).abs() < 0.01 && (shine.1 - recorded[1]).abs() < 0.03, "{shine:?}, {recorded:?} recorded");
+		}
+		let (roughness, metalness) = decal_shine(288, true, |_| unreachable!("it has no maps"));
+		assert!((roughness - 0.505).abs() < 0.01 && metalness == 0.0, "Neon: {roughness}");
 	}
 
 	#[test]
@@ -760,8 +964,16 @@ mod tests {
 			assert!(built_in_textures(untextured, true).is_none() && built_in_textures(untextured, false).is_none());
 		}
 		assert_eq!(built_in_textures(848, true).map(|brick| brick.maps), Some([Some("9920482813"), Some("9438453152"), None, Some("9438453413")]));
-		// 2022 Foil shows its normal map alone
-		assert_eq!(built_in_textures(1072, true).map(|foil| foil.maps), Some([None, Some("9424786192"), None, None]));
+		// 2022 Foil shows every map but its colour map
+		assert_eq!(built_in_textures(1072, true).map(|foil| foil.maps), Some([None, Some("9424786192"), Some("9424786272"), Some("9424786620")]));
+	}
+
+	#[test]
+	fn reflectance_shows_on_the_materials_it_was_seen_on() {
+		let shown = |look_2022: bool| [256, 272, 1568, 288, 1088, 1056, 1536, 784, 896, 1040, 2306].map(|material| shows_reflectance(material, look_2022));
+		// Plastic, SmoothPlastic, Glass, Neon, Metal, DiamondPlate, Ice, Marble, Rock, CorrodedMetal, CeramicTiles
+		assert_eq!(shown(true), [true, true, true, true, true, true, false, false, false, false, false]);
+		assert_eq!(shown(false), [true, true, true, true, false, false, false, false, false, false, false]);
 	}
 
 	#[test]
@@ -781,6 +993,41 @@ mod tests {
 		assert_eq!(built_in_textures(2311, true).unwrap().organic, None);
 	}
 
+	/// A texture starts at the mean of the part's sides times one of the 64 recorded numbers along each axis, whatever way round its sides are,
+	/// and where it starts in its own tiles it starts in the far ones' too.
+	#[test]
+	fn a_texture_starts_where_the_recorded_rule_puts_it() {
+		let start = |material: u32, use_2022: bool, size: [f32; 3], seed: u64| texture_start(&built_in_textures(material, use_2022).unwrap(), size, seed);
+		// the first and the last of the 64, on a part 2 x 3 x 4: 3 studs on average
+		assert_eq!(start(784, true, [2.0, 3.0, 4.0], 63 << 16), [(-1.49435f32 * 3.0).rem_euclid(20.0), 1.49125 * 3.0]);
+		assert_eq!(start(784, true, [4.0, 2.0, 3.0], 63 << 16), start(784, true, [2.0, 3.0, 4.0], 63 << 16));
+		// pre-2022 Grass counts tiles of 20/3 studs, its own are 400/39
+		let (grass, own) = (start(1280, false, [3.0; 3], 63 << 16)[1], 400.0 / 39.0);
+		assert!((grass * own - 1.49125 * 3.0 * 20.0 / 3.0).abs() < 1e-4, "{grass}");
+		for scale in TEXTURES_PRE2022.iter().map(|(_, textures)| *textures).chain(FAR_2022.iter().map(|&(material, _)| built_in_textures(material, true).unwrap())).flat_map(|textures| [textures.far, textures.normal_far]).flatten().map(|far| far.scale) {
+			assert!((START_WRAPS * scale).fract().abs() < 1e-4, "a far tiling of {scale}");
+		}
+		// pre-2022 Brick's bricks and WoodPlanks' planks lie alike on every part, their order doesn't: any of the 32 whole tiles, whatever the size
+		for material in [528, 848] {
+			assert_eq!([start(material, false, [3.0; 3], 63 << 16), start(material, false, [16.0, 2.0, 16.0], 5 | (19 << 16))], [[0.0, 31.0], [5.0, 19.0]]);
+			assert_eq!(built_in_textures(material, true).map(|textures| (textures.whole_starts, textures.random_offset)), Some((false, false)), "2022's start in the corner");
+		}
+	}
+
+	/// An Organic material's noise starts at the texture's start, before that is wrapped, times the noise's frequency.
+	#[test]
+	fn the_noise_starts_where_the_texture_does() {
+		let rock = built_in_textures(896, true).unwrap();
+		let (size, seed) = ([3.0; 3], 63 << 16);
+		assert_eq!(rock.organic, Some(0.045));
+		assert_eq!(noise_start(&rock, size, seed), [(-1.49435f32 * 3.0 * 0.045).rem_euclid(1.0), 1.49125 * 3.0 * 0.045]);
+		// a floor's start lies whole wraps of the texture away, which the noise doesn't repeat over
+		let floor = [64.0, 1.0, 64.0];
+		let (texture, noise) = (texture_start(&rock, floor, seed)[1], noise_start(&rock, floor, seed)[1]);
+		assert!((noise - (1.49125f32 * 43.0 * 0.045).rem_euclid(1.0)).abs() < 1e-5, "{noise}");
+		assert!((noise - (texture * 0.045).rem_euclid(1.0)).abs() > 0.05, "{texture} {noise}");
+	}
+
 	#[test]
 	fn every_textured_pre2022_material_has_one_tiling() {
 		let mut materials: Vec<u32> = TEXTURES_PRE2022.iter().map(|(material, _)| *material).collect();
@@ -790,10 +1037,14 @@ mod tests {
 		assert!(TEXTURES_PRE2022.iter().all(|(_, textures)| textures.maps.iter().any(Option::is_some)));
 		let brick = built_in_textures(848, false).unwrap();
 		assert_eq!((brick.maps[0], brick.studs_per_tile, brick.wang, brick.random_offset), (Some("7546648254"), 8.0, true, true));
-		// the newer materials look the same in both generations, and the ones that were terrain's alone
-		for material in [2306, 788, 804, 820, 836, 896, 912, 1284, 1328, 1344, 1360, 1376, 1392, 1552] {
+		// the newer materials look the same in both generations, and the ones that were terrain's alone, but for their colours
+		for material in [2306, 804, 820, 836, 896, 912, 1284, 1328, 1344, 1360, 1376, 1392, 1552] {
 			assert_eq!(built_in_textures(material, false), built_in_textures(material, true), "{material}");
+			assert_eq!(own_color(material, false), [0.0, 1.0], "{material}");
+			assert_eq!((older_colors(material, true), older_colors(material, false).is_some()), (None, ![2306, 804, 1552].contains(&material)), "{material}");
 		}
+		assert_eq!(built_in_textures(788, false), built_in_textures(788, true).map(|basalt| BuiltInTextures { skip_color: true, ..basalt }));
+		assert_eq!(own_color(788, true), [0.0, 1.0]);
 		assert_eq!(built_in_textures(800, false).and_then(|slate| slate.far).map(|far| far.scale), Some(0.25));
 		// the part's colour leaves Brick's mortar and CorrodedMetal's rust as their maps have them, and tints Glass all over
 		assert!([848, 1040].iter().all(|&material| built_in_textures(material, false).is_some_and(|textures| textures.tint_mask)));
@@ -802,13 +1053,25 @@ mod tests {
 		assert_eq!(built_in_textures(1056, false).map(|textures| textures.skip_color), Some(false));
 	}
 
-	/// 2022 DiamondPlate draws without its colour map, its part colour a little darker; every other material keeps its
-	/// colour map, or the part's colour, at full level.
+	/// 2022 DiamondPlate draws without its colour map, its part colour a little darker; every other material keeps its colour map, or
+	/// the part's colour, at full level. 2022 Metal does too: beside SmoothPlastic of the same colour, in 15 colours on blocks and balls
+	/// under an even light and under the sky's, without a sun, it is 0.996 to 1.002 times as light as a client's. A level of 1.015, read
+	/// off board scenes with a sun and a mirrored sky, made that 1.010 to 1.017.
+	/// Source: studio-automation fleet-1224-ambient/grid-20261225T121626 (Studio 0.751.0.7511587)
 	#[test]
-	fn diamondplate_draws_its_part_colour_a_little_darker() {
-		assert_eq!(untextured_level(1056, true), SKIPPED_COLOR_LEVEL);
-		for (material, generation) in [(1056, false), (1088, true), (1072, true), (848, true), (256, true)] {
-			assert_eq!(untextured_level(material, generation), 1.0, "{material} {generation}");
+	fn only_2022_diamondplate_changes_the_part_colours_level() {
+		assert_eq!(color_level(1056, true), SKIPPED_COLOR_LEVEL);
+		for (material, generation) in [(1056, false), (1088, false), (1088, true), (1072, true), (848, true), (256, true)] {
+			assert_eq!(color_level(material, generation), 1.0, "{material} {generation}");
+		}
+	}
+
+	/// A client was recorded showing 2022 Metal's, DiamondPlate's and the newest materials' normal maps flat between bytes 127 and 128, Wood's at 127
+	/// and Foil's at neither for all its plates.
+	#[test]
+	fn only_the_recorded_materials_normal_maps_are_flat_between_bytes() {
+		for (material, generation, between) in [(1088, true, true), (2304, false, true), (2306, true, true), (2307, false, true), (2311, true, true), (1088, false, false), (1056, true, true), (1056, false, false), (1072, true, false), (512, true, false), (272, true, false)] {
+			assert_eq!(normal_flat_between_bytes(material, generation), between, "{material} {generation}");
 		}
 	}
 
@@ -821,15 +1084,12 @@ mod tests {
 		assert_eq!((strength(1568), strength(1072), strength(1056)), (0.1, 1.0, 1.0));
 	}
 
-	/// 2022 Foil's relief grows nearer the camera (material-zoom); pre-2022 Foil's and every other material's keep their
-	/// strength at every depth.
+	/// Foil's relief is its normal map's, as stored and at every depth, in both generations ([`BuiltInTextures::normal_strength`]).
 	#[test]
-	fn foil_relief_grows_up_close() {
-		let falloff = |material, generation| built_in_textures(material, generation).unwrap().normal_falloff;
-		assert_eq!(falloff(1072, true), (40.0, -0.15));
-		assert_eq!(falloff(1072, false).1, 0.0);
-		for material in [1056, 848, 800] {
-			assert_eq!(falloff(material, true).1, 0.0);
+	fn foils_relief_is_as_stored() {
+		for generation in [true, false] {
+			let foil = built_in_textures(1072, generation).unwrap();
+			assert_eq!((foil.normal_strength, foil.normal_falloff.1), (1.0, 0.0));
 		}
 	}
 
@@ -847,29 +1107,6 @@ mod tests {
 			assert_eq!(normal_far(*material, false), None, "{material}");
 		}
 		assert_eq!((built_in_textures(1072, true).unwrap().far, built_in_textures(1072, false).unwrap().far), (None, None));
-	}
-
-	/// 2022 Foil's lobe widens with the view depth as the client's does (sharp glints at 12 studs, roughness ~0.21;
-	/// ~0.26 at 48; a sheen at 200, ~0.44); pre-2022 Foil and the other packs keep their roughness at every depth.
-	#[test]
-	fn foil_lobe_widens_with_depth() {
-		let lobe = |material, generation| built_in_textures(material, generation).unwrap().lobe;
-		let (roughness, growth) = lobe(1072, true);
-		let at = |depth: f32| (roughness * roughness + growth * depth).sqrt();
-		for (depth, client) in [(12.0, 0.205), (48.0, 0.26), (200.0, 0.44)] {
-			assert!((at(depth) - client).abs() < 0.01, "{depth} studs: {} against the client's {client}", at(depth));
-		}
-		assert_eq!(lobe(1072, false).1, 0.0);
-		for material in [1056, 1088, 800] {
-			assert_eq!(lobe(material, true).1, 0.0);
-		}
-	}
-
-	/// The sky specular reflects the sky in its own colour: through the client's tone curve the stored Studio
-	/// runs (which the client draws to the pixel) score higher without the blue cut r-object took before.
-	#[test]
-	fn the_sky_specular_keeps_the_sky_colour() {
-		assert_eq!(SKY_SPECULAR_COLOUR, [1.0; 3]);
 	}
 
 	/// 2022 Fabric, Salt and Cobblestone blend into 0.6 x tiles over Granite's depth, pre-2022 Salt as 2022 Salt, pre-2022

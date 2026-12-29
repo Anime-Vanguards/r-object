@@ -3,7 +3,8 @@
     python tools/board/classes.py --r-object <r-object.exe> --run <name> [--sample tools/board/classes-sample.json]
         [--parallel 2] [--top 5]
 
-Each scene of the sample is drawn four times with the build: as the board draws it, with the sun's shadow lifted (the
+Each scene of the sample is drawn four times with the build: as the board draws it (a textured one's untextured floor beside it, which
+score_case holds its takes to), with the sun's shadow lifted (the
 build's own shaders from `r-object shaders`, sun_shade letting all of the sun through, by R_OBJECT_SHADER_DIR), without
 ambient occlusion (R_OBJECT_TUNE_AO strength 0) and with part ids (--ids).
 GlobalShadows stays as the scene sets it, so what else it switches (the light grid's sky occlusion) stays in every drawing.
@@ -20,7 +21,8 @@ Every pixel past the board's floor (the rule in board.py, unchanged) then takes 
 The oracle then puts the recorded take 1's own pixels into the frame for one class, or for every class but one, and judges
 the frame again: how many scenes a class alone would flip, and how many it alone keeps from matching once the rest is right.
 Every verdict is board.py's score_case (judge(): a frame put right is written under a scratch run and scored there); this
-file only counts pixels and sorts them into classes. A scene the board does not score as matching or differing is left out. A scene whose recorded takes
+file only counts pixels and sorts them into classes. A scene the board does not score as matching or differing is left out of the
+counts and listed with the reason. A scene whose recorded takes
 differ from each other on STEADY_SHARE of their pixels or more (textures placed anew each session, glare, stars) is counted
 apart: its pixels cannot be closed one by one, so the table gives them their own rows and the scenes with the most of a class
 are ranked among the steady ones only. Prints the tables and writes BOARD_RUNS/<run>.classes.json. A tool for seeing which
@@ -28,7 +30,7 @@ cause a change moves, not a test.
 """
 import argparse
 import json
-import os
+import shutil
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -51,8 +53,8 @@ SUN_SHADE = "fn sun_shade(position: vec3<f32>, normal: vec3<f32>) -> f32 {\n"
 
 def sunless_shaders(folder, r_object):
 	"""A shader folder for R_OBJECT_SHADER_DIR in which sun_shade lets all of the sun through: the build's own shaders (`r-object
-	shaders`, which a build checks its folder against) with shadow.wgsl edited; for a build older than that command, this
-	checkout's shadow.wgsl. One folder per build, kept and reused. The drawing the sun-shadow class is read against."""
+	shaders`, which a build checks its folder against) with shadow.wgsl edited. One folder per build, kept and reused. The
+	drawing the sun-shadow class is read against."""
 	import hashlib
 	import subprocess
 	exe = Path(r_object).resolve()
@@ -62,9 +64,7 @@ def sunless_shaders(folder, r_object):
 	if not wgsl.exists():
 		made = subprocess.run([str(exe), "shaders", str(shaders)], capture_output=True, text=True)
 		if made.returncode != 0 or not wgsl.exists():
-			source = Path(__file__).resolve().parents[2] / "crates" / "r-object" / "shaders" / "shadow.wgsl"
-			shaders.mkdir(parents=True, exist_ok=True)
-			wgsl.write_bytes(source.read_bytes())
+			raise SystemExit(f"classes: `{exe} shaders {shaders}` failed ({made.returncode}): {made.stderr.strip()}")
 	text = wgsl.read_bytes().decode("utf-8").replace("\r\n", "\n")
 	if "fn sun_shade_as_drawn(" not in text:
 		if text.count(SUN_SHADE) != 1:
@@ -74,7 +74,7 @@ def sunless_shaders(folder, r_object):
 	return shaders
 
 
-MATCHING = ("matches", "tolerated")
+MATCHING = ("matches",)
 
 
 def past_mask(frames, r):
@@ -153,8 +153,7 @@ def load_ids(c, view_dir):
 	parts = json.loads((view_dir / "parts.json").read_text(encoding="utf-8"))
 	rgb = np.asarray(Image.open(ids_png).convert("RGB"), dtype=np.int64)
 	ids = rgb[..., 0] + 256 * rgb[..., 1] + 65536 * rgb[..., 2]
-	size = board.recorded_view(c) or tuple(c["size"])
-	x, y = (size[0] - c["size"][0]) // 2, (size[1] - c["size"][1]) // 2
+	x, y = board.frame_at(c, board.recorded_view(c) or tuple(c["size"]))
 	ids = ids[y:y + c["size"][1], x:x + c["size"][0]]
 	return ids, {i + 1 for i, part in enumerate(parts) if part["path"].split(".")[-1] in FLOOR_NAMES}
 
@@ -179,9 +178,13 @@ def main():
 
 	def draw(job):
 		c, variant = job
-		extra, env = VARIANTS.get(variant, ([], None))
 		runs[variant].mkdir(parents=True, exist_ok=True)
-		return c, variant, board.render_case(c, a.r_object, runs[variant], extra, env)[1]
+		if not variant:
+			return c, variant, board.draw_scene(c, a.r_object, runs[variant])[1]
+		extra, env = VARIANTS[variant]
+		# (load_ids reads the part ids from the folder r-object draws into)
+		folder = runs[variant] / c["group"] if variant == "ids" else None
+		return c, variant, board.render_case(c, a.r_object, runs[variant], extra, env, folder)[1]
 
 	jobs = [(c, v) for c in cases for v in runs]
 	with ThreadPoolExecutor(max_workers=a.parallel) as pool:
@@ -200,8 +203,10 @@ def main():
 		png = lambda v: runs[v] / c["group"] / f"{c['key']}.png"  # noqa: E731
 		r, noshadow, noao = (board.load_frame(c, png(v)) for v in ("", "noshadow", "noao"))
 		ids, floor_ids = load_ids(c, runs["ids"] / c["group"] / c["key"])
-		row["status"] = status = board.score_case(c, runs[""])["status"]
+		scored = board.score_case(c, runs[""])
+		row["status"] = status = scored["status"]
 		if status in board.UNSCORED:
+			row["why"] = scored.get("reason", "")
 			continue
 		past = past_mask(frames, r)
 		apart = np.zeros(past.shape, dtype=bool)
@@ -212,6 +217,10 @@ def main():
 		cls = classify(r, noshadow, noao, ids, floor_ids)
 		row.update(past=int(past.sum()), classes={name: int((past & (cls == i)).sum()) for i, name in enumerate(CLASSES)})
 		if status not in MATCHING:
+			flat = png("").with_name(f"{c['key']}-flat.png")
+			if flat.exists():  # (a frame put right is of the same scene: its takes are held to the same floor)
+				(scratch / c["group"]).mkdir(parents=True, exist_ok=True)
+				shutil.copyfile(flat, scratch / c["group"] / flat.name)
 			row["alone"], row["blocks"] = oracle(c, frames, r, cls, past, scratch)
 
 	judged = [row for row in rows if "past" in row and "classes" in row]
@@ -237,9 +246,9 @@ def main():
 		print(f"most {name} (fixable): " + ", ".join(f"{row['scene']} {row['classes'][name]}" for row in top if row["classes"][name]))
 	print("takes apart: " + ", ".join(f"{row['scene']} {row['takes_apart']:.1%}" for row in sorted(unsteady, key=lambda r: -r["takes_apart"])))
 	for row in rows:
-		if row.get("status", "").startswith("not judged"):
-			print(f"{row['scene']}: {row['status']}")
-	out = Path(os.environ.get("BOARD_RUNS", board.RUNS)) / f"{a.run}.classes.json"
+		if row not in judged:
+			print(f"{row['scene']}: {row['status']}" + (f": {row['why']}" if row.get("why") else ""))
+	out = board.RUNS / f"{a.run}.classes.json"
 	out.write_text(json.dumps({"run": a.run, "classes": CLASSES, "scenes": rows}, indent=1), encoding="utf-8")
 	print(f"per scene: {out}")
 

@@ -102,10 +102,10 @@ struct CostArgs {
 	#[arg(long, default_value = "default")]
 	views: String,
 	/// Orbit camera yaw in degrees (overrides --views)
-	#[arg(long)]
+	#[arg(long, allow_negative_numbers = true)]
 	yaw: Option<f32>,
 	/// Orbit camera pitch in degrees (with --yaw)
-	#[arg(long, default_value_t = 20.0)]
+	#[arg(long, default_value_t = 20.0, allow_negative_numbers = true)]
 	pitch: f32,
 	/// Vertical field of view in degrees (Roblox's default camera: 70); a --camera with its own "fov" keeps it
 	#[arg(long)]
@@ -129,8 +129,8 @@ struct CostArgs {
 	/// The cost by where the camera stands: a far gameplay camera every STUDS studs (20 suits a match
 	/// map) over the track's placement area, looking four ways; each cell painted by its views' draws,
 	/// triangles and occlusion work over the map seen from above (grid.draws.png, grid.triangles.png,
-	/// grid.occlusion.png, grid.json)
-	#[arg(long, value_name = "STUDS", conflicts_with_all = ["cameras", "sweep", "paths", "camera_from", "check"])]
+	/// grid.occlusion.png, grid.json). At least 8
+	#[arg(long, value_name = "STUDS", value_parser = grid_spacing, conflicts_with_all = ["cameras", "sweep", "paths", "camera_from", "check"])]
 	grid: Option<f32>,
 	/// The grid's area, X0,Z0,X1,Z1 in studs (default: the track's placement area, the box of the
 	/// enemy path's nodes and 40 studs around it, where a match lets units stand; without a path,
@@ -207,7 +207,8 @@ struct CostArgs {
 	#[arg(long)]
 	json: bool,
 	/// The device to count for: phone (2532x1170, graphics quality 2: no sun shadows, a phone's particle
-	/// rate) or desktop (1920x1080, quality 21); sets --size and --quality (--quality still wins)
+	/// rate) or desktop (default 1920x1080, quality 21). --size sets the desktop window and --quality
+	/// overrides either preset's graphics quality
 	#[arg(long, value_parser = ["phone", "desktop"])]
 	preset: Option<String>,
 	/// Count no pixels (no layers render of each view): the cost loop attributes draws, triangles and
@@ -222,6 +223,13 @@ struct CostArgs {
 	/// layers), -lights (local lights holding it) and -density (its part's triangles per pixel)
 	#[arg(long)]
 	heat: bool,
+	/// The levels of detail Roblox draws the place's meshes at, as tools/mesh-levels.luau measures them there: a JSON object
+	/// of asset ids, each with its triangles under 250 studs and from 250, 500, 2,000 and 3,000 (docs/cost.md)
+	#[arg(long, value_name = "FILE")]
+	mesh_levels: Option<PathBuf>,
+	/// Meshes deliberately left out of a replay, as a JSON list of decimal asset id strings.
+	#[arg(long, value_name = "FILE")]
+	excluded_meshes: Option<PathBuf>,
 	/// Try edits in memory (docs/cost-loop.md): each trial of the file costed against the same views,
 	/// before and after per view (whatif.json)
 	#[arg(long, value_name = "FILE")]
@@ -270,6 +278,9 @@ struct CostArgs {
 	/// writes timeline.json and analysis.txt
 	#[arg(long, value_name = "T1,T2,...|FILE")]
 	times: Option<String>,
+	/// Use the moments of --times as world updates when the playback gives no frames of its own
+	#[arg(long, requires = "times")]
+	every_frame: bool,
 	/// With --duration or --times: moving camera track JSON (list of {"at", "cframe", "fov"} keys)
 	#[arg(long, value_name = "FILE")]
 	camera_track: Option<PathBuf>,
@@ -468,7 +479,8 @@ enum ServiceCommand {
 	Stop,
 	/// Start this build's service if it is not running (and print its port)
 	Start {
-		/// The offline service: a job sent with --offline only ever runs on one
+		/// Taken for callers that pass it: online and offline jobs share one service, which downloads nothing for a job sent
+		/// with --offline
 		#[arg(long)]
 		offline: bool,
 	},
@@ -477,7 +489,7 @@ enum ServiceCommand {
 	/// few seconds runs a clip's first ~0.5 s at idle clocks; a caller that knows a clip is coming
 	/// (before an export or a recording) runs this first, without waiting for it.
 	Warm {
-		/// The offline service: warm the one the coming job runs on
+		/// Taken for callers that pass it: online and offline jobs share one service
 		#[arg(long)]
 		offline: bool,
 	},
@@ -507,10 +519,10 @@ struct RenderArgs {
 	#[arg(long, default_value = "default")]
 	views: String,
 	/// Orbit camera yaw in degrees (overrides --views)
-	#[arg(long)]
+	#[arg(long, allow_negative_numbers = true)]
 	yaw: Option<f32>,
 	/// Orbit camera pitch in degrees (with --yaw)
-	#[arg(long, default_value_t = 20.0)]
+	#[arg(long, default_value_t = 20.0, allow_negative_numbers = true)]
 	pitch: f32,
 	/// Vertical field of view in degrees; a --camera with its own "fov" keeps it
 	#[arg(long)]
@@ -521,7 +533,7 @@ struct RenderArgs {
 	camera: Option<String>,
 	/// Orbit views frame this box instead of the model: minX,minY,minZ,maxX,maxY,maxZ, or as
 	/// summary.json's stats.framed prints it ([[x,y,z],[x,y,z]]); one camera for a timeline's moments
-	#[arg(long, value_name = "BOX", conflicts_with = "focus")]
+	#[arg(long, value_name = "BOX", conflicts_with = "focus", allow_hyphen_values = true)]
 	frame: Option<String>,
 	/// Orbit views frame what is at or under this instance (a dotted path from the file's root, or its
 	/// last names: Head, Armor.Torso), the rest drawn around it
@@ -538,8 +550,8 @@ struct RenderArgs {
 	/// MSAA samples (1 or 4)
 	#[arg(long, default_value_t = 4)]
 	msaa: u32,
-	/// Render at N times the size and average down
-	#[arg(long, default_value_t = 1)]
+	/// Render at N times the size and average down, 1-4
+	#[arg(long, default_value_t = 1, value_name = "1-4", value_parser = clap::value_parser!(u32).range(1..=4))]
 	supersample: u32,
 	/// No network access for assets
 	#[arg(long)]
@@ -560,6 +572,9 @@ struct RenderArgs {
 	/// beauty shot); SurfaceGuis stay
 	#[arg(long)]
 	no_billboards: bool,
+	/// For tests and boards: where parts' material textures start, a JSON list of {"at": [x, y, z], "start": [0-63, 0-63]}
+	#[arg(long)]
+	texture_starts: Option<String>,
 	/// Also write which part is in front at every pixel: <view>.ids.png (the part's index + 1 in
 	/// red, green and blue, low byte first; 0 for none), parts.json (each part's path, class,
 	/// material, transparency) and <view>.depth.png (that surface's depth, a 32-bit float in red,
@@ -573,17 +588,17 @@ struct RenderArgs {
 	#[arg(long, value_name = "PATH", requires = "ids")]
 	alone: Option<String>,
 	/// Draw what Roblox draws at a graphics quality level: each MeshPart at the level of detail its
-	/// distance and RenderFidelity give from each view's camera, and none of the parts the quality's
-	/// view distance and size cull leave out: roblox (quality 21) or roblox:<1-21> (notes/cost.md
-	/// "Levels of detail"); levels: the meshes' levels alone, nothing left out (an A/B against a
+	/// distance and RenderFidelity give from each view's camera, and none of the parts too far or too
+	/// small for the quality, as --quality leaves them out: roblox (quality 21) or roblox:<1-21>
+	/// (notes/cost.md "Levels of detail"); levels: the meshes' levels alone, nothing left out (an A/B against a
 	/// render at full detail). Without it every mesh draws at full detail and every part is drawn
 	#[arg(long, value_name = "roblox[:QUALITY]|levels")]
 	lod: Option<String>,
 	/// Draw what a Roblox client draws at a graphics quality level, 1-21 (notes/render.md "Graphics
 	/// quality levels", under the scene's LightingStyle and PrioritizeLightingQuality): the sun's shadow maps
 	/// to the level's reach and the light grid's voxel sun past it, the share of the emitters' Rate it makes
-	/// and, without --lod, the meshes' levels of detail and the level's view distance and size cull (a
-	/// client's, not Studio's edit quality's). Without it every view draws level 21 (under the scene's Lighting too), every part at full detail
+	/// and, without --lod, the meshes' levels of detail and none of the parts too far or too small for the
+	/// level. Without it every view draws level 21 (under the scene's Lighting too), every part at full detail
 	#[arg(long, value_name = "1-21", value_parser = clap::value_parser!(u32).range(1..=21))]
 	quality: Option<u32>,
 	/// Draw what the parts collide with, not what they show: each MeshPart and union as its saved
@@ -604,7 +619,7 @@ struct RenderArgs {
 	map: Option<PathBuf>,
 	/// The point of the map that lands on the input's origin, x,y,z, and a yaw in degrees turning the
 	/// map about it (x,y,z,yaw)
-	#[arg(long, value_name = "X,Y,Z[,YAW]", requires = "map")]
+	#[arg(long, value_name = "X,Y,Z[,YAW]", requires = "map", allow_hyphen_values = true)]
 	map_origin: Option<String>,
 	/// Draw a moment of an effect's timeline: a playback as JSON, inline ('{...}') or a file
 	/// (docs/playback.md)
@@ -732,10 +747,10 @@ struct VideoArgs {
 	#[arg(long, default_value = "default")]
 	view: String,
 	/// Orbit camera yaw in degrees (overrides --view)
-	#[arg(long)]
+	#[arg(long, allow_negative_numbers = true)]
 	yaw: Option<f32>,
 	/// Orbit camera pitch in degrees (with --yaw)
-	#[arg(long, default_value_t = 20.0)]
+	#[arg(long, default_value_t = 20.0, allow_negative_numbers = true)]
 	pitch: f32,
 	/// Vertical field of view in degrees; a --camera with its own "fov" keeps it
 	#[arg(long)]
@@ -744,10 +759,10 @@ struct VideoArgs {
 	#[arg(long)]
 	camera: Option<String>,
 	/// The orbit camera turns this many degrees round what it frames over the clip (360: once round)
-	#[arg(long, default_value_t = 0.0)]
+	#[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
 	orbit: f32,
 	/// The orbit frames this box instead of what the clip draws: minX,minY,minZ,maxX,maxY,maxZ
-	#[arg(long, value_name = "BOX", conflicts_with = "focus")]
+	#[arg(long, value_name = "BOX", conflicts_with = "focus", allow_hyphen_values = true)]
 	frame: Option<String>,
 	/// The orbit frames what is at or under this instance over the clip (a dotted path, or its last names)
 	#[arg(long, value_name = "PATH")]
@@ -792,17 +807,17 @@ struct VideoArgs {
 	#[arg(long, value_name = "QUALITY[:KBPS]")]
 	nvenc: Option<String>,
 	/// Draw what Roblox draws at a graphics quality level: each MeshPart at the level of detail its
-	/// distance and RenderFidelity give from the camera in each frame, and none of the parts the quality's
-	/// view distance and size cull leave out: roblox (quality 21) or roblox:<1-21> (notes/cost.md
-	/// "Levels of detail"); levels: the meshes' levels alone, nothing left out (an A/B against a
+	/// distance and RenderFidelity give from the camera in each frame, and none of the parts too far or too
+	/// small for the quality, as --quality leaves them out: roblox (quality 21) or roblox:<1-21>
+	/// (notes/cost.md "Levels of detail"); levels: the meshes' levels alone, nothing left out (an A/B against a
 	/// render at full detail). Without it every mesh draws at full detail and every part is drawn
 	#[arg(long, value_name = "roblox[:QUALITY]|levels")]
 	lod: Option<String>,
 	/// Draw what a Roblox client draws at a graphics quality level, 1-21 (notes/render.md "Graphics
 	/// quality levels", under the scene's LightingStyle and PrioritizeLightingQuality): the sun's shadow maps
 	/// to the level's reach and the light grid's voxel sun past it, the share of the emitters' Rate it makes
-	/// and, without --lod, the meshes' levels of detail and the level's view distance and size cull (a
-	/// client's, not Studio's edit quality's). Without it every frame draws level 21 (under the scene's Lighting too), every part at full detail
+	/// and, without --lod, the meshes' levels of detail and none of the parts too far or too small for the
+	/// level. Without it every frame draws level 21 (under the scene's Lighting too), every part at full detail
 	#[arg(long, value_name = "1-21", value_parser = clap::value_parser!(u32).range(1..=21))]
 	quality: Option<u32>,
 	/// MSAA samples (1 or 4)
@@ -831,7 +846,7 @@ struct VideoArgs {
 	#[arg(long, value_name = "FILE")]
 	map: Option<PathBuf>,
 	/// The point of the map that lands on the input's origin: x,y,z or x,y,z,yaw
-	#[arg(long, value_name = "X,Y,Z[,YAW]", requires = "map")]
+	#[arg(long, value_name = "X,Y,Z[,YAW]", requires = "map", allow_hyphen_values = true)]
 	map_origin: Option<String>,
 	/// The effect's timeline: a playback as JSON, inline ('{...}') or a file (docs/playback.md)
 	#[arg(long)]
@@ -1085,6 +1100,9 @@ fn parse_cameras(text: &str, fov: Option<f32>) -> Result<Vec<CameraSpec>> {
 			set_plain_fov(camera, fov, value.get("fov").is_none());
 		}
 	}
+	if cameras.is_empty() {
+		bail!("--camera: the list has no camera");
+	}
 	Ok(cameras)
 }
 
@@ -1170,6 +1188,9 @@ fn render(mut args: RenderArgs) -> Result<()> {
 		} else {
 			args.views.split(',').map(str::trim).filter(|name| !name.is_empty()).map(str::to_string).collect()
 		};
+		if names.is_empty() {
+			bail!("--views names no view of {}", dir.display());
+		}
 		let mut views = Vec::new();
 		for name in names {
 			match cameras.iter().find(|(earlier, _)| *earlier == name) {
@@ -1198,12 +1219,7 @@ fn render(mut args: RenderArgs) -> Result<()> {
 		view.view.quality = args.quality;
 		view.view.gui_scale = gui_scale;
 	}
-	let mut playback = playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: args.time, emit: &args.emit, enable: &args.enable, disable: &args.disable, changes: Some(&args.changes) })?;
-	if script.is_some()
-		&& let Some(recorded) = playback.playback.as_mut()
-	{
-		recorded.scripted = true;
-	}
+	let playback = playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: args.time, emit: &args.emit, enable: &args.enable, disable: &args.disable, changes: Some(&args.changes) })?;
 	let job = Job {
 		input: args.input,
 		select: args.select,
@@ -1229,11 +1245,12 @@ fn render(mut args: RenderArgs) -> Result<()> {
 		relative_to: std::env::current_dir().ok(),
 		alone: args.alone.filter(|_| args.ids),
 		no_billboards: args.no_billboards,
+		texture_starts: args.texture_starts.as_deref().map(serde_json::from_str).transpose().context("--texture-starts")?.unwrap_or_default(),
 	};
 	let run_in_process = || -> Result<serde_json::Value> {
 		r_object::work_here();
 		r_object::memory_checkpoint("start");
-		let gpu = Arc::new(Gpu::new()?);
+		let gpu = Arc::new(Gpu::for_stills()?);
 		r_object::memory_checkpoint("GPU device");
 		let renderer = Renderer::new(gpu, assets(args.offline)?)?;
 		r_object::memory_checkpoint("renderer");
@@ -1254,6 +1271,17 @@ fn render(mut args: RenderArgs) -> Result<()> {
 			Err(error) => return Err(error),
 		}
 	};
+	eprint_notes(&result);
+	if let Some(script) = script {
+		result["script"] = script;
+	}
+	output::print_json(&result, !args.json)?;
+	Ok(())
+}
+
+/// Prints what a render's or a video's summary notes to stderr: the missing assets, the account, the files
+/// hashed in full and the authoring lints (crate::lint).
+fn eprint_notes(result: &serde_json::Value) {
 	if let Some(missing) = result.pointer("/stats/missing").and_then(|value| value.as_array()) {
 		eprint_missing(missing);
 	}
@@ -1263,15 +1291,9 @@ fn render(mut args: RenderArgs) -> Result<()> {
 	if let Some(count) = result.pointer("/stats/untrustedStampHashes").and_then(|value| value.as_u64()).filter(|&count| count > 0) {
 		eprintln!("r-object: note: {count} local file(s) hashed in full because their volume provided no trusted OS stamp (docs/local-files.md)");
 	}
-	// the authoring lints (crate::lint)
 	if let Some(line) = result.pointer("/weightless/line").and_then(|value| value.as_str()) {
 		eprintln!("r-object: {line}");
 	}
-	if let Some(script) = script {
-		result["script"] = script;
-	}
-	output::print_json(&result, !args.json)?;
-	Ok(())
 }
 
 /// Prints `stats.missing` to stderr, collapsing repeated per-part messages that share the same
@@ -1399,11 +1421,6 @@ fn video(mut args: VideoArgs) -> Result<()> {
 	let lod = args.lod.as_deref().map(r_object::lod::Lod::parse).transpose()?;
 	let view = r_object::render::ViewRequest { width, height, camera, background, msaa: args.msaa, bloom: !args.no_bloom, lod, quality: args.quality, gui_scale, ..Default::default() };
 	let mut playback = playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: None, emit: &args.emit, enable: &args.enable, disable: &args.disable, changes: Some(&args.changes) })?;
-	if script.is_some()
-		&& let Some(recorded) = playback.playback.as_mut()
-	{
-		recorded.scripted = true;
-	}
 	// an effect plays by its emitters' attributes at 0 (`--emit =attributes`),
 	// unless told what it emits (its Lighting's changes or a property's say nothing of that)
 	let emissions = args.playback.is_some() || !args.emit.is_empty() || !args.enable.is_empty() || !args.disable.is_empty();
@@ -1477,19 +1494,8 @@ fn video(mut args: VideoArgs) -> Result<()> {
 			Err(error) => return Err(error),
 		}
 	};
-	if let Some(missing) = result.pointer("/stats/missing").and_then(|value| value.as_array()) {
-		eprint_missing(missing);
-	}
-	if let Some(line) = result.pointer("/stats/account").and_then(|value| value.as_str()) {
-		eprintln!("r-object: {line}");
-	}
-	if let Some(count) = result.pointer("/stats/untrustedStampHashes").and_then(|value| value.as_u64()).filter(|&count| count > 0) {
-		eprintln!("r-object: note: {count} local file(s) hashed in full because their volume provided no trusted OS stamp (docs/local-files.md)");
-	}
-	// the authoring lints (crate::lint), the frames' brightness peaks and the effects' counts
-	if let Some(line) = result.pointer("/weightless/line").and_then(|value| value.as_str()) {
-		eprintln!("r-object: {line}");
-	}
+	eprint_notes(&result);
+	// the frames' brightness peaks and the effects' counts
 	for line in result.pointer("/lines").and_then(|value| value.as_array()).into_iter().flatten() {
 		eprintln!("r-object: {}", line.as_str().unwrap_or_default());
 	}
@@ -1519,10 +1525,9 @@ fn studio(command: StudioCommand) -> Result<()> {
 			let dir = output::state_dir().join("studio");
 			std::fs::create_dir_all(&dir)?;
 			let path = dir.join(place::place_file_name());
-			if let Ok(mut studio) = CaptureStudio::connect() {
+			if let Ok(studio) = CaptureStudio::connect() {
 				if !restart {
 					println!("the capture Studio is already open ({}); --restart reopens it", studio.name);
-					let _ = studio.viewport();
 					return Ok(());
 				}
 				#[cfg(windows)]
@@ -1538,7 +1543,7 @@ fn studio(command: StudioCommand) -> Result<()> {
 				environment.technology = ["legacy", "voxel", "compatibility", "shadowmap", "future", "unified"].iter().position(|item| *item == name).unwrap_or(5) as u32;
 			}
 			let mesh_lods = mesh_lods.map(|name| ["default", "disabled", "enabled"].iter().position(|item| *item == name).unwrap_or(0) as u32);
-			output::write_atomic(&path, &place::build_with(&environment, !pre2022, mesh_lods)?)?;
+			output::write_atomic(&path, &place::build(&environment, !pre2022, mesh_lods)?)?;
 			let exe = r_object::studio::studio_executable().context("Roblox Studio is not installed")?;
 			// Studio must not inherit this process's pipes (a caller reading them would wait for Studio),
 			// nor the API key
@@ -1689,7 +1694,7 @@ fn compare(args: CompareArgs) -> Result<()> {
 		}
 		let environment = match &args.lighting_from {
 			Some(place) => {
-				let document = r_object::scene::load::read_file(place)?;
+				let document = r_object::scene::load::read_settings_file(place)?;
 				Some(r_object::scene::extract::environment(&document).with_context(|| format!("{} has no Lighting", place.display()))?)
 			}
 			None => None,
@@ -1794,7 +1799,7 @@ fn track_nodes(document: &r_object::scene::load::Document) -> Vec<glam::Vec3> {
 }
 
 /// `--grid STUDS`: a cell every STUDS studs where some part lies under the cell's centre, each seen
-/// four ways from a far gameplay camera; over `region`, else the track's placement area (the path
+/// four ways from a far gameplay camera (`spacing` as [`grid_spacing`] takes it); over `region`, else the track's placement area (the path
 /// nodes' box and TRACK_PADDING around it, the camera over the nearest node's height), else the whole
 /// map (the floor: the top of the widest part under the cell). Also what area that was, for the report.
 fn grid_views(document: &r_object::scene::load::Document, spacing: f32, fov: f32, region: Option<(glam::Vec2, glam::Vec2, Option<f32>)>) -> (Vec<(String, CameraSpec)>, String) {
@@ -1816,7 +1821,6 @@ fn grid_views(document: &r_object::scene::load::Document, spacing: f32, fov: f32
 	let track_height = |point: glam::Vec2| -> Option<f32> {
 		nodes.iter().min_by(|a, b| (glam::Vec2::new(a.x, a.z) - point).length_squared().total_cmp(&(glam::Vec2::new(b.x, b.z) - point).length_squared())).map(|node| node.y)
 	};
-	let spacing = spacing.max(8.0);
 	let boxes: Vec<(glam::Vec3, glam::Vec3)> = scene.parts.iter().filter(|part| part.transparency < 1.0).map(|part| r_object::cost::cull::world_box(&part.cframe, part.size)).collect();
 	let (columns, rows) = (((high.x - low.x) / spacing).ceil().max(1.0) as i32, ((high.z - low.z) / spacing).ceil().max(1.0) as i32);
 	let (back, up, pitch) = r_object::cost::grid::FAR;
@@ -1938,9 +1942,8 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		output::write_atomic(&path, &bytes)?;
 		args.input = path.display().to_string();
 	}
-	#[allow(unused_mut)]
 	let (mut width, mut height) = parse_size(&args.size)?;
-	let preset = args.preset.as_deref().and_then(r_object::cost::prices::Preset::named);
+	let preset = args.preset.as_deref().and_then(|name| r_object::cost::prices::Preset::for_view(name, width, height));
 	if let Some(preset) = &preset {
 		(width, height) = (preset.width, preset.height);
 	}
@@ -1951,31 +1954,40 @@ fn cost(mut args: CostArgs) -> Result<()> {
 	}
 	let fov = args.fov.unwrap_or(70.0);
 	let input_path = std::path::Path::new(&args.input).to_path_buf();
+	let playback_given = || playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: args.time, emit: &args.emit, enable: &[], disable: &[], changes: None });
+	// where the views stand, and what --check loads into Studio: the scene that is counted, with the playback's changes in it
 	let read_document = || -> Result<r_object::scene::load::Document> {
-		let mut document = if input_path.is_file() {
-			r_object::scene::load::read_file(&input_path)?
+		use r_object::scene::Playback;
+		let bytes = if input_path.is_file() {
+			std::fs::read(&input_path).with_context(|| format!("reading {}", input_path.display()))?
 		} else {
-			let uri = if args.input.chars().all(|c| c.is_ascii_digit()) { format!("rbxassetid://{}", args.input) } else { args.input.clone() };
-			let fetched = assets(args.offline)?.fetch(&uri).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", args.input))?;
-			r_object::scene::load::read_bytes(&fetched.bytes)?
+			assets(args.offline)?.fetch(&r_object_assets::typed_uri(&args.input)).map_err(|error| anyhow::anyhow!("{} is not a file, and as an asset: {error}", args.input))?.bytes.clone()
 		};
-		if let Some(select) = &args.select {
-			document.select(select)?;
-		}
-		Ok(document)
+		let given = playback_given()?;
+		let playback = Playback::resolve_source(given.playback.as_ref(), given.file.as_deref(), given.overlay.as_ref(), given.time)?;
+		Playback::document_at(&bytes, args.select.as_deref(), playback.as_ref()).with_context(|| format!("parsing {}", args.input))
 	};
+	if args.check {
+		let given = playback_given()?;
+		if emits(r_object::scene::Playback::resolve_source(given.playback.as_ref(), given.file.as_deref(), given.overlay.as_ref(), given.time)?.as_ref()) {
+			bail!("--check counts the scene as Studio loads it, without the particles a playback or --emit emits: leave those out");
+		}
+	}
 	let named = |name: String, camera: CameraSpec| job::NamedView { name, view: r_object::render::ViewRequest { width, height, camera, background: Background::Sky, ..Default::default() } };
 	// a grid run's area, for its report
 	let mut grid_area = None;
 	let mut views = if let Some(file) = &args.cameras {
 		let text = std::fs::read(file).with_context(|| format!("--cameras {}", file.display()))?;
 		let cameras: Vec<NamedCamera> = serde_json::from_slice(&text).with_context(|| format!("--cameras {}: a list of {{name, eye, target, fov}} or {{name, cframe, fov}}", file.display()))?;
+		if cameras.is_empty() {
+			bail!("--cameras {}: the list has no camera", file.display());
+		}
 		let mut views = Vec::new();
 		for camera in cameras {
 			let spec = match (camera.cframe, camera.eye, camera.target) {
 				(Some(components), _, _) => CameraSpec::CFrame { components, fov: camera.fov.unwrap_or(fov), near: None },
 				(None, Some(eye), Some(target)) => CameraSpec::LookAt { eye, target, fov: camera.fov.unwrap_or(fov) },
-				_ => bail!("--cameras: {} needs a cframe, or an eye and a target", camera.name),
+				_ => bail!("--cameras: {:?} needs a cframe, or an eye and a target", camera.name),
 			};
 			views.push(named(camera.name, spec));
 		}
@@ -2046,10 +2058,9 @@ fn cost(mut args: CostArgs) -> Result<()> {
 	}
 	let lod = args.lod.as_deref().map(r_object::lod::Lod::parse).transpose()?;
 	let client_quality = args.client_quality.or_else(|| args.lod.as_deref().and_then(r_object::lod::parse_client_bar));
+	let quality = client_quality.map(r_object::lod::client_to_engine_quality).or(lod.map(|lod| lod.quality)).or(args.quality).or(preset.as_ref().map(|preset| preset.quality));
+	let checked_at = check_lod(lod, quality);
 	let timeline = if args.duration.is_some() || args.times.is_some() {
-		if args.time.is_some() {
-			bail!("--time cannot be combined with --duration or --times");
-		}
 		let start = args.start.unwrap_or(0.0);
 		if !start.is_finite() || start < 0.0 {
 			bail!("--start must be finite and non-negative (got {start})");
@@ -2077,21 +2088,16 @@ fn cost(mut args: CostArgs) -> Result<()> {
 			auto_duration,
 			fps,
 			times,
+			every_frame: args.every_frame,
 			camera_track,
 			keep_default_camera: args.keep_default_camera,
 			all_emitters_running: args.all_emitters_running,
 		})
 	} else {
-		if args.camera_track.is_some() {
-			bail!("--camera-track requires --duration or --times");
-		}
-		if args.all_emitters_running {
-			bail!("--all-emitters-running requires --duration or --times");
-		}
 		None
 	};
 	let is_timeline = timeline.is_some();
-	let playback = playback_args(&TimelineArgs { playback: args.playback.as_deref(), time: args.time, emit: &args.emit, enable: &[], disable: &[], changes: None })?;
+	let playback = playback_given()?;
 	let out = match args.out.clone() {
 		Some(out) => out,
 		None => output::state_dir().join("out").join(format!("{}-cost", job::input_name(&args.input))),
@@ -2116,13 +2122,23 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		map: None,
 		cost: Some(r_object::cost::CostOptions {
 			technology,
-			quality: client_quality.map(r_object::lod::client_to_engine_quality).or(lod.map(|lod| lod.quality)).or(args.quality).or(preset.as_ref().map(|preset| preset.quality)),
+			quality,
 			client_quality,
 			no_occlusion: args.no_occlusion,
-			// --check without --lod sets the capture Studio's MeshPartDetailLevel to Level00, every mesh at full
+			// --check without a quality sets the capture Studio's MeshPartDetailLevel to Level00, every mesh at full
 			// detail (studio::compare::FULL_DETAIL), so r-object counts at full detail too
-			full_detail: args.full_detail || (args.check && lod.is_none()),
-			studio_lod: args.check && lod.is_some(),
+			full_detail: args.full_detail || (args.check && checked_at.is_none()),
+			studio: args.check,
+			excluded_meshes: args.excluded_meshes.as_ref().map(|file| -> Result<std::collections::BTreeSet<String>> {
+				let text = std::fs::read_to_string(file).with_context(|| format!("--excluded-meshes {}", file.display()))?;
+				let ids: std::collections::BTreeSet<String> = serde_json::from_str(&text).with_context(|| format!("--excluded-meshes {}: a list of decimal asset id strings", file.display()))?;
+				anyhow::ensure!(ids.iter().all(|id| !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok()), "--excluded-meshes {}: expected positive decimal asset ids", file.display());
+				Ok(ids)
+			}).transpose()?.unwrap_or_default(),
+			mesh_levels: args.mesh_levels.as_ref().map(|file| -> Result<std::collections::BTreeMap<String, Vec<u32>>> {
+				let text = std::fs::read_to_string(file).with_context(|| format!("--mesh-levels {}", file.display()))?;
+				serde_json::from_str(&text).with_context(|| format!("--mesh-levels {}: an object of asset ids, each a list of triangle counts", file.display()))
+			}).transpose()?,
 			top: args.top,
 			no_images: is_timeline || args.no_images,
 			grid: args.grid,
@@ -2149,9 +2165,12 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		relative_to: std::env::current_dir().ok(),
 		alone: None,
 		no_billboards: false,
+		texture_starts: Vec::new(),
 	};
+	let draws_nothing = args.no_pixels && (is_timeline || args.no_images) && args.grid.is_none() && !args.look && !args.check;
 	let run_in_process = || -> Result<serde_json::Value> {
-		let gpu = Arc::new(Gpu::new()?);
+		r_object::work_here();
+		let gpu = Arc::new(if draws_nothing { Gpu::counting()? } else { Gpu::for_stills()? });
 		let renderer = Renderer::new(gpu, assets(args.offline)?)?;
 		let value = serde_json::to_value(job::run(&renderer, &SceneCache::default(), &job)?)?;
 		report_held(&renderer);
@@ -2209,7 +2228,7 @@ fn cost(mut args: CostArgs) -> Result<()> {
 	}
 	if args.check {
 		#[cfg(windows)]
-		cost_check(&args, &read_document()?, &result, &report, &out, width, height)?;
+		cost_check(&args, &read_document()?, checked_at, &result, &report, &out, width, height)?;
 		#[cfg(not(windows))]
 		bail!("--check needs Windows (the capture Studio)");
 	}
@@ -2287,13 +2306,38 @@ fn cost_compare(report: &serde_json::Value, dir: &std::path::Path) -> Result<Vec
 	Ok(lines)
 }
 
-/// `r-object cost --check`: the views measured in the capture Studio, beside the model's counts.
+/// `--grid`'s studs: from 8 on, closer cells would each see what their neighbours do.
+fn grid_spacing(text: &str) -> Result<f32, String> {
+	match text.trim().parse::<f32>() {
+		Ok(spacing) if spacing >= 8.0 && spacing.is_finite() => Ok(spacing),
+		_ => Err("a number of studs, at least 8".into()),
+	}
+}
+
+/// What `cost --check` has Studio count at: `--lod`'s levels of detail and quality, or those of the quality that `quality` gives r-object's
+/// own side (--quality, --client-quality, --preset), which leaves out what is too far or too small there. `None`: every mesh at full detail and
+/// quality 21, on both sides.
+fn check_lod(lod: Option<r_object::lod::Lod>, quality: Option<u32>) -> Option<r_object::lod::Lod> {
+	lod.or(quality.map(|quality| r_object::lod::Lod { quality, cull: true }))
+}
+
+/// Whether a playback emits particles, which `cost --check` cannot have in Studio.
+fn emits(playback: Option<&r_object::scene::Playback>) -> bool {
+	playback.is_some_and(|playback| playback.actions.iter().any(|action| action.emit.is_some()))
+}
+
+/// `r-object cost --check`: the views measured in the capture Studio at `lod` ([`check_lod`]), beside the model's counts.
 #[cfg(windows)]
-fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, result: &serde_json::Value, report: &serde_json::Value, out: &std::path::Path, width: u32, height: u32) -> Result<()> {
+#[allow(clippy::too_many_arguments)]
+fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, lod: Option<r_object::lod::Lod>, result: &serde_json::Value, report: &serde_json::Value, out: &std::path::Path, width: u32, height: u32) -> Result<()> {
 	use r_object::studio::compare::{CaptureSession, material_bytes, model_bytes};
 	let mut scene = r_object::scene::extract::extract(document);
+	let lender = args.materials_from.as_deref().map(r_object::scene::load::read_file).transpose()?;
+	if let Some(lender) = &lender {
+		scene.take_materials(&r_object::scene::extract::extract(lender).materials);
+	}
 	if let Some(place) = &args.lighting_from {
-		let place = r_object::scene::load::read_file(place)?;
+		let place = r_object::scene::load::read_settings_file(place)?;
 		scene.set_environment(r_object::scene::extract::environment(&place).context("--lighting-from has no Lighting")?);
 	}
 	let mut cameras = Vec::new();
@@ -2308,14 +2352,10 @@ fn cost_check(args: &CostArgs, document: &r_object::scene::load::Document, resul
 	let model = model_bytes(document)?;
 	r_object::cost::studio::load(&mut studio, &model)?;
 	let mut session = CaptureSession::attach(&mut studio, &model)?;
-	session.set_materials(material_bytes(document, &scene.materials)?.as_ref())?;
+	session.set_materials(material_bytes(lender.as_ref().unwrap_or(document), &scene.materials)?.as_ref())?;
 	session.set_environment(&scene.environment)?;
-	// counted as a game draws (--lod): Studio's levels of detail and quality while it measures; else every mesh at
-	// full detail, as r-object counts then (the session sets Studio's MeshPartDetailLevel either way, never the profile's)
-	let lod = args.lod.as_deref().map(r_object::lod::Lod::parse).transpose()?;
-	if let Some(lod) = lod {
-		session.set_capture_quality(Some(lod))?;
-	}
+	// (never at the profile's own quality and MeshPartDetailLevel)
+	session.set_capture_quality(lod)?;
 	eprintln!("r-object: the capture Studio counts at MeshPartDetailLevel {}", session.detail);
 	let detail = session.detail.clone();
 	let measured = r_object::cost::studio::measure(&mut session, &cameras)?;
@@ -2697,6 +2737,11 @@ mod tests {
 
 	#[test]
 	fn cost_timeline_cli_flag_validation_honours_or_refuses_every_flag() {
+		assert!(parse_cost(&["--times", "0,0.2", "--every-frame"]).every_frame);
+		assert!(!parse_cost(&["--times", "0,0.2"]).every_frame);
+		assert!(parse_cost(&[]).excluded_meshes.is_none());
+		assert_eq!(parse_cost(&["--times", "0,0.2", "--excluded-meshes", "skip.json"]).excluded_meshes, Some(PathBuf::from("skip.json")));
+		assert!(Cli::try_parse_from(["r-object", "cost", "fx.rbxmx", "--every-frame"]).is_err());
 		// Supported timeline flags pass validation.
 		for ok in [
 			&["--duration", "1"][..],
@@ -2739,6 +2784,49 @@ mod tests {
 		}
 	}
 
+	/// An angle, a box or a map's point may start with a minus after a space, as after an `=`
+	#[test]
+	fn cameras_and_boxes_take_a_value_that_starts_with_a_minus() {
+		let parse = |command: &str, extra: &[&str]| Cli::try_parse_from(["r-object", command, "a.rbxmx", "--yaw", "-30", "--pitch", "-12.5"].into_iter().chain(extra.iter().copied())).map(|cli| cli.command);
+		let placed = ["--frame", "-4,0,-4,4,8,4", "--map", "m.rbxl", "--map-origin", "-10,0,5,-90"];
+		match parse("render", &placed).unwrap() {
+			Command::Render(args) => assert_eq!((args.yaw, args.pitch, args.frame.as_deref(), args.map_origin.as_deref()), (Some(-30.0), -12.5, Some("-4,0,-4,4,8,4"), Some("-10,0,5,-90"))),
+			_ => panic!("expected render"),
+		}
+		match parse("video", &[&placed[..], &["--orbit", "-360"]].concat()).unwrap() {
+			Command::Video(args) => assert_eq!((args.yaw, args.pitch, args.orbit, args.frame.as_deref(), args.map_origin.as_deref()), (Some(-30.0), -12.5, -360.0, Some("-4,0,-4,4,8,4"), Some("-10,0,5,-90"))),
+			_ => panic!("expected video"),
+		}
+		match parse("cost", &[]).unwrap() {
+			Command::Cost(args) => assert_eq!((args.yaw, args.pitch), (Some(-30.0), -12.5)),
+			_ => panic!("expected cost"),
+		}
+		assert!(Cli::try_parse_from(["r-object", "render", "a.rbxmx", "--yaw", "--json"]).is_err(), "an option is no angle");
+	}
+
+	/// Cells closer than 8 studs are refused: they stood 8 apart and were reported as asked for.
+	#[test]
+	fn a_grid_closer_than_eight_studs_is_refused() {
+		assert_eq!(parse_cost(&["--grid", "8"]).grid, Some(8.0));
+		for spacing in ["5", "0", "nan", "inf"] {
+			assert!(Cli::try_parse_from(["r-object", "cost", "a.rbxm", "--grid", spacing]).is_err(), "{spacing}");
+		}
+	}
+
+	/// `cost --check` has Studio count at the quality r-object's side counts at, whichever option gives it, and sees the particles of a
+	/// playback, which Studio would not have.
+	#[test]
+	fn a_check_counts_both_sides_alike() {
+		use r_object::lod::Lod;
+		assert_eq!(check_lod(None, None), None, "full detail on both");
+		assert_eq!(check_lod(None, Some(2)), Some(Lod { quality: 2, cull: true }), "--quality, --client-quality and --preset");
+		let levels = Lod { quality: 21, cull: false };
+		assert_eq!(check_lod(Some(levels), Some(21)), Some(levels), "--lod as it is");
+		let playback = |action: serde_json::Value| serde_json::from_value::<r_object::scene::Playback>(serde_json::json!({"actions": [action]})).unwrap();
+		assert!(emits(Some(&playback(serde_json::json!({"at": 0.0, "target": "Fx.Host.Burst", "emit": 10})))));
+		assert!(!emits(Some(&playback(serde_json::json!({"at": 0.0, "target": "Fx.Host.Burst", "enabled": true})))) && !emits(None));
+	}
+
 	#[test]
 	fn parse_cost_times_refuses_out_of_order_and_accepts_non_decreasing() {
 		assert_eq!(parse_cost_times("0.0,0.5,0.5,1.25").unwrap(), vec![0.0, 0.5, 0.5, 1.25]);
@@ -2767,14 +2855,6 @@ mod tests {
 		std::fs::write(&temp, track.to_string()).unwrap();
 		let parsed = read_camera_track(&temp).unwrap();
 		assert_eq!(parsed.len(), 2, "read_camera_track preserves raw keys so video/cost normalize and log once");
-		let (stripped, skipped) = r_object::video::normalize_camera_track(parsed.clone(), false);
-		assert!(skipped);
-		assert_eq!(stripped.len(), 1);
-		assert_eq!(stripped[0].cframe[0], 5.0);
-		let (kept, skipped_kept) = r_object::video::normalize_camera_track(parsed, true);
-		assert!(!skipped_kept);
-		assert_eq!(kept.len(), 2);
-		assert_eq!(kept[0].cframe[1], 20.0);
 		let _ = std::fs::remove_file(&temp);
 	}
 
@@ -2827,6 +2907,52 @@ mod tests {
 		let instance = r#"{"mode":"instance","components":[0,5,10,1,0,0,0,1,0,0,0,1]}"#;
 		assert_eq!(parse_camera(instance, Some(40.0)).unwrap().fov(), 70.0);
 		assert!(matches!(parse_cameras(r#"[{"mode":"current"}]"#, Some(40.0)).unwrap()[0], CameraSpec::Current));
+	}
+
+	/// Runs `r-object <args>`, which has to stop before it reads its input, and returns the error.
+	fn refused(args: &[&str]) -> String {
+		let result = match Cli::try_parse_from(std::iter::once("r-object").chain(args.iter().copied())).expect("CLI parse").command {
+			Command::Render(args) => render(args),
+			Command::Video(args) => video(args),
+			Command::Cost(args) => cost(args),
+			_ => panic!("expected render, video or cost"),
+		};
+		format!("{:#}", result.expect_err("a refusal"))
+	}
+
+	#[test]
+	fn views_without_a_name_are_refused() {
+		for args in [["render", "none.rbxmx", "--views", ","], ["render", "none.rbxmx", "--views", ""], ["cost", "none.rbxmx", "--views", ","], ["video", "none.rbxmx", "--view", ""]] {
+			let error = refused(&args);
+			assert!(error.starts_with("no view named (front, back,"), "{args:?}: {error}");
+		}
+		let dir = std::env::temp_dir().join(format!("r-object-no-views-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		std::fs::write(dir.join("summary.json"), r#"{"views":[{"name":"front","camera":[0,5,10,1,0,0,0,1,0,0,0,1],"fov":70}]}"#).unwrap();
+		let error = refused(&["render", "none.rbxmx", "--camera-from", dir.to_str().unwrap(), "--views", ","]);
+		let _ = std::fs::remove_dir_all(&dir);
+		assert!(error.starts_with("--views names no view of "), "{error}");
+	}
+
+	#[test]
+	fn an_empty_camera_list_is_refused() {
+		assert_eq!(refused(&["render", "none.rbxmx", "--camera", "[]"]), "--camera: the list has no camera");
+		let file = std::env::temp_dir().join(format!("r-object-no-cameras-{}.json", std::process::id()));
+		std::fs::write(&file, "[]").unwrap();
+		let error = refused(&["cost", "none.rbxmx", "--cameras", file.to_str().unwrap()]);
+		let _ = std::fs::remove_file(&file);
+		assert!(error.starts_with("--cameras ") && error.ends_with(": the list has no camera"), "{error}");
+	}
+
+	/// The renderer draws 1 to 4 times the size (`ViewRequest::supersample`) and took any other number as the nearest of them.
+	#[test]
+	fn supersample_takes_1_to_4() {
+		let parse = |times: &str| Cli::try_parse_from(["r-object", "render", "a.rbxmx", "--supersample", times]);
+		assert!(["1", "2", "3", "4"].iter().all(|times| parse(times).is_ok()));
+		for times in ["0", "5", "99"] {
+			let error = parse(times).err().expect("a refusal").to_string();
+			assert!(error.contains("is not in 1..=4"), "{times}: {error}");
+		}
 	}
 
 	#[test]

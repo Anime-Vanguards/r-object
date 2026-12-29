@@ -1,11 +1,5 @@
 // Bindless @group(1) material table bindings (GPU-driven indirect path).
 
-const MAT_COLOR: u32 = 0u;
-const MAT_NORMAL: u32 = 1u;
-const MAT_METALNESS: u32 = 2u;
-const MAT_ROUGHNESS: u32 = 3u;
-const MAT_EMISSIVE: u32 = 4u;
-
 struct BindlessMaterial {
 	tex0: vec4<u32>,
 	tex1: vec4<u32>,
@@ -62,6 +56,16 @@ fn mat_sample_grad(inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<
 	return textureSampleGrad(bindless_textures[idx], sampler_repeat, uv, dx, dy);
 }
 
+// The card's own read with its level moved by `bias`. The map is one instance's, so one for a whole triangle.
+fn mat_sample_bias(inst: u32, slot: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
+	let mat = bindless_materials[instance_materials[inst]];
+	let idx = mat_tex_idx(mat, slot);
+	if (mat.tex1.y != 0u) {
+		return textureSampleBias(bindless_textures[idx], sampler_clamped, uv, bias);
+	}
+	return textureSampleBias(bindless_textures[idx], sampler_repeat, uv, bias);
+}
+
 fn mat_sample_own(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
 	let mat = bindless_materials[instance_materials[inst]];
 	let idx = mat.tex0.x;
@@ -79,20 +83,20 @@ fn mat_sample_organic(inst: u32, uv: vec2<f32>) -> f32 {
 	return textureSampleLevel(organic_noise, sampler_repeat, uv, 0.0).r;
 }
 
-fn mat_sample_surface_albedo(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
+fn mat_sample_surface_albedo(inst: u32, uv: vec2<f32>, bias: f32) -> f32 {
 	let mat = bindless_materials[instance_materials[inst]];
 	if (mat.tex1.y != 0u) {
-		return textureSampleGrad(surface_albedo, sampler_clamped, uv, dx, dy).r;
+		return textureSampleBias(surface_albedo, sampler_clamped, uv, bias).r;
 	}
-	return textureSampleGrad(surface_albedo, sampler_repeat, uv, dx, dy).r;
+	return textureSampleBias(surface_albedo, sampler_repeat, uv, bias).r;
 }
 
-fn mat_sample_surface_normal(inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+fn mat_sample_surface_normal(inst: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
 	let mat = bindless_materials[instance_materials[inst]];
 	if (mat.tex1.y != 0u) {
-		return textureSampleGrad(surface_normal, sampler_clamped, uv, dx, dy);
+		return textureSampleBias(surface_normal, sampler_clamped, uv, bias);
 	}
-	return textureSampleGrad(surface_normal, sampler_repeat, uv, dx, dy);
+	return textureSampleBias(surface_normal, sampler_repeat, uv, bias);
 }
 
 fn mat_sample_detail_iso(inst: u32, uv: vec2<f32>, layer: i32, level: f32) -> vec2<f32> {

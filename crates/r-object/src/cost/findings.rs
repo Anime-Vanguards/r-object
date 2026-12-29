@@ -90,7 +90,7 @@ impl Inputs<'_> {
 	}
 
 	/// The saving of taking away what `instances` cost (their attributed work) in each view.
-	fn saving_of(&self, instances: &HashSet<Ref>, keep_parts: bool) -> (Saving, Work) {
+	fn saving_of(&self, instances: &HashSet<Ref>) -> (Saving, Work) {
 		// summed in id order: the same run gives the same digits
 		let mut instances: Vec<Ref> = instances.iter().copied().collect();
 		instances.sort_by_key(|referent| self.id(*referent));
@@ -105,10 +105,7 @@ impl Inputs<'_> {
 				}
 			}
 			why.add(&view);
-			let mut ms = view.ms;
-			if keep_parts {
-				ms -= view.parts * self.profile.part_ms;
-			}
+			let ms = view.ms;
 			if ms > 1e-6 {
 				saving.views.insert(work.name.clone(), round_ms(ms));
 				if ms > saving.worst_ms {
@@ -137,7 +134,7 @@ impl Inputs<'_> {
 		(saving, why.scaled(1.0 / count).rounded())
 	}
 
-	/// A saving of draw calls per view.
+	/// A saving of draw calls of parts per view.
 	fn draws_saved(&self, per_view: &[f64]) -> Saving {
 		let mut saving = Saving::default();
 		for (work, &draws) in self.works.iter().zip(per_view) {
@@ -186,7 +183,7 @@ pub fn find(inputs: &Inputs) -> Vec<Finding> {
 	if inputs.profile.gpu_ms_per_unit.is_some() {
 		found.sort_by(|a, b| b.saving.mean_ms.total_cmp(&a.saving.mean_ms).then_with(|| a.id.cmp(&b.id)));
 	} else {
-		// Desktop GPU ms is uncalibrated: rank by combined share of the view's mean CPU ms and
+		// A desktop's ms holds no GPU time: rank by combined share of the view's mean CPU ms and
 		// mean gpuUnits so heavy GPU findings (fill, overdraw, local lights) are not hidden behind
 		// smaller CPU-only findings, without fabricating desktop GPU milliseconds.
 		let count = inputs.works.len().max(1) as f64;
@@ -217,7 +214,6 @@ pub fn find(inputs: &Inputs) -> Vec<Finding> {
 /// desktop). Grouped by the highest instance whose every part is unseen, hidden (Transparency 1, no
 /// shadow: they keep their collision, scripts and effects).
 fn unseen(inputs: &Inputs) -> Vec<Finding> {
-	let dom = &inputs.document.dom;
 	// per part instance: seen in some view
 	let mut seen: HashMap<Ref, bool> = HashMap::new();
 	for index in 0..inputs.scene.parts.len() {
@@ -282,26 +278,12 @@ fn unseen(inputs: &Inputs) -> Vec<Finding> {
 		};
 		groups.entry(key).or_default().push(referent);
 	}
+	let unseen = seen.iter().filter(|(_, shown)| !**shown).map(|(&referent, _)| referent);
+	let under = under_roots(groups.values().flatten().copied(), unseen, |referent| inputs.ids.info(referent).map(|info| info.0).unwrap_or_else(Ref::none));
 	let mut found = Vec::new();
 	for (key, roots) in groups {
-		let mut parts: HashSet<Ref> = HashSet::new();
-		let _ = dom;
-		for &root in &roots {
-			for (&referent, &shown) in &seen {
-				if shown {
-					continue;
-				}
-				let mut current = referent;
-				while !current.is_none() {
-					if current == root {
-						parts.insert(referent);
-						break;
-					}
-					current = inputs.ids.info(current).map(|info| info.0).unwrap_or_else(Ref::none);
-				}
-			}
-		}
-		let (saving, why) = inputs.saving_of(&parts, false);
+		let parts: HashSet<Ref> = roots.iter().flat_map(|root| under[root].iter().copied()).collect();
+		let (saving, why) = inputs.saving_of(&parts);
 		let mut targets: Vec<String> = roots.iter().map(|referent| inputs.id(*referent)).collect();
 		targets.sort();
 		found.push(Finding {
@@ -320,6 +302,22 @@ fn unseen(inputs: &Inputs) -> Vec<Finding> {
 		});
 	}
 	found
+}
+
+/// The `parts` at or under each of `roots`. Each part's ancestors are walked once, however many roots there are: a map can
+/// have thousands of both.
+fn under_roots(roots: impl Iterator<Item = Ref>, parts: impl Iterator<Item = Ref>, parent: impl Fn(Ref) -> Ref) -> HashMap<Ref, Vec<Ref>> {
+	let mut under: HashMap<Ref, Vec<Ref>> = roots.map(|root| (root, Vec::new())).collect();
+	for part in parts {
+		let mut current = part;
+		while !current.is_none() {
+			if let Some(parts) = under.get_mut(&current) {
+				parts.push(part);
+			}
+			current = parent(current);
+		}
+	}
+	under
 }
 
 /// See-through parts (Transparency above 0, or a SurfaceAppearance with alpha) by the blended fill
@@ -347,7 +345,7 @@ fn see_through(inputs: &Inputs) -> Vec<Finding> {
 	}
 	let mut found = Vec::new();
 	for (key, parts) in groups {
-		let (saving, why) = inputs.saving_of(&parts, false);
+		let (saving, why) = inputs.saving_of(&parts);
 		let mut targets: Vec<String> = parts.iter().map(|referent| inputs.id(*referent)).collect();
 		targets.sort();
 		let viewports = why.blended;
@@ -375,7 +373,7 @@ fn see_through(inputs: &Inputs) -> Vec<Finding> {
 				if !inputs.profile.desktop {
 					"blended layers are GPU work: on phones the frame pays it through the GPU waits (estimated weights)"
 				} else {
-					"blended layers are GPU work: desktop GPU ms is uncalibrated (gpuMs = null), so compare gpuUnits (estimated weights)"
+					"blended layers are GPU work: a desktop's ms holds no GPU time (gpuMs is one card's), so compare gpuUnits (estimated weights)"
 				}
 				.into(),
 			),
@@ -393,7 +391,7 @@ fn emitters(inputs: &Inputs) -> Vec<Finding> {
 			continue;
 		}
 		let Some(emitter) = inputs.analysis.emitters.get(&index) else { continue };
-		let referent = inputs.owners.item(inputs.scene, inputs.analysis, index);
+		let referent = inputs.owners.item(inputs.analysis, index);
 		if !referent.is_none() && emitter.emitter.rate > 0.0 {
 			rates.insert(referent, emitter.emitter.rate);
 		}
@@ -403,15 +401,16 @@ fn emitters(inputs: &Inputs) -> Vec<Finding> {
 	ordered.sort_by(|a, b| a.0.cmp(&b.0));
 	for (id, referent, rate) in ordered {
 		let one: HashSet<Ref> = [referent].into_iter().collect();
-		let (mut saving, why) = inputs.saving_of(&one, false);
+		let (mut saving, why) = inputs.saving_of(&one);
 		if why.blended <= 0.0 {
 			continue;
 		}
 		// the quality's rate cap (a phone's 100 a second): half of what it makes, not of its Rate
 		let made = rate.min(inputs.quality.max_rate);
 		let rate = ((made as f64) * 0.5 * 100.0).round() / 100.0;
-		// half the fill's GPU work, through the waits when calibrated; the draw stays
-		let half = |ms: f64, work: &Work| ((ms - work.draws * inputs.profile.draw_ms - work.triangles / 1000.0 * inputs.profile.kilo_triangle_ms) * 0.5).max(0.0);
+		// half the fill's GPU work, through the waits when calibrated; the draw and what an emitter costs with any particles stay
+		let stays = |work: &Work| work.draws * inputs.profile.draw_ms + work.emitters * inputs.profile.emitter_ms + work.triangles / 1000.0 * inputs.profile.kilo_triangle_ms;
+		let half = |ms: f64, work: &Work| ((ms - stays(work)) * 0.5).max(0.0);
 		let mut per_view = BTreeMap::new();
 		let mut total = 0.0;
 		let mut total_gpu = 0.0;
@@ -459,7 +458,7 @@ fn emitters(inputs: &Inputs) -> Vec<Finding> {
 				if !inputs.profile.desktop {
 					"particle fill is GPU work, priced through the waits (estimated weights)"
 				} else {
-					"particle fill is GPU work: desktop GPU ms is uncalibrated (gpuMs = null), so compare gpuUnits (estimated weights)"
+					"particle fill is GPU work: a desktop's ms holds no GPU time (gpuMs is one card's), so compare gpuUnits (estimated weights)"
 				}
 				.into(),
 			),
@@ -482,7 +481,7 @@ fn lights(inputs: &Inputs) -> Vec<Finding> {
 			dark.push(inputs.id(referent));
 		} else if inputs.quality.per_pixel_lights {
 			let one: HashSet<Ref> = [referent].into_iter().collect();
-			let (saving, why) = inputs.saving_of(&one, false);
+			let (saving, why) = inputs.saving_of(&one);
 			let id = inputs.id(referent);
 			found.push(Finding {
 				id: format!("light {id}"),
@@ -496,7 +495,7 @@ fn lights(inputs: &Inputs) -> Vec<Finding> {
 				edit: Edit::Set { targets: vec![id], classes: Vec::new(), properties: [("Enabled".to_string(), json!(false))].into_iter().collect() },
 				look: "changes",
 				basis: "attribution",
-				note: inputs.profile.desktop.then(|| "per-pixel local light shading is GPU work: desktop GPU ms is uncalibrated (gpuMs = null), so compare gpuUnits (estimated weights)".into()),
+				note: inputs.profile.desktop.then(|| "per-pixel local light shading is GPU work: a desktop's ms holds no GPU time (gpuMs is one card's), so compare gpuUnits (estimated weights)".into()),
 			});
 		}
 	}
@@ -525,7 +524,8 @@ fn lights(inputs: &Inputs) -> Vec<Finding> {
 fn by_geometry(analysis: &Analysis) -> BTreeMap<u32, BTreeMap<u32, Vec<usize>>> {
 	let mut groups: BTreeMap<u32, BTreeMap<u32, Vec<usize>>> = BTreeMap::new();
 	for (index, item) in analysis.items.iter().enumerate() {
-		if item.kind != Kind::Part || item.cluster != Cluster::Static || item.transparent || item.sorted {
+		// (a ForceField part is queued among the see-through things whatever its Transparency)
+		if item.kind != Kind::Part || item.cluster != Cluster::Static || item.transparent || item.queued > 0 {
 			continue;
 		}
 		if let (Some(geometry), Some(appearance)) = (item.geometry, item.appearance) {
@@ -612,7 +612,7 @@ fn duplicate_meshes(inputs: &Inputs) -> Vec<Finding> {
 					if let (Some(geometry), Some(appearance)) = (item.geometry, item.appearance)
 						&& geometries.contains_key(&geometry)
 						&& item.kind == Kind::Part
-						&& !item.sorted
+						&& item.queued == 0
 					{
 						by_appearance.entry(appearance).or_default().insert(geometry);
 					}
@@ -699,7 +699,7 @@ fn invisible_effects(inputs: &Inputs) -> Vec<Finding> {
 	for cost in inputs.costs {
 		for batch in cost.batches.iter().filter(|batch| batch.invisible) {
 			for &index in &batch.items {
-				let referent = inputs.owners.item(inputs.scene, inputs.analysis, index);
+				let referent = inputs.owners.item(inputs.analysis, index);
 				if !referent.is_none() && referents.insert(referent) {
 					targets.push(inputs.id(referent));
 				}
@@ -710,7 +710,7 @@ fn invisible_effects(inputs: &Inputs) -> Vec<Finding> {
 		return Vec::new();
 	}
 	targets.sort();
-	let (saving, why) = inputs.saving_of(&referents, false);
+	let (saving, why) = inputs.saving_of(&referents);
 	vec![Finding {
 		id: "invisible effects".into(),
 		rank: 0,
@@ -735,7 +735,7 @@ fn merges(inputs: &Inputs) -> Vec<Finding> {
 	let mut label_parents: HashMap<u32, HashSet<Ref>> = HashMap::new();
 	let mut parent_groups: BTreeMap<(String, u32), Vec<usize>> = BTreeMap::new();
 	for (index, item) in analysis.items.iter().enumerate() {
-		if item.kind != Kind::Part || item.cluster != Cluster::Static || item.transparent || item.sorted || item.lod.is_some() {
+		if item.kind != Kind::Part || item.cluster != Cluster::Static || item.transparent || item.queued > 0 || item.lod.is_some() {
 			continue;
 		}
 		let (Some(label), Some(appearance), Some(part)) = (item.label, item.appearance, item.part) else { continue };
@@ -845,4 +845,36 @@ fn shadows(inputs: &Inputs) -> Vec<Finding> {
 			.into(),
 		),
 	}]
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	/// The unseen parts of a map are found from each part up: with every part a root of its own, a walk of them all for each
+	/// root would take a thousand times the steps.
+	#[test]
+	fn parts_are_found_under_their_roots_in_one_walk() {
+		const LOOSE: usize = 1000;
+		let new = |count: usize| -> Vec<Ref> { (0..count).map(|_| Ref::new()).collect() };
+		let (workspace, model, folder) = (Ref::new(), Ref::new(), Ref::new());
+		let (loose, held, elsewhere) = (new(LOOSE), new(3), Ref::new());
+		let mut parents: HashMap<Ref, Ref> = [(model, workspace), (folder, model), (elsewhere, workspace)].into_iter().collect();
+		parents.extend(loose.iter().map(|&part| (part, workspace)));
+		// (one of the model's own, one in its folder, one under that)
+		parents.extend([(held[0], model), (held[1], folder), (held[2], held[1])]);
+
+		let steps = std::cell::Cell::new(0);
+		let parent = |referent: Ref| {
+			steps.set(steps.get() + 1);
+			parents.get(&referent).copied().unwrap_or_else(Ref::none)
+		};
+		let roots = loose.iter().copied().chain([model]);
+		let under = under_roots(roots, loose.iter().chain(&held).copied().chain([elsewhere]), parent);
+		assert_eq!(under.len(), LOOSE + 1);
+		assert!(loose.iter().all(|part| under[part] == [*part]));
+		assert_eq!(under[&model], held);
+		// each loose part and the workspace above it, the model's three (3, 4 and 5 deep) and the one under no root
+		assert_eq!(steps.get(), 2 * LOOSE + 3 + 4 + 5 + 2);
+	}
 }

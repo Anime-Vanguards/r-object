@@ -10,7 +10,7 @@ use super::camera::{Camera, CameraSpec};
 use super::documented_tests::{SIDE, Studio, daylight, lit, turned_clockwise};
 use super::particles::{Particle, ParticleVertex, quads, simulate};
 use super::recorded_scenes::Shot;
-use super::vfx_docs_tests::{at, colors, constant, numbers, play, tint};
+use super::vfx_docs_tests::{at, colors, constant, dark, numbers, play, rgb, tint};
 use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 use crate::scene::extract::extract;
 use crate::scene::playback::{Action, Emit, Motion, MotionKey, Playback};
@@ -77,12 +77,6 @@ fn edges(quad: &[ParticleVertex; 6]) -> (Vec3, Vec3) {
 	(top_right - top_left, top_left - bottom_left)
 }
 
-fn rgb(picture: &[u8], x: usize, y: usize) -> [i32; 3] {
-	[0, 1, 2].map(|channel| picture[(y * SIDE + x) * 4 + channel] as i32)
-}
-
-fn dark(_: &mut crate::scene::Environment) {}
-
 /// The scene with one particle, half a second into a life of 1, at the picture's middle.
 fn one(builder: InstanceBuilder, light: impl FnOnce(&mut crate::scene::Environment)) -> Scene {
 	let mut scene = lit(held(Affine3A::IDENTITY, None, builder.with_property("Rate", 0.0f32).with_property("Speed", both(0.0)).with_property("Lifetime", both(1.0))), light);
@@ -139,7 +133,9 @@ fn color_follows_each_particles_own_age() {
 	let mut emitter = emitter(None, jet().with_property("Rate", 0.0f32).with_property("Lifetime", both(4.0)).with_property("Color", colors(&[(0.0, Vec3::X), (1.0, Vec3::Z)])));
 	emitter.bursts = vec![(3.0, 1), (1.0, 1)];
 	let particles = simulate(&emitter);
-	assert!(particles[0].color.distance(Vec3::new(0.25, 0.0, 0.75)) < 1e-3 && particles[1].color.distance(Vec3::new(0.75, 0.0, 0.25)) < 1e-3, "{} and {}", particles[0].color, particles[1].color);
+	// 0.25 and 0.75 in whole 255ths, as a particle holds them
+	let (quarter, most) = (63.0 / 255.0, 191.0 / 255.0);
+	assert!(particles[0].color.distance(Vec3::new(quarter, 0.0, most)) < 1e-3 && particles[1].color.distance(Vec3::new(most, 0.0, quarter)) < 1e-3, "{} and {}", particles[0].color, particles[1].color);
 }
 
 /// ParticleEmitter.Color: "For example, if a particle spawned 2 seconds ago and has a 4 second lifetime, the color will be whatever is 50% of the way through the
@@ -147,7 +143,8 @@ fn color_follows_each_particles_own_age() {
 #[test]
 fn a_particle_half_way_has_the_color_half_way() {
 	let particle = half_way(jet().with_property("Color", colors(&[(0.0, Vec3::X), (1.0, Vec3::new(0.0, 1.0, 0.5))])));
-	assert!(particle.color.distance(Vec3::new(0.5, 0.5, 0.25)) < 1e-3, "{}", particle.color);
+	// 0.5 and 0.25 in whole 255ths, as a particle holds them
+	assert!(particle.color.distance(Vec3::new(127.0, 127.0, 63.0) / 255.0) < 1e-3, "{}", particle.color);
 	// and it is drawn as one of that colour all its life
 	let studio = Studio::new("particle-color-half");
 	let of = |color| seen_half_way(&studio, jet().with_property("Color", color), 0.0);
@@ -480,6 +477,47 @@ fn transparency_follows_each_particles_own_age() {
 	emitter.bursts = vec![(3.0, 1), (1.0, 1)];
 	let particles = simulate(&emitter);
 	assert!((particles[0].opacity - 0.25).abs() < 0.005 && (particles[1].opacity - 0.75).abs() < 0.005, "{} and {}", particles[0].opacity, particles[1].opacity);
+}
+
+/// Particle emitters guide: "Splash particles aren't stretched like falling rain, so they usually need a custom texture and a transparency
+/// sequence that makes each splash appear to dissipate." A particle with an image of its own and no Squash is as wide as tall, and one
+/// whose Transparency runs from 0 to 1 fades into what is behind it by Roblox's levels: over a background of 185, 201 and 211 of 255 a
+/// white one shows 214, 218 and 220 at Transparency 0.3, then 199, 209 and 215 at 0.7, and 187.6, 202 and 212 at 0.95. Recordings: the
+/// scene board's particles/transparency-0.3, -0.7 and -0.95 (keys 75d6efb84e6a420d7f7502cd, 1a9d33a7fe9c230766a123cd and
+/// 392d2fe379e38513da6313a1), both takes of each alike.
+#[test]
+fn a_splash_keeps_its_shape_and_dissipates() {
+	const RECORDED: [(f32, [f32; 3]); 3] = [(0.3, [214.0, 218.0, 220.0]), (0.7, [199.0, 209.0, 215.0]), (0.95, [187.6, 202.0, 212.0])];
+	let studio = Studio::new("particle-splash");
+	let own = studio.flat("splash", [255; 4]);
+	// a splash `age` of the way through its life, over a gray background
+	let splash = |age: f32, background: f32| {
+		let builder = jet().with_property("Texture", own.clone()).with_property("Transparency", numbers(&[(0.0, 0.0), (1.0, 1.0)])).with_property("LightInfluence", 0.0f32);
+		let mut scene = one(builder, dark);
+		scene.particles[0].bursts = vec![(age, 1)];
+		studio.picture(&scene, background)
+	};
+	let black = splash(0.3, 0.0);
+	let (wide, tall) = ((0..SIDE).filter(|&x| rgb(&black, x, 48)[0] > 20).count(), (0..SIDE).filter(|&y| rgb(&black, 48, y)[0] > 20).count());
+	assert!(wide > 10 && wide.abs_diff(tall) <= 1, "{wide} x {tall} pixels");
+	for (channel, behind) in [185, 201, 211].into_iter().enumerate() {
+		// the background drawn at this level
+		let (mut low, mut high) = (0.0f32, 4.0f32);
+		for _ in 0..16 {
+			let middle = (low + high) / 2.0;
+			if rgb(&splash(0.95, middle), 48, 4)[0] < behind {
+				low = middle;
+			} else {
+				high = middle;
+			}
+		}
+		for (transparency, levels) in RECORDED {
+			let picture = splash(transparency, high);
+			assert_eq!(rgb(&picture, 48, 4)[0], behind);
+			let level = rgb(&picture, 48, 48)[0] as f32;
+			assert!((level - levels[channel]).abs() <= 1.5, "Transparency {transparency} over {behind}: {level}, Roblox {}", levels[channel]);
+		}
+	}
 }
 
 /// ParticleEmitter.Transparency: "In terms of rendering, a value of 0 is completely visible (opaque)"; at 1 a particle is "not rendered at all".
@@ -994,7 +1032,7 @@ fn clear_removes_every_particle() {
 
 // The place holds the emitters frozen at TimeScale 0. Replay all eighteen bursts at birth,
 // including the eight shape cells and the smaller Squash burst, then clear only the last cell.
-fn particle_audit(clear: bool) -> Playback {
+pub(super) fn particle_audit(clear: bool) -> Playback {
 	let mut actions = Vec::new();
 	for cell in 1..=18 {
 		let part = if cell == 1 { "Part".to_owned() } else { format!("Part~{cell}") };
@@ -1017,7 +1055,6 @@ fn particle_audit(clear: bool) -> Playback {
 /// Studio 0.751.0.7511587, studio-automation 3d-draw/audit-particles/2026-12-18-144153-0c6a17, three takes alike.
 /// Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: after Clear the floor at [1440, 1022] reads [32.0, 41.9, 61.0], Studio [35.0, 44.0, 63.5]"]
 fn clear_removes_the_burst_in_the_recorded_picture() {
 	static CLEARED: Shot = Shot::installed("audit-particles", [0.0, 44.386, 52.898], [0.0; 3], 50.0).with_playback(|| particle_audit(true));
 	let points = [
@@ -1187,11 +1224,7 @@ fn a_custom_layout_has_its_own_grid() {
 #[test]
 fn the_layout_divides_the_texture() {
 	let studio = Studio::new("flipbook-layout");
-	// a 2 x 2 sheet of red, green, blue and white
-	let sheet: Vec<[u8; 4]> = (0..256).map(|index| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 255]][(index / 128) * 2 + (index % 16) / 8]).collect();
-	let sheet = studio.image("sheet", 16, &sheet);
-	let picture = |grid: u32| studio.picture(&one(layout(grid).with_property("Texture", sheet.clone()).with_property("LightInfluence", 0.0f32).with_property("FlipbookFramerate", both(0.0)), dark), 0.0);
-	let (whole, first) = (picture(0), picture(1));
+	let (whole, first) = (sheet_picture(&studio, 0, &[]), sheet_picture(&studio, 1, &[]));
 	let corners = [(40, 40), (56, 40), (40, 56), (56, 56)];
 	let colors = |picture: &[u8]| corners.map(|(x, y)| rgb(picture, x, y).map(|channel| channel > 100));
 	assert_eq!(colors(&whole), [[true, false, false], [false, true, false], [false, false, true], [true, true, true]]);
@@ -1207,7 +1240,7 @@ fn flipbook_size_x_is_the_columns() {
 	}
 }
 
-/// Pictures of a particle with a sheet of four colours, its first frame still, for a layout and the custom sizes set on it.
+/// Pictures of a particle with a 2 x 2 sheet of red, green, blue and white, its first frame still, for a layout and the custom sizes set on it.
 fn sheet_picture(studio: &Studio, grid: u32, sizes: &[(&str, i32)]) -> Vec<u8> {
 	let sheet: Vec<[u8; 4]> = (0..256).map(|index| [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255; 4]][(index % 16) / 8 + 2 * (index / 128)]).collect();
 	let mut builder = layout(grid).with_property("Texture", studio.image("sheet", 16, &sheet)).with_property("LightInfluence", 0.0f32).with_property("FlipbookFramerate", both(0.0));
@@ -1542,7 +1575,8 @@ fn a_volume_emits_from_its_inside() {
 	}
 }
 
-/// ParticleEmitterShapeStyle.Surface: "Particles only emit from the outside of the shape."
+/// ParticleEmitterShapeStyle.Surface: "Particles only emit from the outside of the shape."; ParticleEmitter.ShapeStyle: "Sets particle emission
+/// to either volumetric or surface-only emission."
 #[test]
 fn a_surface_emits_from_its_outside() {
 	let style = |kind: u32| starts(shape(kind).with_property("ShapeStyle", Enum::from_u32(1)));
@@ -1551,13 +1585,6 @@ fn a_surface_emits_from_its_outside() {
 	let cylinder = style(2);
 	let axis = cylinder_axis(&cylinder);
 	assert!(cylinder.iter().all(|(point, _)| (off(axis, *point) - 2.0).abs() < 1e-3), "a cylinder's");
-}
-
-/// ParticleEmitter.ShapeStyle: "Sets particle emission to either volumetric or surface-only emission."
-#[test]
-fn shape_style_empties_the_inside() {
-	let inside = |style: u32| starts(shape(1).with_property("ShapeStyle", Enum::from_u32(style))).iter().filter(|(point, _)| point.length() < 1.8).count();
-	assert!(inside(0) > 500 && inside(1) == 0, "{} and {}", inside(0), inside(1));
 }
 
 /// ParticleEmitter.ShapePartial: "For cylinders, it specifies the top radius proportion. A value of 0 means the top of the cylinder has zero
@@ -1817,6 +1844,44 @@ fn a_switched_off_smoke_is_gone_after_its_puffs_lives() {
 	assert!(!left("Smoke", longest - 1.0).is_empty() && left("Smoke", longest + 0.1).is_empty());
 }
 
+/// What a Smoke covers in its first 3 s: 40 Smokes of Size 1 and Opacity 0.1 hid 1.04, 5.90 and 16.24 studs² of a wall each 1, 2 and 3 s after they were switched on
+/// (RiseVelocity 0; simulator recordings, Roblox Studio 0.751). Their first puff leaves a seventh of a second in, then seven a second,
+/// each on the first of the 60 steps a second that has reached its moment (scene::playback EMISSION_STEP): the first one after 9 of them.
+/// Puffs over each other hide a little less than their sum here, so the shares agree to a tenth. The test goes by how much more a Smoke covers a
+/// second later, which its Opacity doesn't change in that sum.
+#[test]
+fn a_new_smoke_covers_as_much_as_in_studio() {
+	let puffs = |time: f32| all(&effect_at(InstanceBuilder::new("Smoke").with_property("Opacity", 1.0f32), Vec::new(), Some(time)));
+	let cover = |time: f32| puffs(time).iter().map(|puff| (2.0 * puff.size).powi(2) * puff.opacity).sum::<f32>();
+	assert!(puffs(0.13).is_empty(), "none is out yet");
+	let first = puffs(0.2);
+	assert!(first.len() == 1 && (first[0].age - (0.2 - 9.0 / 60.0)).abs() < 1e-3 && (first[0].size - (1.0 + 2.0 * first[0].age)).abs() < 1e-3, "{} puffs, the first {} s old and {} wide", first.len(), first[0].age, 2.0 * first[0].size);
+	let (second, third) = (cover(2.0) / cover(1.0), cover(3.0) / cover(2.0));
+	assert!((second / (5.90 / 1.04) - 1.0).abs() < 0.1 && (third / (16.24 / 5.90) - 1.0).abs() < 0.1, "{second} and {third} times as much a second later, recorded 5.67 and 2.75");
+}
+
+/// A Smoke's puffs drift along the world's +Z as they age, not across it or up, whichever way their part is turned, and a Fire's flames don't: 87 puffs
+/// (RiseVelocity 0 and 1, Size 1, no wind) seen from the side lay 0.58, 0.80 and 1.98 studs that way at 1.79, 2.39 and 3.32 s, with standard errors of 0.11,
+/// 0.22 and 0.11 (simulator recordings, Roblox Studio 0.751). Within two of them here.
+#[test]
+fn a_smokes_puffs_drift_along_the_worlds_z() {
+	let mean = |class: &str, turn: f32, age: f32| {
+		let builder = InstanceBuilder::new(class);
+		let builder = if class == "Smoke" { builder.with_property("RiseVelocity", 0.0f32) } else { builder };
+		let emitters = extract(&held(Affine3A::from_rotation_y(turn.to_radians()), Some(Vec3::ONE), builder).into_document()).particles;
+		let puffs = burst(emitters.into_iter().next().expect("an emitter"), age, 4000);
+		puffs.iter().map(|puff| puff.position).sum::<Vec3>() / puffs.len() as f32
+	};
+	for turn in [0.0, 90.0, 200.0] {
+		for (age, way, error) in [(1.79, 0.58, 0.11), (2.39, 0.80, 0.22), (3.32, 1.98, 0.11)] {
+			let at = mean("Smoke", turn, age);
+			assert!((at.z - way).abs() < 2.0 * error && at.x.abs() < 0.05 && at.y.abs() < 0.05, "{at} at {age} s, the part turned {turn} degrees");
+		}
+	}
+	let flames = mean("Fire", 90.0, 0.9);
+	assert!(flames.x.abs() < 0.05 && flames.z.abs() < 0.05, "{flames}");
+}
+
 /// The most opaque a smoke's puffs get at an Opacity.
 fn puff_opacity(opacity: f32) -> f32 {
 	all(&effect(InstanceBuilder::new("Smoke").with_property("Opacity", opacity))).iter().map(|particle| particle.opacity).fold(0.0, f32::max)
@@ -1837,25 +1902,35 @@ fn a_smokes_opacity_is_no_transparency() {
 }
 
 /// Smoke.Opacity: "The texture that Roblox uses for Smoke particles is partially transparent, so setting this property to 1 still yields
-/// transparency in rendered smoke.": one black puff at Opacity 1 darkens a white background and lets some of it through everywhere.
+/// transparency in rendered smoke.": one black puff at Opacity 1 darkens a white background and lets some of it through everywhere (the
+/// first puffs of 40 Smokes hide at most a third of the wall behind them: simulator recordings, Roblox Studio 0.751).
 #[test]
-#[ignore = "pending Studio recording smoke-first-puff: one puff lets light through by the docs alone; the recorded clouds overlap to black"]
 fn smoke_at_an_opacity_of_1_still_lets_light_through() {
-	let studio = Studio::new("smoke-opaque");
+	check_puff(Studio::new("smoke-opaque"));
+	check_puff(Studio::without_an_install("smoke-opaque-own"));
+}
+
+fn check_puff(studio: Studio) {
 	let mut scene = lit(held(Affine3A::IDENTITY, None, InstanceBuilder::new("Smoke").with_property("Opacity", 1.0f32).with_property("RiseVelocity", 0.0f32).with_property("Color", Color3::new(0.0, 0.0, 0.0))), dark);
 	(scene.particles[0].bursts, scene.particles[0].enabled) = (vec![(2.0, 1)], false);
 	assert!(simulate(&scene.particles[0])[0].opacity > 0.99, "the puff itself is opaque");
-	let reds: Vec<u8> = studio.picture(&scene, 1.0).iter().step_by(4).copied().collect();
-	let (least, most) = (reds.iter().min().expect("pixels"), reds.iter().max().expect("pixels"));
-	assert!(*least > 5 && *least < 160 && *most > 200, "from {least} to {most}");
+	let reds = |scene: &Scene| -> Vec<u8> { studio.picture(scene, 1.0).iter().step_by(4).copied().collect() };
+	let drawn = reds(&scene);
+	scene.particles.clear();
+	let wall = reds(&scene)[0];
+	// the share of the wall's level that the puff takes, where it takes the most
+	let hidden = 1.0 - f32::from(*drawn.iter().min().expect("pixels")) / f32::from(wall);
+	assert!((0.2..0.35).contains(&hidden), "{hidden} of the wall's {wall} hidden");
+	assert_eq!(drawn.iter().max(), Some(&wall), "nothing is brighter than the wall, which shows beside the puff");
 }
 
 /// Smoke.RiseVelocity: "determines how fast the smoke particles move during their lifetime. [...] Negative values will cause particles to emit in the
 /// bottom (-Y) direction of the parent BasePart."
 #[test]
 fn rise_velocity_is_how_fast_smoke_rises() {
-	let rise = |velocity: f32| mean(&burst(effect(InstanceBuilder::new("Smoke").with_property("RiseVelocity", velocity)).remove(0), 1.0, 200), |particle| particle.moved.y);
-	let seen = [-10.0, -2.0, 0.0, 2.0, 10.0].map(rise);
+	let height = |velocity: f32, age: f32| mean(&burst(effect(InstanceBuilder::new("Smoke").with_property("RiseVelocity", velocity)).remove(0), age, 200), |particle| particle.position.y);
+	// (from where the same puffs were born, all over the part)
+	let seen = [-10.0, -2.0, 0.0, 2.0, 10.0].map(|velocity| height(velocity, 1.0) - height(velocity, 0.0));
 	assert!(seen[2].abs() < 1e-3 && seen[3] > 1.0 && seen[4] > 4.0 * seen[3] && (seen[1] + seen[3]).abs() < 0.05 && seen[0] < 4.0 * seen[1], "{seen:?}");
 }
 
@@ -1954,10 +2029,14 @@ fn sparkles_emit_part_of_their_light() {
 #[test]
 fn sparkle_color_tints_the_sparkles() {
 	let of = |color: [f32; 3]| effect(InstanceBuilder::new("Sparkles").with_property("SparkleColor", Color3::new(color[0], color[1], color[2])));
-	let (red, blue) = (of([1.0, 0.0, 0.0]), of([0.0, 0.0, 1.0]));
-	let largest = |emitters: &[ParticleEmitter]| simulate(emitters.iter().max_by(|a, b| widest(a).total_cmp(&widest(b))).expect("sparkles"));
-	assert!(largest(&red).iter().all(|particle| particle.color.x > 0.5 && particle.color.y == 0.0 && particle.color.z == 0.0));
-	assert!(largest(&blue).iter().all(|particle| particle.color.z > 0.5 && particle.color.x == 0.0 && particle.color.y == 0.0));
+	let largest = |emitters: Vec<ParticleEmitter>| simulate(emitters.iter().max_by(|a, b| widest(a).total_cmp(&widest(b))).expect("sparkles"));
+	let white = largest(of([1.0; 3]));
+	// each star the white one's colour at its age, times the SparkleColor
+	for tint in [Vec3::X, Vec3::Z] {
+		let tinted = largest(of(tint.to_array()));
+		assert_eq!(tinted.len(), white.len());
+		assert!(tinted.iter().zip(&white).all(|(particle, white)| particle.color == white.color * tint && particle.color.max_element() > 0.0));
+	}
 }
 
 /// An Explosion's particles a tenth of a second after it went off, its Holder moved to `holder`.
@@ -1970,14 +2049,31 @@ fn same(a: &[Particle], b: &[Particle]) -> bool {
 	!a.is_empty() && a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.position == b.position && a.size == b.size && a.opacity == b.opacity && a.color == b.color)
 }
 
-/// Explosion.BlastRadius: "The size of the Explosion's visual effect is the same regardless of BlastRadius (even if BlastRadius is 0)."
+/// An Explosion's smoke draws over its fireball, though it is the larger of the two and emitters at one place draw the smaller over the
+/// larger (recording expl-1 of 2026-12-24, studio-automation, Studio 0.751: the black smoke takes the fireball's light from 9 frames on).
 #[test]
-fn an_explosion_looks_the_same_at_a_blast_radius_of_0() {
-	let of = |radius: f32| blast(InstanceBuilder::new("Explosion").with_property("BlastRadius", radius), Vec3::ZERO);
-	assert!(same(&of(0.0), &of(4.0)));
+fn an_explosions_smoke_covers_its_fireball() {
+	let studio = Studio::new("explosion-order");
+	let white = studio.flat("white", [255; 4]);
+	let mut scene = lit(held(Affine3A::IDENTITY, Some(Vec3::ONE), InstanceBuilder::new("Explosion")), dark);
+	// one still square of each at the picture's middle
+	scene.particles.retain(|emitter| emitter.path.ends_with("#fireball") || emitter.path.ends_with("#smoke"));
+	for (emitter, (size, color)) in scene.particles.iter_mut().zip([(1.0f32, Vec3::ONE), (2.0, Vec3::ZERO)]) {
+		(emitter.bursts, emitter.enabled, emitter.emit_count) = (vec![(0.5, 1)], false, None);
+		(emitter.size, emitter.speed, emitter.lifetime) = (Vec3::ZERO, (0.0, 0.0), (1.0, 1.0));
+		emitter.size_keys = vec![(0.0, size, 0.0), (1.0, size, 0.0)];
+		emitter.transparency = vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)];
+		(emitter.color, emitter.brightness, emitter.light_emission) = (vec![(0.0, color)], 1.0, 0.0);
+		emitter.texture = Some(white.as_str().to_string());
+	}
+	let middle = |scene: &Scene| rgb(&studio.picture(scene, 0.5), 48, 48)[0];
+	assert!(middle(&scene) <= 1, "the smoke hides the fireball");
+	scene.particles.truncate(1);
+	assert!(middle(&scene) > 200, "the fireball alone");
 }
 
-/// Explosion.BlastRadius: "This property accepts any value between 0 and 100.", and an explosion looks the same at each.
+/// Explosion.BlastRadius: "The size of the Explosion's visual effect is the same regardless of BlastRadius (even if BlastRadius is 0).",
+/// and "This property accepts any value between 0 and 100."
 #[test]
 fn an_explosion_takes_any_radius_to_100() {
 	let of = |radius: f32| blast(InstanceBuilder::new("Explosion").with_property("BlastRadius", radius), Vec3::ZERO);

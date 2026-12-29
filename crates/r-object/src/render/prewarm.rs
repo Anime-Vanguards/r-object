@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Instant;
+use web_time::Instant;
 
 use glam::Vec3;
 use parking_lot::Mutex;
@@ -26,7 +26,7 @@ use super::resources::{DecalFaces, GpuTexture, TextureUse};
 use super::texture_files;
 use super::texture_pack::{self, TexturePack};
 use super::texels;
-use super::{HEAD_MESH, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, ViewRequest, WANG_INDEX};
+use super::{MeshVariant, SKY_CUBE_TEXELS, SKY_LIGHT_TEXELS, ViewRequest, WANG_INDEX};
 
 /// Cap on pre-opened `.tex` file handles retained in a standby [`CpuPrewarm`].
 const MAX_PREWARMED_TEXTURES: usize = 1024;
@@ -56,33 +56,6 @@ pub fn compress_enabled() -> bool {
 	std::env::var("R_OBJECT_PREWARM_COMPRESS").as_deref() != Ok("0")
 }
 
-/// Block-compresses `bytes` with LZ4 (no size prefix; callers track `bytes.len()`).
-pub fn lz4_compress(bytes: &[u8]) -> Vec<u8> {
-	lz4_flex::block::compress(bytes)
-}
-
-/// Decompresses an LZ4 block produced by [`lz4_compress`] into a `Vec<u8>` of `expected_len` bytes.
-pub fn lz4_decompress(compressed: &[u8], expected_len: usize) -> Option<Vec<u8>> {
-	let mut out = vec![0u8; expected_len];
-	let written = lz4_flex::block::decompress_into(compressed, &mut out).ok()?;
-	(written == expected_len).then_some(out)
-}
-
-/// Compresses `bytes` with zstd (level 3) for dense parked standby storage.
-pub fn zstd_compress(bytes: &[u8]) -> Option<Vec<u8>> {
-	zstd::bulk::compress(bytes, 3).ok()
-}
-
-/// Decompresses a zstd block produced by [`zstd_compress`] into a `Vec<u8>` of `expected_len` bytes.
-pub fn zstd_decompress(compressed: &[u8], expected_len: usize) -> Option<Vec<u8>> {
-	if expected_len == 0 {
-		return Some(Vec::new());
-	}
-	let mut out = vec![0u8; expected_len];
-	let written = zstd::bulk::decompress_to_buffer(compressed, &mut out).ok()?;
-	(written == expected_len).then_some(out)
-}
-
 /// Summary of what [`CpuPrewarm::build`] prepared without creating a GPU device.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CpuPrewarmStats {
@@ -94,7 +67,8 @@ pub struct CpuPrewarmStats {
 	pub build_ms: f64,
 }
 
-pub(super) enum PrewarmedMeshData {
+#[doc(hidden)]
+pub enum PrewarmedMeshData {
 	Raw(CpuMesh),
 	Compressed {
 		vertex_count: usize,
@@ -149,25 +123,10 @@ impl PrewarmedMeshData {
 			}
 		}
 	}
-
-	fn decompress_in_place(&mut self) {
-		if matches!(self, Self::Compressed { .. }) {
-			let owned = std::mem::replace(
-				self,
-				Self::Raw(CpuMesh {
-					vertices: Vec::new(),
-					indices: Vec::new(),
-					lods: Vec::new(),
-					bounds: (Vec3::ZERO, Vec3::ZERO),
-					high_quality: 0,
-				}),
-			);
-			*self = Self::Raw(owned.into_cpu());
-		}
-	}
 }
 
-pub(super) struct StoredPrewarmedMesh {
+#[doc(hidden)]
+pub struct StoredPrewarmedMesh {
 	pub data: PrewarmedMeshData,
 	pub hollow: (Vec3, f32),
 	pub shadow_clusters: Arc<[(Vec3, Vec3)]>,
@@ -176,7 +135,8 @@ pub(super) struct StoredPrewarmedMesh {
 	pub lod0_distinct: u32,
 }
 
-pub(super) struct PrewarmedMesh {
+#[doc(hidden)]
+pub struct PrewarmedMesh {
 	pub cpu: CpuMesh,
 	pub hollow: (Vec3, f32),
 	pub shadow_clusters: Arc<[(Vec3, Vec3)]>,
@@ -185,36 +145,30 @@ pub(super) struct PrewarmedMesh {
 	pub lod0_distinct: u32,
 }
 
-pub(super) enum PrewarmedSkyImages {
+#[doc(hidden)]
+pub enum PrewarmedSkyImages {
 	Blocks {
 		blocks: Vec<Vec<Vec<u8>>>,
 		size: u32,
-		/// the default sky's own images (SkyImages::seamless)
-		seamless: bool,
 	},
 	CompressedBlocks {
 		blocks: Vec<Vec<(usize, Vec<u8>)>>,
 		size: u32,
-		/// the default sky's own images (SkyImages::seamless)
-		seamless: bool,
 	},
 	Rgba {
 		levels: Vec<Vec<Vec<u8>>>,
 		width: u32,
 		height: u32,
-		/// the default sky's own images (SkyImages::seamless)
-		seamless: bool,
 	},
 	CompressedRgba {
 		levels: Vec<Vec<(usize, Vec<u8>)>>,
 		width: u32,
 		height: u32,
-		/// the default sky's own images (SkyImages::seamless)
-		seamless: bool,
 	},
 }
 
-pub(super) enum PrewarmedHalves {
+#[doc(hidden)]
+pub enum PrewarmedHalves {
 	Raw(Vec<u16>),
 	Compressed {
 		len: usize,
@@ -233,7 +187,8 @@ impl PrewarmedHalves {
 		Self::Raw(raw)
 	}
 
-	pub(super) fn into_raw(self) -> Vec<u16> {
+	#[doc(hidden)]
+	pub fn into_raw(self) -> Vec<u16> {
 		match self {
 			Self::Raw(v) => v,
 			Self::Compressed { len, bytes } => {
@@ -261,7 +216,8 @@ impl PrewarmedHalves {
 	}
 }
 
-pub(super) struct PrewarmedEnvironment {
+#[doc(hidden)]
+pub struct PrewarmedEnvironment {
 	pub sky_size: u32,
 	pub sky_halves: PrewarmedHalves,
 	pub specular_size: u32,
@@ -271,13 +227,15 @@ pub(super) struct PrewarmedEnvironment {
 	pub rotation: glam::Mat3,
 	pub tint: Option<(Vec3, Vec3)>,
 	pub atmosphere: Option<environment::AtmosphereParams>,
-	pub sh: [Vec3; 9],
+	/// SkyImages::see_through
+	pub see_through: u32,
 	pub cube: [Vec3; 6],
 	pub haze: Option<[Vec3; 6]>,
 }
 
 impl PrewarmedEnvironment {
-	pub(super) fn decompress_in_place(&mut self) {
+	#[doc(hidden)]
+	pub fn decompress_in_place(&mut self) {
 		self.sky_halves.decompress_in_place();
 		for (_, h) in &mut self.specular_levels {
 			h.decompress_in_place();
@@ -289,7 +247,7 @@ impl PrewarmedEnvironment {
 		}
 		if let Some(img) = self.images.take() {
 			let decoded = match img {
-				PrewarmedSkyImages::CompressedRgba { levels, width, height, seamless } => {
+				PrewarmedSkyImages::CompressedRgba { levels, width, height } => {
 					let raw: Vec<Vec<Vec<u8>>> = levels
 						.par_iter()
 						.map(|face| {
@@ -304,9 +262,9 @@ impl PrewarmedEnvironment {
 								.collect()
 						})
 						.collect();
-					PrewarmedSkyImages::Rgba { levels: raw, width, height, seamless }
+					PrewarmedSkyImages::Rgba { levels: raw, width, height }
 				}
-				PrewarmedSkyImages::CompressedBlocks { blocks, size, seamless } => {
+				PrewarmedSkyImages::CompressedBlocks { blocks, size } => {
 					let raw: Vec<Vec<Vec<u8>>> = blocks
 						.par_iter()
 						.map(|face| {
@@ -321,7 +279,7 @@ impl PrewarmedEnvironment {
 								.collect()
 						})
 						.collect();
-					PrewarmedSkyImages::Blocks { blocks: raw, size, seamless }
+					PrewarmedSkyImages::Blocks { blocks: raw, size }
 				}
 				other => other,
 			};
@@ -333,12 +291,18 @@ impl PrewarmedEnvironment {
 /// CPU-only resources prepared ahead of [`super::gpu::Gpu`] creation and consumed on wake by
 /// [`super::Renderer::new_with_prewarm`]. Holds zero `wgpu` objects and zero VRAM.
 pub struct CpuPrewarm {
-	pub(super) supports_bc: bool,
-	pub(super) wang_index: Option<r_object_image::Image>,
-	pub(super) packs: Mutex<HashMap<String, TexturePack>>,
-	pub(super) textures: Mutex<HashMap<(String, TextureUse), GpuTexture>>,
-	pub(super) meshes: Mutex<HashMap<String, StoredPrewarmedMesh>>,
-	pub(super) light_grid: Mutex<Option<(Vec<u8>, lightgrid::GridState)>>,
+	#[doc(hidden)]
+	pub supports_bc: bool,
+	#[doc(hidden)]
+	pub wang_index: Option<r_object_image::Image>,
+	#[doc(hidden)]
+	pub packs: Mutex<HashMap<String, TexturePack>>,
+	#[doc(hidden)]
+	pub textures: Mutex<HashMap<(String, TextureUse), GpuTexture>>,
+	#[doc(hidden)]
+	pub meshes: Mutex<HashMap<String, StoredPrewarmedMesh>>,
+	#[doc(hidden)]
+	pub light_grid: Mutex<Option<(Vec<u8>, lightgrid::GridState)>>,
 	pub(super) environment: Mutex<Option<(String, PrewarmedEnvironment)>>,
 	pub(super) stats: CpuPrewarmStats,
 }
@@ -379,7 +343,7 @@ impl CpuPrewarm {
 		let wang_index = assets
 			.fetch(WANG_INDEX)
 			.ok()
-			.and_then(|fetched| r_object_image::decode(&fetched.bytes).ok())
+			.and_then(|fetched| r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).ok())
 			.map(|image| r_object_image::to_rgba8(&image));
 
 		// 2. Collect unique remote mesh / union descriptors.
@@ -401,8 +365,8 @@ impl CpuPrewarm {
 						mesh_uris.insert(uri.clone());
 					}
 				}
-				Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, .. } => {
-					mesh_uris.insert(HEAD_MESH.to_string());
+				Geometry::Special { mesh_type: crate::scene::extract::mesh_type::HEAD, scale, .. } => {
+					mesh_uris.insert(super::head_mesh(part, *scale).0.into_owned());
 				}
 				Geometry::Union { asset, mesh_data, smoothing, .. } => {
 					if let Some(data) = mesh_data {
@@ -463,7 +427,7 @@ impl CpuPrewarm {
 		// 5. Collect unique remote (cache_key, TextureUse) pairs and pre-open + OS-cache their `.tex` files.
 		let mut tex_keys: HashSet<(String, TextureUse)> = HashSet::new();
 		let push_tex = |set: &mut HashSet<(String, TextureUse)>, uri: String, usage: TextureUse| {
-			if !uri.is_empty() && !super::names_local_file(&uri) && texture_files::cacheable(&uri) {
+			if !uri.is_empty() && !super::names_local_file(&uri) && texture_files::cacheable(&uri) && !super::downloads::is_supplied(assets, &uri) {
 				set.insert((uri, usage));
 			}
 		};
@@ -475,16 +439,22 @@ impl CpuPrewarm {
 				}
 			}
 		}
+		for uri in crate::scene::terrain::all_ripple_maps(scene) {
+			push_tex(&mut tex_keys, uri, TextureUse::Color);
+		}
 		for part in &scene.parts {
 			if let Some(sa) = &part.surface_appearance {
-				for (opt, usage) in [
-					(&sa.color_map, TextureUse::Color),
-					(&sa.normal_map, TextureUse::Normal),
-					(&sa.metalness_map, TextureUse::Scalar),
-					(&sa.roughness_map, TextureUse::Scalar),
+				// (its normal map and its roughness map as `part_material` keys them, and the roughness map alone for its average, as a material's below)
+				let roughness = sa.roughness_map.as_deref().map(|map| texels::appearance_rough_key(sa.normal_map.as_deref(), map));
+				for (map, usage) in [
+					(sa.color_map.clone(), TextureUse::Color),
+					(sa.normal_map.as_deref().map(texels::material_key), TextureUse::Normal),
+					(sa.metalness_map.clone(), TextureUse::Scalar),
+					(roughness, TextureUse::Scalar),
+					(sa.roughness_map.clone(), TextureUse::Scalar),
 				] {
-					if let Some(uri) = opt {
-						push_tex(&mut tex_keys, uri.to_string(), usage);
+					if let Some(key) = map {
+						push_tex(&mut tex_keys, key, usage);
 					}
 				}
 				if let Some(mask) = &sa.emissive_mask {
@@ -492,26 +462,47 @@ impl CpuPrewarm {
 				}
 			}
 			if let Some(tex) = &part.texture {
-				push_tex(&mut tex_keys, tex.to_string(), TextureUse::Color);
+				push_tex(&mut tex_keys, texels::image_key(tex), TextureUse::Color);
 			}
-			if let Some(textures) = materials::built_in_textures(part.material, scene.materials.use_2022) {
-				for (map, usage) in textures.maps.into_iter().zip([TextureUse::Color, TextureUse::Normal, TextureUse::Scalar, TextureUse::Scalar]) {
-					if let Some(id) = map {
-						push_tex(&mut tex_keys, format!("rbxassetid://{id}"), usage);
+			if let Some(textures) = materials::part_textures(&part.class, part.material, &part.material_variant, scene.materials.use_2022) {
+				let [color, normal, metalness, roughness] = textures.read(materials::glows(&part.class, part.material)).map(|map| map.map(|id| format!("rbxassetid://{id}")));
+				// (its average is read by its own key, for surfaces lit by vertex and images on the part)
+				let plain_roughness = roughness.clone();
+				let maps_that_glow = color.as_deref().zip(roughness.as_deref()).filter(|_| materials::glows(&part.class, part.material));
+				let glow = maps_that_glow.map(|(color, roughness)| texels::lava_key(color, roughness));
+				let roughness = roughness.map(|map| texels::rough_key(normal.as_deref(), metalness.as_deref(), &map));
+				let use_2022 = materials::shows_2022(&part.class, scene.materials.use_2022);
+				let color = color.map(|map| texels::color_key(&map, materials::older_colors(part.material, use_2022)));
+				let normal = normal.as_deref().map(texels::material_key);
+				for (map, usage) in [
+					(color, TextureUse::Color),
+					(normal, TextureUse::Normal),
+					(metalness, TextureUse::Scalar),
+					(roughness, TextureUse::Scalar),
+					(plain_roughness, TextureUse::Scalar),
+					(glow, TextureUse::Color),
+				] {
+					if let Some(key) = map {
+						push_tex(&mut tex_keys, key, usage);
 					}
 				}
 			}
 			for decal in &part.decals {
 				if !decal.texture.is_empty() {
-					push_tex(&mut tex_keys, decal.texture.to_string(), TextureUse::Color);
+					push_tex(&mut tex_keys, texels::image_key(&decal.texture), TextureUse::Color);
 				}
 			}
 			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
 				if let Some(uri) = &variant.color_map {
-					push_tex(&mut tex_keys, uri.to_string(), TextureUse::Color);
+					push_tex(&mut tex_keys, texels::material_key(uri), TextureUse::Color);
+				}
+				if let Some(uri) = &variant.roughness_map {
+					push_tex(&mut tex_keys, texels::rough_key(variant.normal_map.as_deref(), variant.metalness_map.as_deref(), uri), TextureUse::Scalar);
+				}
+				if let Some(uri) = &variant.normal_map {
+					push_tex(&mut tex_keys, texels::material_key(uri), TextureUse::Normal);
 				}
 				for (opt, usage) in [
-					(&variant.normal_map, TextureUse::Normal),
 					(&variant.metalness_map, TextureUse::Scalar),
 					(&variant.roughness_map, TextureUse::Scalar),
 					(&variant.emissive_mask, TextureUse::Color),
@@ -566,9 +557,9 @@ impl CpuPrewarm {
 				.iter()
 				.map(|part| part_drawn_bounds(part, &decoded_meshes))
 				.collect();
-			let bounds = scene.framing_bounds_drawn(&drawn);
-			let sun = super::grid_sun_for(scene, views, bounds);
-			let light_box = super::light_box::first(scene, views, bounds, None);
+			let framing = scene.framing_drawn(&drawn);
+			let sun = super::grid_sun_for(scene, views, &framing);
+			let light_box = super::light_box::first(scene, views, framing.camera, None);
 			let key = lightgrid::key(scene, sun, light_box);
 			lightgrid::build_in(scene, None, keep_detail, sun, light_box).map(|state| (key, state))
 		} else {
@@ -629,28 +620,8 @@ impl CpuPrewarm {
 		}
 	}
 
-	/// Decompresses all compressed prewarmed meshes and environment maps in parallel on the inner
-	/// thread pool so wake can hide decompression behind `Gpu::on_adapter_with_cache`.
-	pub fn decompress_in_parallel(&mut self) {
-		let meshes = self.meshes.get_mut();
-		let env = self.environment.get_mut();
-		super::inner_pool().install(|| {
-			rayon::join(
-				|| {
-					meshes.par_iter_mut().for_each(|(_, stored)| {
-						stored.data.decompress_in_place();
-					});
-				},
-				|| {
-					if let Some((_, pre)) = env.as_mut() {
-						pre.decompress_in_place();
-					}
-				},
-			);
-		});
-	}
-
-	pub(super) fn take_mesh(&self, key: &str) -> Option<PrewarmedMesh> {
+	#[doc(hidden)]
+	pub fn take_mesh(&self, key: &str) -> Option<PrewarmedMesh> {
 		self.meshes.lock().remove(key).map(|stored| PrewarmedMesh {
 			cpu: stored.data.into_cpu(),
 			hollow: stored.hollow,
@@ -661,7 +632,8 @@ impl CpuPrewarm {
 		})
 	}
 
-	pub(super) fn take_light_grid(&self, key: &[u8]) -> Option<lightgrid::GridState> {
+	#[doc(hidden)]
+	pub fn take_light_grid(&self, key: &[u8]) -> Option<lightgrid::GridState> {
 		let mut guard = self.light_grid.lock();
 		if guard.as_ref().is_some_and(|(k, _)| k.as_slice() == key) {
 			guard.take().map(|(_, state)| state)
@@ -670,7 +642,8 @@ impl CpuPrewarm {
 		}
 	}
 
-	pub(super) fn take_environment(&self, key: &str) -> Option<PrewarmedEnvironment> {
+	#[doc(hidden)]
+	pub fn take_environment(&self, key: &str) -> Option<PrewarmedEnvironment> {
 		let mut guard = self.environment.lock();
 		if guard.as_ref().is_some_and(|(k, _)| k == key) {
 			guard.take().map(|(_, env)| env)
@@ -783,14 +756,13 @@ fn repack_environment(e: PrewarmedEnvironment) -> PrewarmedEnvironment {
 		vvv.into_iter().map(|face| face.into_iter().map(|(len, bytes)| (len, copy_vec(&bytes))).collect()).collect()
 	};
 	let images = e.images.map(|im| match im {
-		PrewarmedSkyImages::Blocks { blocks, size, seamless } => PrewarmedSkyImages::Blocks { blocks: copy_vvv(blocks), size, seamless },
-		PrewarmedSkyImages::CompressedBlocks { blocks, size, seamless } => PrewarmedSkyImages::CompressedBlocks { blocks: copy_comp(blocks), size, seamless },
-		PrewarmedSkyImages::Rgba { levels, width, height, seamless } => PrewarmedSkyImages::Rgba { levels: copy_vvv(levels), width, height, seamless },
-		PrewarmedSkyImages::CompressedRgba { levels, width, height, seamless } => PrewarmedSkyImages::CompressedRgba {
+		PrewarmedSkyImages::Blocks { blocks, size } => PrewarmedSkyImages::Blocks { blocks: copy_vvv(blocks), size },
+		PrewarmedSkyImages::CompressedBlocks { blocks, size } => PrewarmedSkyImages::CompressedBlocks { blocks: copy_comp(blocks), size },
+		PrewarmedSkyImages::Rgba { levels, width, height } => PrewarmedSkyImages::Rgba { levels: copy_vvv(levels), width, height },
+		PrewarmedSkyImages::CompressedRgba { levels, width, height } => PrewarmedSkyImages::CompressedRgba {
 			levels: copy_comp(levels),
 			width,
 			height,
-			seamless,
 		},
 	});
 	PrewarmedEnvironment {
@@ -803,7 +775,7 @@ fn repack_environment(e: PrewarmedEnvironment) -> PrewarmedEnvironment {
 		rotation: e.rotation,
 		tint: e.tint,
 		atmosphere: e.atmosphere,
-		sh: e.sh,
+		see_through: e.see_through,
 		cube: e.cube,
 		haze: e.haze,
 	}
@@ -853,62 +825,46 @@ fn finish_cpu_mesh(cpu: CpuMesh, compute_lod0_pos: bool, compress: bool) -> Stor
 }
 
 fn decode_remote_mesh(assets: &r_object_assets::Assets, uri: &str, compress: bool) -> Option<(String, StoredPrewarmedMesh)> {
-	let (source, level) = match uri.rsplit_once("#lod=") {
-		Some((source, level)) => (source, level.parse::<usize>().ok()?),
-		None => (uri, 0),
-	};
+	let (source, variant) = MeshVariant::source(uri).ok()?;
 	let fetched = assets.fetch(source).ok()?;
-	let mut mesh = r_object_mesh::decode_mesh(&fetched.bytes).ok()?;
-	if level > 0 && !mesh.lods.is_empty() {
-		mesh.lods = vec![mesh.lods[level.min(mesh.lods.len() - 1)].clone()];
-	}
-	let cpu = geometry::from_mesh(&mesh);
+	let mesh = r_object_mesh::decode_mesh(&fetched.bytes).ok()?;
+	let cpu = variant.geometry(mesh);
 	let key = format!("mesh:{}", super::content_key(uri));
 	Some((key, finish_cpu_mesh(cpu, true, compress)))
 }
 
 fn decode_union(key: &str, data: &[u8], smoothing: f32, compress: bool) -> Option<(String, StoredPrewarmedMesh)> {
 	let mut mesh = r_object_mesh::decode_union(data).ok()?;
-	mesh.smooth(smoothing);
+	super::smooth_union(&mut mesh, smoothing, key);
 	let cpu = geometry::from_mesh(&mesh);
 	Some((key.to_string(), finish_cpu_mesh(cpu, false, compress)))
 }
 
-fn part_drawn_bounds(part: &crate::scene::Part, meshes: &HashMap<String, StoredPrewarmedMesh>) -> Option<(Vec3, Vec3)> {
-	match &part.geometry {
-		Geometry::MeshPart { mesh, initial_size, .. } => {
-			let key = format!("mesh:{}", super::content_key(mesh));
-			let pm = meshes.get(&key)?;
-			let reference = Vec3::select(initial_size.cmpgt(Vec3::splat(super::MESH_FLAT_EXTENT)), *initial_size, Vec3::ONE);
-			let local = glam::Affine3A::from_scale(part.size / reference);
-			Some(super::transformed_bounds(&local, pm.data.bounds()))
-		}
-		Geometry::Union { asset, mesh_data, initial_size, smoothing, .. } => {
-			let key = match (mesh_data, asset.as_deref()) {
-				(Some(data), _) => format!("union-data:{:016x}", super::fnv1a(data)),
-				(None, Some(uri)) => format!("union:{}", super::content_key(uri)),
-				(None, None) => return None,
-			};
-			let key = super::smoothed_key(key, *smoothing);
-			let pm = meshes.get(&key)?;
-			let (min, max) = pm.data.bounds();
-			let extent = (max - min).max(Vec3::splat(1e-6));
-			let reference = if initial_size.min_element() > 1e-6 { *initial_size } else { extent };
-			let center = (min + max) * 0.5;
-			let local = glam::Affine3A::from_scale(part.size / reference) * glam::Affine3A::from_translation(-center);
-			Some(super::transformed_bounds(&local, pm.data.bounds()))
-		}
-		_ => None,
-	}
+#[doc(hidden)]
+pub fn part_drawn_bounds(part: &crate::scene::Part, meshes: &HashMap<String, StoredPrewarmedMesh>) -> Option<(Vec3, Vec3)> {
+	use crate::scene::extract::mesh_type;
+	let of_mesh = |uri: &str| format!("mesh:{}", super::content_key(uri));
+	let key = match &part.geometry {
+		Geometry::MeshPart { mesh, .. } | Geometry::Special { mesh_type: mesh_type::FILE_MESH, mesh: Some(mesh), .. } => of_mesh(mesh),
+		Geometry::Special { mesh_type: mesh_type::HEAD, scale, .. } => of_mesh(&super::head_mesh(part, *scale).0),
+		Geometry::Union { mesh_data: Some(data), smoothing, .. } => super::smoothed_key(format!("union-data:{:016x}", super::fnv1a(data)), *smoothing),
+		Geometry::Union { asset: Some(uri), smoothing, .. } => super::smoothed_key(format!("union:{}", super::content_key(uri)), *smoothing),
+		_ => return None,
+	};
+	let bounds = meshes.get(&key)?.data.bounds();
+	Some(super::transformed_bounds(&super::loaded_mesh_local(part, bounds), bounds))
 }
 
 fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, supports_bc: bool, compress: bool) -> Option<(String, PrewarmedEnvironment)> {
+	if scene.environment.default_sky_unused() {
+		return None;
+	}
 	let sky = scene.environment.sky.clone().unwrap_or_default();
 	if sky.skybox.iter().any(|uri| super::names_local_file(uri)) {
 		return None;
 	}
 	let snaps: [Option<(std::path::PathBuf, r_object_assets::FileSnapshot)>; 6] = Default::default();
-	let (_sky_key, key, tint, surface_tint, atmosphere, glare_light, glare_tint) = super::environment_cache_key(scene, &snaps);
+	let (_sky_key, key, tint, atmosphere, glare_light, glare_tint) = super::environment_cache_key(scene, &snaps);
 	let lighting = &scene.environment;
 	let built = super::inner_pool().install(|| -> Option<PrewarmedEnvironment> {
 		let faces_res: Vec<anyhow::Result<super::SkyFaceImages>> = sky.skybox.par_iter().map(|uri| super::decode_sky_face(assets, uri, None)).collect();
@@ -916,22 +872,24 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			return None;
 		}
 		let mut cubes = Vec::with_capacity(6);
+		let mut mirrors = Vec::with_capacity(6);
 		let mut lights = Vec::with_capacity(6);
 		let mut sizes = Vec::with_capacity(6);
 		let mut blocks = Vec::with_capacity(6);
 		let mut below = Vec::with_capacity(6);
 		for face in faces_res.into_iter().flatten() {
 			cubes.push(face.radiance);
+			mirrors.push(face.mirror);
 			lights.push(face.light);
 			sizes.push((face.width, face.height));
 			blocks.push(face.blocks);
 			below.push(face.below);
 		}
 		let faces: [environment::SkyFace; 6] = cubes.try_into().ok()?;
+		let mirrors: [environment::SkyFace; 6] = mirrors.try_into().ok()?;
 		let lights: [environment::SkyFace; 6] = lights.try_into().ok()?;
 		let size = sizes[0].0;
 		let square = sizes.iter().all(|(w, h)| *w == size && *h == size);
-		let seamless = sky.skybox == crate::scene::environment::Sky::default().skybox;
 		let levels = blocks.first().and_then(|first| first.as_ref()).map(Vec::len);
 		let sky_images = if square && supports_bc && levels.is_some() && blocks.iter().all(|face| face.as_ref().map(Vec::len) == levels) {
 			let blocks: Vec<Vec<Vec<u8>>> = blocks.into_iter().flatten().collect();
@@ -940,29 +898,27 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 					.par_iter()
 					.map(|face| face.iter().map(|level| (level.len(), zstd::bulk::compress(level, 3).expect("prewarm sky blocks zstd"))).collect())
 					.collect();
-				Some(PrewarmedSkyImages::CompressedBlocks { blocks: compressed, size, seamless })
+				Some(PrewarmedSkyImages::CompressedBlocks { blocks: compressed, size })
 			} else {
-				Some(PrewarmedSkyImages::Blocks { blocks, size, seamless })
+				Some(PrewarmedSkyImages::Blocks { blocks, size })
 			}
 		} else {
-			let width = sizes.iter().map(|(w, _)| *w).max().unwrap_or(1);
-			let height = sizes.iter().map(|(_, h)| *h).max().unwrap_or(1);
-			let resampled: Vec<std::borrow::Cow<'_, [u8]>> = faces.iter().map(|face| super::stretched_texels(face, width, height)).collect();
-			let texels: Vec<&[u8]> = resampled.iter().map(std::borrow::Cow::as_ref).collect();
-			let (out_w, out_h, mips) = super::sky_texel_levels(&texels, below, &sizes, width, height);
+			let (out_w, out_h, mips) = super::sky_texels(&faces, below, &sizes);
 			if compress {
 				let compressed: Vec<Vec<(usize, Vec<u8>)>> = mips
 					.par_iter()
 					.map(|face| face.iter().map(|level| (level.len(), zstd::bulk::compress(level, 3).expect("prewarm sky rgba zstd"))).collect())
 					.collect();
-				Some(PrewarmedSkyImages::CompressedRgba { levels: compressed, width: out_w, height: out_h, seamless })
+				Some(PrewarmedSkyImages::CompressedRgba { levels: compressed, width: out_w, height: out_h })
 			} else {
-				Some(PrewarmedSkyImages::Rgba { levels: mips, width: out_w, height: out_h, seamless })
+				Some(PrewarmedSkyImages::Rgba { levels: mips, width: out_w, height: out_h })
 			}
 		};
-		let cube = environment::sky_cube(&faces, SKY_CUBE_TEXELS, sky.skybox_orientation);
+		let cube = environment::mirrored_sky_cube(&mirrors, SKY_CUBE_TEXELS, sky.skybox_orientation);
 		let light = environment::sky_cube(&lights, SKY_LIGHT_TEXELS, sky.skybox_orientation);
-		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::sky_cube(&faces, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
+		let upright = (sky.skybox_orientation != Vec3::ZERO).then(|| (environment::mirrored_sky_cube(&mirrors, SKY_CUBE_TEXELS, Vec3::ZERO), environment::sky_cube(&lights, SKY_LIGHT_TEXELS, Vec3::ZERO)));
+
+		let alpha = super::SkyAlpha::of(&faces, sky.skybox_orientation);
 
 		fn tinted(cube: &CubeImage, tint: Option<(Vec3, Vec3)>) -> std::borrow::Cow<'_, CubeImage> {
 			match tint {
@@ -971,16 +927,12 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			}
 		}
 		let light_ref = upright.as_ref().map_or(&light, |(_, light)| light);
-		let ambient_cube = |tint: Option<(Vec3, Vec3)>| match tint {
-			Some(tint) => light_ref.tinted_by_halves(tint).ambient_cube(),
-			None => light_ref.ambient_cube(),
-		};
-		let ambient = ambient_cube(surface_tint);
-		// the sky drawn has a tint of its own (environment::SURFACE_TINT)
+		let untinted = light_ref.ambient_cube();
+		let ambient_cube = |tint: Option<(Vec3, Vec3)>| tint.map_or(untinted, |tint| environment::tinted_light(untinted, tint));
+		let ambient = ambient_cube(tint);
 		let drawn_sky = tinted(&cube, tint);
-		let cube_tinted = tinted(&cube, surface_tint);
-		let cube_ref = cube_tinted.as_ref();
-		let upright_tinted = upright.as_ref().map(|(u, _)| tinted(u, surface_tint));
+		let cube_ref = drawn_sky.as_ref();
+		let upright_tinted = upright.as_ref().map(|(u, _)| tinted(u, tint));
 		let hazed = atmosphere.map(|atm| environment::AtmosphereSky::new(&atm, ambient, glare_light, lighting.brightness, glare_tint));
 		let mirrored = tint.map(|tint| cube.mirrored(tint));
 		let mirrored = mirrored.as_ref().unwrap_or(cube_ref);
@@ -997,21 +949,16 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			Some(h) => environment::atmosphere_cube(drawn, h),
 			None => drawn.clone(),
 		});
-		let skybox = upright_tinted.as_deref().unwrap_or(cube_ref);
 		let drawn_final = drawn_cube.as_ref().unwrap_or(if tint.is_some() { &drawn_sky } else { reflected });
 
 		let sky_halves = PrewarmedHalves::from_raw(super::cube_to_halves(drawn_final, None), compress);
 		let haze_sky = haze.as_ref().map(|(_, h)| h);
-		let (specular_size, specular_raw) = super::build_specular_chain(reflected, haze_sky, 6);
+		let (specular_size, specular_raw) = super::build_specular_chain(reflected, alpha.turned.as_ref(), haze_sky, 6);
 		let specular_levels = specular_raw.into_iter().map(|(s, v)| (s, PrewarmedHalves::from_raw(v, compress))).collect();
 		let faded = faded_cube.as_ref().map(|f| {
-			let (s, lvls) = super::build_specular_chain(f, haze_sky, 6);
+			let (s, lvls) = super::build_specular_chain(f, alpha.faded(), haze_sky, 6);
 			(s, lvls.into_iter().map(|(sz, v)| (sz, PrewarmedHalves::from_raw(v, compress))).collect())
 		});
-		let mut small = skybox.clone();
-		while small.size > 32 {
-			small = small.downsample();
-		}
 		Some(PrewarmedEnvironment {
 			sky_size: drawn_final.size,
 			sky_halves,
@@ -1022,7 +969,7 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 			rotation: environment::sky_rotation(sky.skybox_orientation),
 			tint,
 			atmosphere: drawn_params,
-			sh: small.sh9(),
+			see_through: alpha.faces,
 			cube: ambient,
 			haze: haze.map(|(h, _)| h),
 		})
@@ -1030,137 +977,3 @@ fn build_prewarmed_environment(scene: &Scene, assets: &r_object_assets::Assets, 
 	built.map(|env| (key, env))
 }
 
-#[cfg(test)]
-mod tests {
-	use glam::{Affine3A, Vec3};
-
-	use super::*;
-	use crate::render::camera::CameraSpec;
-	use crate::render::gpu::{Gpu, GpuAdapter};
-	use crate::render::{ClipKept, Renderer, ViewRequest};
-
-	#[test]
-	fn cpu_prewarm_produces_pixel_identical_render() {
-		let state = std::env::temp_dir().join(format!("r-object-cpu-prewarm-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
-		let mut model = crate::scene::build::ModelBuilder::new("PrewarmScene");
-		model.part(&crate::scene::build::PartSpec {
-			name: "Floor".into(),
-			cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)),
-			size: Vec3::new(40.0, 1.0, 40.0),
-			color: [166, 173, 184],
-			..Default::default()
-		});
-		model.part(&crate::scene::build::PartSpec {
-			name: "Pillar".into(),
-			cframe: Affine3A::from_translation(Vec3::new(-3.0, 3.0, 2.0)),
-			size: Vec3::new(2.0, 6.0, 2.0),
-			color: [217, 89, 64],
-			..Default::default()
-		});
-		model.part(&crate::scene::build::PartSpec {
-			name: "Arch".into(),
-			cframe: Affine3A::from_translation(Vec3::new(2.5, 2.0, 1.0)),
-			size: Vec3::new(4.0, 4.0, 4.0),
-			color: [64, 140, 217],
-			..Default::default()
-		});
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		scene.environment.global_shadows = true;
-		let request = ViewRequest {
-			width: 256,
-			height: 144,
-			camera: CameraSpec::LookAt { eye: [0.0, 6.0, -14.0], target: [0.0, 2.0, 1.0], fov: 70.0 },
-			..Default::default()
-		};
-		let views = std::slice::from_ref(&request);
-		let make_assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let gpu = crate::render::test_gpu();
-
-		let cold = Renderer::new(gpu.clone(), make_assets()).expect("cold renderer");
-		let kept_cold = ClipKept::live();
-		let (cold_images, _) = cold.render_kept(&scene, views, &kept_cold).expect("cold render");
-
-		let prewarm = CpuPrewarm::build(&scene, views, &make_assets(), gpu.supports_bc());
-		assert!(prewarm.stats().has_light_grid, "GlobalShadows scene must prewarm light grid");
-		let warm = Renderer::new_with_prewarm(gpu.clone(), make_assets(), Some(prewarm)).expect("warm renderer");
-		warm.prewarm_live_pipelines(request.msaa);
-		let kept_warm = ClipKept::live();
-		let (warm_images, _) = warm.render_kept(&scene, views, &kept_warm).expect("warm render");
-
-		assert!(warm.prewarm.light_grid.lock().is_none(), "resident_grid must consume prewarmed LightGrid on frame 0");
-		assert_eq!(cold_images[0].rgba, warm_images[0].rgba, "frame 0: prewarmed + parallel-PSO render must match cold render pixel-for-pixel");
-
-		// Frame 1: unchanged fillers (hits detail-less LiveGrid key cache with zero rebuild)
-		let (cold_f1, _) = cold.render_kept(&scene, views, &kept_cold).expect("cold render f1");
-		let (warm_f1, _) = warm.render_kept(&scene, views, &kept_warm).expect("warm render f1");
-		assert_eq!(cold_f1[0].rgba, warm_f1[0].rgba, "frame 1: detail-less prewarmed light grid key hit must match cold render pixel-for-pixel");
-
-		// Frame 2: move a light-grid filler so LiveGrid lazily rebuilds full incremental Detail
-		let mut moved = scene.clone();
-		let mut pillar = (*moved.parts[1]).clone();
-		pillar.cframe = Affine3A::from_translation(Vec3::new(1.0, 3.0, 2.0));
-		moved.parts[1] = Arc::new(pillar);
-		let (cold_f2, _) = cold.render_kept(&moved, views, &kept_cold).expect("cold render f2");
-		let (warm_f2, _) = warm.render_kept(&moved, views, &kept_warm).expect("warm render f2");
-		assert_eq!(cold_f2[0].rgba, warm_f2[0].rgba, "frame 2: lazy Detail rebuild on filler move must match cold render pixel-for-pixel");
-
-		// Frame 3: move the filler again to verify incremental Detail updates work after lazy rebuild
-		let mut moved2 = moved.clone();
-		let mut pillar2 = (*moved2.parts[1]).clone();
-		pillar2.cframe = Affine3A::from_translation(Vec3::new(2.0, 3.0, 2.0));
-		moved2.parts[1] = Arc::new(pillar2);
-		let (cold_f3, _) = cold.render_kept(&moved2, views, &kept_cold).expect("cold render f3");
-		let (warm_f3, _) = warm.render_kept(&moved2, views, &kept_warm).expect("warm render f3");
-		assert_eq!(cold_f3[0].rgba, warm_f3[0].rgba, "frame 3: incremental update after lazy Detail rebuild must match cold render pixel-for-pixel");
-
-		drop((cold, warm));
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// A dusk sky's maps prewarmed draw what they draw made cold: the sky mirrored, which is dimmer than the one drawn
-	/// ([`environment::CubeImage::mirrored`]), and the one distant surfaces fade into through an Atmosphere.
-	#[test]
-	fn a_prewarmed_dusk_sky_is_mirrored_as_a_cold_one() {
-		let state = std::env::temp_dir().join(format!("r-object-cpu-prewarm-dusk-test-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		let content = state.join("content");
-		std::fs::create_dir_all(content.join("textures")).unwrap();
-		let texels: Vec<u8> = (0..64u32).flat_map(|texel| [90 + texel as u8, 140, 230 - texel as u8, 255]).collect();
-		crate::output::write_png(&content.join("textures/dusk.png"), 8, 8, &texels, true).unwrap();
-		let mut model = crate::scene::build::ModelBuilder::new("DuskScene");
-		// (SmoothPlastic, which needs no texture; the near one black, so that what it shows is the sky it mirrors)
-		for (name, at, color) in [("Near", Vec3::new(-3.0, 2.0, 0.0), [0; 3]), ("Far", Vec3::new(60.0, 10.0, 400.0), [255; 3])] {
-			model.part(&crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size: Vec3::splat(at.z / 20.0 + 4.0), color, material: 272, ..Default::default() });
-		}
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		scene.environment.clock_time = 18.0;
-		scene.environment.environment_specular_scale = 1.0;
-		scene.environment.sky = Some(crate::scene::environment::Sky { skybox: std::array::from_fn(|_| "rbxasset://textures/dusk.png".into()), celestial_bodies_shown: false, star_count: 0, ..Default::default() });
-		scene.environment.atmosphere = Some(crate::scene::environment::Atmosphere { density: 0.4, offset: 0.0, color: Vec3::new(0.8, 0.7, 0.6), decay: Vec3::splat(0.4), glare: 0.0, haze: 1.0 });
-		let request = ViewRequest { width: 256, height: 144, camera: CameraSpec::LookAt { eye: [0.0, 4.0, -14.0], target: [0.0, 3.0, 1.0], fov: 70.0 }, ..Default::default() };
-		let views = std::slice::from_ref(&request);
-		let make_assets = || r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, studio_content: Some(content.clone()), ..r_object_assets::AssetConfig::new(&state) });
-		let gpu = crate::render::test_gpu();
-		let cold = Renderer::new(gpu.clone(), make_assets()).expect("cold renderer");
-		let (cold_images, stats) = cold.render_kept(&scene, views, &ClipKept::live()).expect("cold render");
-		assert!(stats.missing.is_empty(), "{:?}", stats.missing);
-		let prewarm = CpuPrewarm::build(&scene, views, &make_assets(), gpu.supports_bc());
-		assert!(prewarm.stats().has_environment, "the dusk sky is prewarmed");
-		let warm = Renderer::new_with_prewarm(gpu.clone(), make_assets(), Some(prewarm)).expect("warm renderer");
-		let (warm_images, _) = warm.render_kept(&scene, views, &ClipKept::live()).expect("warm render");
-		assert_eq!(cold_images[0].rgba, warm_images[0].rgba, "a prewarmed dusk sky must draw as a cold one, pixel for pixel");
-		drop((cold, warm));
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	#[test]
-	fn adapter_read_pipeline_cache_and_on_adapter_with_cache() {
-		let found = GpuAdapter::find().expect("adapter");
-		let _supports_bc = found.supports_bc();
-		let cached = Gpu::read_pipeline_cache(&found);
-		let gpu = Gpu::on_adapter_with_cache(&found, cached.as_deref()).expect("device with preloaded cache");
-		assert_eq!(gpu.supports_bc(), found.supports_bc());
-	}
-}

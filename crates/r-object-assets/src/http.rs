@@ -1,4 +1,5 @@
-//! HTTP for assetdelivery, the thumbnails API and the CDN (ureq 3, rustls, no OpenSSL).
+//! HTTP for assetdelivery, the thumbnails API and the CDN (ureq 3, rustls, no OpenSSL). A browser build sends
+//! nothing: its page fetches what a scene needs and gives it ([`crate::Assets::provide`]).
 //!
 //! - Redirects are followed here, not by ureq, so no request header crosses a redirect. The
 //!   cookie is sent only on the first hop, and only when that URL's origin is exactly the
@@ -18,12 +19,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
 use crate::apikey;
-use crate::broker::Broker;
+use crate::broker::{Broker, tail_of};
 use crate::cookie::Secret;
 use crate::ratelimit::{self, RateLimit};
 
@@ -185,7 +186,8 @@ fn host_of(url: &str) -> String {
 /// Resolves a `Location` header against the URL that returned it.
 fn resolve_location(base: &str, location: &str) -> Option<String> {
 	let location = location.trim();
-	if location.contains("://") {
+	// (a URL in a relative one's query is not its own scheme)
+	if location.split_once("://").is_some_and(|(scheme, _)| !scheme.contains(['/', '?', '#'])) {
 		return Some(location.to_string());
 	}
 	let origin = origin_of(base)?;
@@ -244,17 +246,20 @@ struct HostStats {
 	last: Option<Instant>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct CountingConnector {
 	inner: ureq::unversioned::transport::DefaultConnector,
 	stats: Arc<Mutex<BTreeMap<String, HostStats>>>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl std::fmt::Debug for CountingConnector {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.debug_struct("CountingConnector").finish()
 	}
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ureq::unversioned::transport::Connector<()> for CountingConnector {
 	type Out = Box<dyn ureq::unversioned::transport::Transport>;
 
@@ -328,8 +333,10 @@ impl Drop for StatsGuard<'_> {
 }
 
 pub(crate) struct Client {
+	#[cfg(not(target_arch = "wasm32"))]
 	agent: ureq::Agent,
 	/// For an account broker on this machine over plain http (a tunnel), made on first use
+	#[cfg(not(target_arch = "wasm32"))]
 	loopback: OnceLock<ureq::Agent>,
 	endpoints: Endpoints,
 	permits: Permits,
@@ -368,6 +375,7 @@ impl Drop for Client {
 /// never through a proxy from the environment. Sizes the keep-alive pool to `max_concurrent` so
 /// parallel CDN downloads reuse connections instead of repeating TCP+TLS handshakes per file
 /// (`R_OBJECT_HTTP_LEGACY_POOL=1` restores ureq's 3-per-host / 10-total defaults).
+#[cfg(not(target_arch = "wasm32"))]
 fn agent(local: bool, max_concurrent: usize, stats: Option<&Arc<Mutex<BTreeMap<String, HostStats>>>>) -> ureq::Agent {
 	let mut builder = ureq::Agent::config_builder()
 		.max_redirects(0)
@@ -412,13 +420,15 @@ impl Client {
 			})
 			.cloned()
 			.collect();
-		// Tests talk to 127.0.0.1
 		let max_concurrent = max_concurrent.max(1);
 		let stats = http_stats_enabled().then(|| Arc::new(Mutex::new(BTreeMap::new())));
+		#[cfg(not(target_arch = "wasm32"))]
 		let agent = agent(endpoints.allow_http, max_concurrent, stats.as_ref());
 		let key_limit = RateLimit::never_probed();
 		Client {
+			#[cfg(not(target_arch = "wasm32"))]
 			agent,
+			#[cfg(not(target_arch = "wasm32"))]
 			loopback: OnceLock::new(),
 			endpoints,
 			permits: Permits { free: Mutex::new(max_concurrent), cond: Condvar::new() },
@@ -444,13 +454,13 @@ impl Client {
 
 	/// Whether a limit holds back a request to Roblox's services: a lookup.
 	pub(crate) fn lookups_limited(&self, ahead: bool) -> bool {
-		let now = Instant::now();
-		self.endpoints.limit.paused(now, ahead) || self.key_limit.paused(now, ahead)
+		[&*self.endpoints.limit, &self.key_limit].iter().any(|limit| limit.paused(limit.now(), ahead))
 	}
 
 	/// Whether a limit holds back a download from the CDN.
 	pub(crate) fn downloads_limited(&self, ahead: bool) -> bool {
-		self.endpoints.cdn_limit.paused(Instant::now(), ahead)
+		let limit = &self.endpoints.cdn_limit;
+		limit.paused(limit.now(), ahead)
 	}
 
 	/// The limit a request without the API key to `url` keeps to: Roblox's services', or the CDN's for any
@@ -466,7 +476,8 @@ impl Client {
 
 	/// How long the download ahead's next lookup waits first ([`RateLimit::lookup_ahead`]); `None`: it goes now.
 	pub(crate) fn lookup_ahead(&self) -> Option<Duration> {
-		self.endpoints.limit.lookup_ahead(Instant::now())
+		let limit = &self.endpoints.limit;
+		limit.lookup_ahead(limit.now())
 	}
 
 	/// Whether a request that met a rate limit is still to be answered.
@@ -474,9 +485,10 @@ impl Client {
 		self.endpoints.limit.awaited() || self.endpoints.cdn_limit.awaited() || self.key_limit.awaited()
 	}
 
-	/// Takes in a rate limit that the body of a reply told of.
+	/// Takes in a rate limit that the body of a reply told of, to a request sent at `sent` ([`RateLimit::now`]).
 	pub(crate) fn note_limit(&self, sent: Instant) {
-		self.endpoints.limit.observe_status(sent, Instant::now(), 429, None, random());
+		let limit = &self.endpoints.limit;
+		limit.observe_status(sent, limit.now(), 429, None, random());
 	}
 
 	pub(crate) fn endpoints(&self) -> &Endpoints {
@@ -484,6 +496,7 @@ impl Client {
 	}
 
 	/// The agent that reaches `broker`: its URL is https, or http on this machine ([`crate::broker::base_url`]).
+	#[cfg(not(target_arch = "wasm32"))]
 	fn broker_agent(&self, broker: &Broker) -> &ureq::Agent {
 		if broker.base.starts_with("https://") { &self.agent } else { self.loopback.get_or_init(|| agent(true, 16, self.stats.as_ref())) }
 	}
@@ -503,14 +516,13 @@ impl Client {
 			return false;
 		};
 		let secure = self.endpoints.allow_http || origin == apikey::ORIGIN;
-		let rest = url.split_once("://").map_or("", |(_, rest)| rest);
-		let path_and_query = rest.find(['/', '?', '#']).map_or("", |at| &rest[at..]);
-		origin == open_cloud && secure && apikey::route_allowed(path_and_query)
+		origin == open_cloud && secure && apikey::route_allowed(tail_of(url))
 	}
 
 	/// One GET, following redirects without any of the original headers. The credential goes only on
 	/// the first hop: the cookie to the assetdelivery origin, a broker's token to the broker, which is
 	/// sent an assetdelivery request in its place, an API key to Open Cloud's asset delivery route.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub(crate) fn get(&self, url: &str, credential: Option<&Credential>, accept: &str) -> Result<Reply, Failure> {
 		let mut current = url.to_string();
 		for hop in 0..=MAX_REDIRECTS {
@@ -581,10 +593,23 @@ impl Client {
 		Err(Failure::Transport("too many redirects".into()))
 	}
 
+	/// Refused: a browser build sends nothing itself.
+	#[cfg(target_arch = "wasm32")]
+	pub(crate) fn get(&self, _url: &str, _credential: Option<&Credential>, _accept: &str) -> Result<Reply, Failure> {
+		Err(Failure::BadUrl("a browser build downloads nothing itself"))
+	}
+
+	/// Refused, as [`Client::get`] is.
+	#[cfg(target_arch = "wasm32")]
+	pub(crate) fn post_json(&self, _url: &str, _body: &[u8], _credential: Option<&Credential>) -> Result<Reply, Failure> {
+		Err(Failure::BadUrl("a browser build downloads nothing itself"))
+	}
+
 	/// One POST of a JSON body for the assetdelivery origin, the only place it may be for (the
 	/// credential with it), no redirects followed. A 403 carrying `x-csrf-token` is answered once with
 	/// the token, as Roblox's web APIs ask of cookie-authenticated POSTs; a broker answers that
 	/// challenge itself, so a request sent to one never carries a CSRF token.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub(crate) fn post_json(&self, url: &str, body: &[u8], credential: Option<&Credential>) -> Result<Reply, Failure> {
 		if !self.cookie_allowed(url) {
 			return Err(Failure::BadUrl("POST only to assetdelivery"));
@@ -596,7 +621,7 @@ impl Client {
 		let cache_csrf = broker.is_none() && matches!(credential, Some(Credential::Cookie(_))) && !crate::warm::legacy_batch();
 		let mut csrf: Option<String> = if cache_csrf { self.csrf.lock().clone() } else { None };
 		let mut challenged = false;
-		for _ in 0..2 {
+		loop {
 			let mut request = match broker {
 				Some(broker) => self.broker_agent(broker).post(broker.forward(url).ok_or(Failure::BadUrl("not an http(s) URL"))?),
 				None => self.agent.post(url),
@@ -646,7 +671,6 @@ impl Client {
 			stat.finish(status, body.len());
 			return Ok(Reply { status, body, host: host_of(url), retry_after, limits, broker_error: None });
 		}
-		Err(Failure::Transport("CSRF token refused".into()))
 	}
 
 	/// [`Client::post_json`] with [`Client::get_retrying`]'s retries.
@@ -669,7 +693,7 @@ impl Client {
 		let mut waiting = None;
 		let mut attempt = 0u32;
 		loop {
-			while let Some(wait) = limit.admit(Instant::now(), when == WhenLimited::Ahead) {
+			while let Some(wait) = limit.admit(limit.now(), when == WhenLimited::Ahead) {
 				if when != WhenLimited::Wait || started.elapsed() + wait > LONGEST_WAIT {
 					return Ok(Reply::unsent(wait));
 				}
@@ -678,12 +702,12 @@ impl Client {
 				std::thread::sleep(wait + Duration::from_millis(250).mul_f64(random()));
 			}
 			attempt += 1;
-			let sent = Instant::now();
+			let sent = limit.now();
 			let result = request();
 			if let Ok(reply) = &result {
 				// what is left of a window is the key's: the others ask several services
 				let limits = ratelimit::Headers { remaining: reply.limits.remaining.filter(|_| with_key), ..reply.limits };
-				limit.observe(sent, Instant::now(), reply.status, &limits, reply.retry_after, random());
+				limit.observe(sent, limit.now(), reply.status, &limits, reply.retry_after, random());
 			}
 			let limited = matches!(&result, Ok(reply) if reply.limited());
 			let again = match &result {
@@ -737,6 +761,7 @@ fn random() -> f64 {
 }
 
 /// Short description of a transport error: no URLs, no header values.
+#[cfg(not(target_arch = "wasm32"))]
 fn describe(error: &ureq::Error) -> String {
 	match error {
 		ureq::Error::Timeout(which) => format!("timed out ({which:?})"),
@@ -777,6 +802,8 @@ mod tests {
 		assert_eq!(resolve_location(base, "//c.example/y").as_deref(), Some("https://c.example/y"));
 		assert_eq!(resolve_location(base, "/z").as_deref(), Some("https://a.example/z"));
 		assert_eq!(resolve_location(base, "w").as_deref(), Some("https://a.example/one/w"));
+		assert_eq!(resolve_location(base, "/login?next=https://b.example/x").as_deref(), Some("https://a.example/login?next=https://b.example/x"));
+		assert_eq!(resolve_location(base, "login?next=https://b.example/x").as_deref(), Some("https://a.example/one/login?next=https://b.example/x"));
 	}
 
 	#[test]
@@ -843,7 +870,8 @@ mod tests {
 				let Ok(mut stream) = stream else { continue };
 				accepts_srv.fetch_add(1, Ordering::SeqCst);
 				std::thread::spawn(move || {
-					let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+					// (no limit on the wait for the next request: on a machine that took longer than one between the
+					// waves, wave 2 had to open new sockets. The client closes them as it goes.)
 					let mut buf = [0u8; 4096];
 					let mut pending = Vec::new();
 					loop {

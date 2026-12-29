@@ -19,7 +19,7 @@ struct LayerOutput {
 @vertex
 fn vs_layers(@location(0) position: vec3<f32>, @builtin(instance_index) instance_index: u32) -> LayerOutput {
 	var output: LayerOutput;
-	output.clip = frame.view_proj * instances[instance_index].model * vec4<f32>(position, 1.0);
+	output.clip = id_layer_clip(frame, instances[instance_index], position);
 	output.owner = owners[instance_index];
 	return output;
 }

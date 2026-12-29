@@ -1,0 +1,5254 @@
+	/// The live check compares at the recording's precision: a frame worked out from five-decimal values and the recorded
+	/// one are the same; a sixth of a stud is not (000923's NPC torso: -0.05610001 kept, -0.0561 resolved anew).
+	#[test]
+	fn the_live_check_compares_at_the_recordings_precision() {
+		use super::same_at_recording_precision;
+		let kept = "Part { cframe: Affine3A { x_axis: Vec3A(-0.05610001, -0.008889962, -0.9983858) }, size: Vec3(2.0, 2.0, 1.000002) }";
+		let anew = "Part { cframe: Affine3A { x_axis: Vec3A(-0.0561, -0.00889, -0.99839) }, size: Vec3(2.0, 2.0, 1.000002) }";
+		assert!(same_at_recording_precision(kept, anew));
+		assert!(!same_at_recording_precision(kept, &anew.replace("-0.0561,", "-0.0571,")));
+		assert!(!same_at_recording_precision(kept, &anew.replace("size", "scale")));
+		assert!(same_at_recording_precision("path: \"Part2\", 1e-6", "path: \"Part2\", 0.0"));
+		assert!(!same_at_recording_precision("path: \"Part2\"", "path: \"Part3\""));
+	}
+
+	/// A property whose value has a NaN in it is the same as itself: the check reported a CFrame with a NaN position as
+	/// different in every frame (a lobby model's ModelMeshCFrame).
+	#[test]
+	fn a_nan_property_is_the_same_as_itself() {
+		use super::same_variant;
+		use rbx_dom_weak::types::{CFrame, Matrix3, Variant, Vector3};
+		let nan = Variant::CFrame(CFrame::new(Vector3::new(f32::NAN, f32::NAN, f32::NAN), Matrix3::identity()));
+		assert!(nan != nan.clone(), "(as == has it)");
+		assert!(same_variant(&nan, &nan.clone()));
+		assert!(!same_variant(&nan, &Variant::CFrame(CFrame::new(Vector3::new(0.0, f32::NAN, 0.0), Matrix3::identity()))));
+		// and a frame worked out through joints is the recorded one at the recording's five decimals (000923's NPC torso)
+		let at = |x: f32| Variant::CFrame(CFrame::new(Vector3::new(216.93982, -126.84431, -34.42862), Matrix3::new(Vector3::new(x, 0.05101, 0.99712), Vector3::new(0.0, 1.0, 0.0), Vector3::new(0.0, 0.0, 1.0))));
+		assert!(same_variant(&at(-0.05610001), &at(-0.0561)));
+		assert!(!same_variant(&at(-0.0571), &at(-0.0561)));
+	}
+
+	use rbx_dom_weak::types::{CFrame, Matrix3, Vector3};
+	use rbx_dom_weak::{InstanceBuilder, WeakDom};
+
+	use super::{Live, LiveFrame};
+	use crate::scene::{Playback, Scene, load};
+
+	/// An rbxm of `roots` (built under a model's root, in order).
+	pub(super) fn model(roots: Vec<InstanceBuilder>) -> Vec<u8> {
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let refs: Vec<_> = roots.into_iter().map(|builder| dom.insert(root, builder)).collect();
+		let mut bytes = Vec::new();
+		rbx_binary::to_writer(&mut bytes, &dom, &refs).unwrap();
+		bytes
+	}
+
+	fn mover() -> InstanceBuilder {
+		let emitter = InstanceBuilder::new("ParticleEmitter").with_name("Sparks").with_property("Enabled", false).with_property("Rate", 30.0f32);
+		InstanceBuilder::new("Part")
+			.with_name("Mover")
+			.with_property("Anchored", true)
+			.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 5.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Tip"))
+			.with_child(emitter)
+	}
+
+	fn late() -> InstanceBuilder {
+		InstanceBuilder::new("Part").with_name("Late").with_property("Anchored", true).with_property("Transparency", 1.0f32).with_property("CFrame", CFrame::new(Vector3::new(4.0, 2.0, 0.0), Matrix3::identity()))
+	}
+
+	/// The moment of frame `n` as a recording writes it.
+	fn at(frame: u32) -> f64 {
+		((frame as f64 / 60.0) * 1e5).round() / 1e5
+	}
+
+	/// What each take of the stream adds: (new roots, actions, motion), frame by frame.
+	fn take(frame: u32) -> (Vec<InstanceBuilder>, Vec<serde_json::Value>, Vec<serde_json::Value>) {
+		let t = at(frame);
+		let mut roots = Vec::new();
+		let mut actions = Vec::new();
+		let mut motion = Vec::new();
+		if frame == 0 {
+			roots.push(mover());
+		}
+		if frame >= 1 {
+			let x = frame as f64 * 0.5;
+			motion.push(serde_json::json!({"keys": [{"at": t, "cframe": [x, 5.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]}], "target": "Mover"}));
+		}
+		if frame == 3 {
+			actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "enabled": true, "target": "Mover.Sparks"}));
+		}
+		if frame == 5 {
+			roots.push(late());
+			actions.push(serde_json::json!({"at": t, "set": {"Transparency": 0.0}, "target": "Late"}));
+		}
+		(roots, actions, motion)
+	}
+
+	/// A Trail "Ribbon" between "End0" and "End1", beside "End2", in a file.
+	fn ribbon(lifetime: f32, min_length: f32, mode: u32) -> Vec<u8> {
+		ribbon_of(lifetime, min_length, mode, 0.0)
+	}
+
+	fn ribbon_of(lifetime: f32, min_length: f32, mode: u32, max_length: f32) -> Vec<u8> {
+		let trail = InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Lifetime", lifetime).with_property("MinLength", min_length).with_property("MaxLength", max_length);
+		model(vec![InstanceBuilder::new("Folder").with_name("World").with_child(InstanceBuilder::new("Part").with_name("Holder").with_property("Transparency", 1.0f32).with_children([
+			InstanceBuilder::new("Attachment").with_name("End0"),
+			InstanceBuilder::new("Attachment").with_name("End1"),
+			InstanceBuilder::new("Attachment").with_name("End2"),
+			trail.with_property("TextureMode", rbx_dom_weak::types::Enum::from_u32(mode)),
+		]))])
+	}
+
+	/// A take at frame `i` of it: how far along it is, and what a script sets on it (at which frame, what, to what; "Enabled" too).
+	fn ribbon_take(i: u32, x: f64, sets: &[(u32, &str, f64)]) -> serde_json::Value {
+		let end = |name: &str, y: f64| serde_json::json!({"target": format!("World.Holder.{name}"), "keys": [{"at": at(i), "cframe": [x, y, 0]}]});
+		let actions = sets.iter().map(|&(when, name, value)| match name {
+			"Enabled" => serde_json::json!({"at": at(when), "target": "World.Holder.Ribbon", "enabled": value > 0.0}),
+			"End1" => serde_json::json!({"at": at(when), "target": "World.Holder.End1", "set": {"Position": [f64::from(when) * 0.13, value, 0]}}),
+			_ => serde_json::json!({"at": at(when), "target": "World.Holder.Ribbon", "set": {name: value}}),
+		});
+		serde_json::json!({"frames": [at(i)], "motion": [end("End0", 1.0 + (x * 2.0).sin()), end("End1", -1.0)], "actions": actions.collect::<Vec<_>>()})
+	}
+
+	/// The same with the ends set, not in motion, and the second out of the world for the frames `out`.
+	fn ribbon_set(i: u32, mut take: serde_json::Value, out: std::ops::Range<u32>) -> serde_json::Value {
+		let target = "World.Holder.End1";
+		let mut actions: Vec<_> = [(out.start, ""), (out.end, "World.Holder")].into_iter().filter(|&(when, _)| when == i && !out.is_empty())
+			.map(|(_, parent)| serde_json::json!({"at": at(i), "target": target, "parent": parent})).collect();
+		for motion in take["motion"].as_array().unwrap().iter().filter(|motion| motion["target"] != target || !out.contains(&i)) {
+			actions.push(serde_json::json!({"at": at(i), "target": motion["target"], "set": {"Position": motion["keys"][0]["cframe"]}}));
+		}
+		actions.extend(take["actions"].as_array().unwrap().iter().cloned());
+		(take["motion"], take["actions"]) = (serde_json::json!([]), actions.into());
+		take
+	}
+
+	fn push_ribbon(live: &mut Live, file: &[u8], take: &serde_json::Value) {
+		let refs = ["0", "1"].map(|end| ("World.Holder.Ribbon".to_string(), format!("Attachment{end}"), format!("World.Holder.End{end}")));
+		let first = take["frames"][0] == 0.0;
+		let (scene, parents, refs): (_, &[String], &[_]) = if first { (Some(file), &[String::new()], &refs) } else { (None, &[], &[]) };
+		live.push(LiveFrame { scene, parents, refs, playback: &serde_json::to_vec(take).unwrap(), camera: b"[]" }).unwrap();
+	}
+
+	/// The takes as one recording, with the file it is of.
+	fn recorded_ribbon(file: &[u8], takes: &[serde_json::Value]) -> (load::Document, Playback) {
+		let mut document = load::read_bytes(file).unwrap();
+		let find = |name: &str| document.dom.descendants().find(|instance| instance.name == name).unwrap().referent();
+		let (trail, ends) = (find("Ribbon"), ["End0", "End1"].map(find));
+		for (index, end) in ends.into_iter().enumerate() {
+			document.dom.get_by_ref_mut(trail).unwrap().properties.insert(format!("Attachment{index}").as_str().into(), rbx_dom_weak::types::Variant::Ref(end));
+		}
+		let all = |name: &str| takes.iter().flat_map(|take| take[name].as_array().unwrap().clone()).collect::<Vec<_>>();
+		let motion: Vec<_> = (0..takes[0]["motion"].as_array().unwrap().len()).map(|end| {
+			let keys = takes.iter().flat_map(|take| take["motion"][end]["keys"].as_array().unwrap().clone()).collect::<Vec<_>>();
+			serde_json::json!({"target": takes[0]["motion"][end]["target"], "keys": keys})
+		}).collect();
+		(document, serde_json::from_value(serde_json::json!({"frames": all("frames"), "motion": motion, "actions": all("actions"), "play": true})).unwrap())
+	}
+
+	/// (none while an end is out of the world)
+	fn laid(scene: &Scene) -> Option<(Vec<crate::scene::trails::TrailPoint>, crate::scene::trails::Laid, f32)> {
+		assert!(scene.trails.iter().all(|trail| trail.laid == Default::default() || trail.laid.places(&trail.points).is_some()), "a place for each point");
+		scene.trails.first().map(|trail| (trail.points.clone(), trail.laid.clone(), trail.dropped_length))
+	}
+
+	/// A Trail that is switched off and on and whose TextureLength, TextureMode, Lifetime and MaxLength change lies the same, bit for
+	/// bit, in a frame of the recording drawn alone, in a clip of it and in a live view, also in one that forgets behind the frame drawn.
+	/// So does one whose ends are set and leave the world for a while.
+	#[test]
+	fn a_changed_trail_s_texture_lies_the_same_alone_in_a_clip_and_live() {
+		let changes: [(u32, &str, f64); 18] = [
+			(15, "TextureMode", 2.0), (25, "TextureLength", 0.5), (32, "Enabled", 0.0), (36, "TextureLength", 1.5), (40, "Enabled", 1.0), (50, "Enabled", 0.0), (51, "Enabled", 1.0), (63, "TextureLength", 0.5),
+			(80, "TextureMode", 1.0), (80, "TextureLength", 0.8), (90, "Enabled", 0.0), (94, "Enabled", 1.0), (100, "TextureMode", 2.0), (106, "MaxLength", 1.0), (112, "MaxLength", 0.0), (116, "Lifetime", 0.1), (120, "Lifetime", 1.0),
+			(124, "TextureLength", 0.0),
+		];
+		for (min_length, set) in [(0.0f32, false), (0.1, false), (0.7, false), (0.0, true), (0.1, true), (0.7, true)] {
+			let file = ribbon(0.4, min_length, 0);
+			let takes: Vec<_> = (0..140).map(|i| {
+				let sets: Vec<_> = changes.into_iter().filter(|change| change.0 == i).collect();
+				// (rests for a while)
+				let take = ribbon_take(i, f64::from(if i < 60 { i } else { i.max(72) - 12 }) * 0.13, &sets);
+				if set { ribbon_set(i, take, 43..47) } else { take }
+			}).collect();
+			let live = |fast: bool| Live::new().with_mode(super::Mode::Kept).with_history_fast(fast);
+			let (mut kept, mut slow, mut forgetting, mut anew) = (live(true), live(false), live(true), Live::new().with_mode(super::Mode::Anew));
+			let (mut document, recording) = recorded_ribbon(&file, &takes);
+			let still = document.copy();
+			let mut drawn = |resolved: &crate::scene::playback::Resolved<'_>| {
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let mut scene = crate::scene::extract::extract(&document);
+				resolved.apply_history(&document, &mut scene);
+				undo.restore(&mut document);
+				laid(&scene)
+			};
+			let mut clip = recording.resolve_at(&still, 0.0).unwrap();
+			let mut changed = 0;
+			for (i, take) in takes.iter().enumerate() {
+				for live in [&mut kept, &mut slow, &mut forgetting, &mut anew] {
+					push_ribbon(live, &file, take);
+				}
+				forgetting.forget_before(forgetting.time());
+				let trail = laid(kept.frame().unwrap());
+				assert_eq!(laid(slow.frame().unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: without the fast history");
+				assert_eq!(laid(forgetting.frame().unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: forgetting");
+				assert_eq!(laid(anew.frame().unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: each frame anew");
+				let time = at(i as u32) as f32;
+				assert!(clip.at(time));
+				assert_eq!(drawn(&clip), trail, "MinLength {min_length}, set: {set}, frame {i}: in a clip");
+				assert_eq!(trail.is_none(), set && (43..47).contains(&i), "set: {set}, frame {i}");
+				changed += usize::from(trail.as_ref().is_some_and(|trail| trail.1.places(&trail.0).is_some()));
+				if i % 7 == 3 {
+					assert_eq!(drawn(&recording.resolve_at(&still, time).unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: alone");
+					let mut once = live(true);
+					takes[..=i].iter().for_each(|take| push_ribbon(&mut once, &file, take));
+					assert_eq!(laid(once.frame().unwrap()), trail, "MinLength {min_length}, set: {set}, frame {i}: read at once");
+				}
+			}
+			assert!((60..120).contains(&changed), "{changed} of 140 frames laid");
+		}
+	}
+
+	/// A change that comes with a later take than the one of its frame lays the texture as if it had come in time, where the scene
+	/// goes on from the frame before and where it is resolved anew.
+	#[test]
+	fn a_late_change_lays_a_live_trail_s_texture_as_one_in_time() {
+		for (first, late) in [(None, [(15, "TextureLength", 0.5)]), (Some((5, "TextureLength", 0.8)), [(15, "TextureLength", 0.5)]), (Some((5, "TextureMode", 1.0)), [(17, "TextureMode", 2.0)]), (Some((5, "TextureLength", 0.8)), [(15, "MaxLength", 0.6)]), (Some((5, "TextureLength", 0.8)), [(15, "Enabled", 0.0)]), (Some((5, "TextureLength", 0.8)), [(15, "End1", -3.0)])] {
+			for (min_length, rebuilt, set) in [(0.0f32, false), (0.7, false), (0.0, true), (0.7, true)].into_iter().flat_map(|(min_length, rebuilt)| [false, true].map(|set| (min_length, rebuilt, set))) {
+				// (a place can come late only for ends that are set)
+				if late[0].1 == "End1" && !set {
+					continue;
+				}
+				let file = ribbon(0.4, min_length, 2);
+				let part = model(vec![InstanceBuilder::new("Part").with_name("Late")]);
+				let run = |when: u32, each: bool| {
+					let mut live = Live::new().with_mode(super::Mode::Kept);
+					for i in 0..30 {
+						let sets: Vec<_> = first.into_iter().filter(|change| change.0 == i).chain(late.into_iter().filter(|_| i == when)).collect();
+						let take = ribbon_take(i, f64::from(i) * 0.13, &sets);
+						push_ribbon(&mut live, &file, &if set { ribbon_set(i, take, 0..0) } else { take });
+						if rebuilt && i == 21 {
+							live.push(LiveFrame { scene: Some(&part), parents: &[String::new()], playback: b"{}", ..Default::default() }).unwrap();
+						}
+						if each {
+							live.frame().unwrap();
+						}
+					}
+					laid(live.frame().unwrap())
+				};
+				let in_time = run(late[0].0, false);
+				assert_eq!(run(21, true), in_time, "{first:?}, {late:?}, MinLength {min_length}, rebuilt: {rebuilt}, set: {set}");
+				assert_eq!(run(21, false), in_time, "{first:?}, {late:?}, MinLength {min_length}, rebuilt: {rebuilt}, set: {set}: drawn once");
+			}
+		}
+	}
+
+	/// Whatever a changed trail's texture and points go by does the same in a live scene, whether it comes with the take of its frame or
+	/// with a later one, and whether the scene goes on or is resolved anew then, as where all of it is read at once.
+	#[test]
+	fn what_a_changed_live_trail_goes_by_counts_the_same_late_and_in_time() {
+		let act = |when: f64, target: &str, what: serde_json::Value| {
+			let mut action = serde_json::json!({"at": when, "target": format!("World.Holder.{target}")});
+			action.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+			action
+		};
+		let set = |name: &str, value: serde_json::Value| act(at(15), "Ribbon", serde_json::json!({"set": {name: value}}));
+		let away = |target: &str| [(15, ""), (17, "World.Holder")].map(|(when, parent)| act(at(when), target, serde_json::json!({"parent": parent}))).to_vec();
+		let tween = |name: &str, what: serde_json::Value| {
+			let mut tween = serde_json::json!({"target": "World.Holder.Ribbon", "property": name, "at": at(15), "duration": 0.2});
+			tween.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+			(Vec::new(), Some(tween), 21)
+		};
+		// what comes: actions or a tween, and the take it comes with when it is late
+		let cases: [(Vec<serde_json::Value>, Option<serde_json::Value>, u32); 13] = [
+			(vec![set("Lifetime", 0.15.into())], None, 21),
+			(vec![set("MinLength", 0.3.into())], None, 21),
+			(vec![act(at(15), "Ribbon", serde_json::json!({"clear": true}))], None, 21),
+			// (a hair after its frame, as a recording has it where something leaves the world)
+			(vec![act(at(15) + 1.2e-5, "Ribbon", serde_json::json!({"clear": true}))], None, 16),
+			(vec![set("Attachment0", "World.Holder.End2".into())], None, 21),
+			(vec![set("Attachment1", "World.Holder.End2".into())], None, 21),
+			(away("End1"), None, 21),
+			(away("Ribbon"), None, 21),
+			tween("TextureLength", serde_json::json!({"to": 0.3})),
+			tween("Lifetime", serde_json::json!({"to": 0.15})),
+			tween("MinLength", serde_json::json!({"to": 0.3})),
+			tween("MaxLength", serde_json::json!({"to": 0.6})),
+			tween("TextureLength", serde_json::json!({"keys": [{"at": at(12), "value": 0.8}, {"at": at(24), "value": 0.3}]})),
+		];
+		let mut wrong = Vec::new();
+		for (case, (actions, tween, late_take)) in cases.iter().enumerate() {
+			for (min_length, set) in [(0.0f32, false), (0.1, false), (0.0, true), (0.1, true)] {
+				let file = ribbon(0.4, min_length, 2);
+				let run = |mode: super::Mode, late: bool, rebuilt: bool, each: bool| {
+					let mut live = Live::new().with_mode(mode);
+					if rebuilt {
+						// (beside a tween each frame is resolved anew)
+						live.playback.tweens = serde_json::from_value(serde_json::json!([{"target": "World.Holder", "property": "Reflectance", "to": 0.5, "at": 0.0, "duration": 0.5}])).unwrap();
+					}
+					for i in 0..30 {
+						let mut take = ribbon_take(i, f64::from(i) * 0.13, if i == 5 { &[(5, "TextureLength", 0.8)] } else { &[] });
+						if set {
+							take = ribbon_set(i, take, 0..0);
+						}
+						let comes = |what: &&serde_json::Value| if late { i == *late_take } else { (what["at"].as_f64().unwrap() * 60.0).round() == f64::from(i) };
+						take["actions"].as_array_mut().unwrap().extend(actions.iter().filter(comes).cloned());
+						if let Some(tween) = tween.as_ref().filter(comes) {
+							live.playback.tweens.push(serde_json::from_value(tween.clone()).unwrap());
+						}
+						push_ribbon(&mut live, &file, &take);
+						if each {
+							live.frame().unwrap();
+						}
+					}
+					let trail = laid(live.frame().unwrap());
+					assert!(!(rebuilt && each) || live.remade() >= 29, "each after the first is resolved anew");
+					trail
+				};
+				let whole = run(super::Mode::Anew, false, false, false);
+				assert!(whole.is_some());
+				for (late, rebuilt, each) in [(false, false, true), (false, true, true), (true, false, true), (true, true, true), (true, false, false), (true, true, false)] {
+					if run(super::Mode::Kept, late, rebuilt, each) != whole {
+						wrong.push(format!("case {case}, MinLength {min_length}, set: {set}, late: {late}, resolved anew: {rebuilt}, each frame drawn: {each}"));
+					}
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	/// What comes late and changes only a changed trail's look leaves what was read of it: the next frame reads itself alone.
+	#[test]
+	fn a_late_look_of_a_changed_live_trail_reads_nothing_again() {
+		for (name, value, expected) in [("Brightness", 2.0, 1), ("LightEmission", 0.5, 1), ("TextureLength", 0.5, 22), ("MinLength", 0.3, 22)] {
+			let file = ribbon(0.4, 0.0, 2);
+			let mut live = Live::new().with_mode(super::Mode::Kept);
+			let mut before = 0;
+			for i in 0..=21 {
+				let sets = match i {
+					5 => vec![(5, "TextureLength", 0.8)],
+					21 => vec![(15, name, value)],
+					_ => Vec::new(),
+				};
+				push_ribbon(&mut live, &file, &ribbon_take(i, f64::from(i) * 0.13, &sets));
+				live.frame().unwrap();
+				let read = live.kept.as_ref().unwrap().0.resolved().trail_frames_scanned.load(std::sync::atomic::Ordering::Relaxed);
+				if i == 21 {
+					assert_eq!(read - before, expected, "{name}");
+				}
+				before = read;
+			}
+		}
+	}
+
+	/// A live scene with a tween anywhere is resolved anew at each frame. It goes on from what it read of a changed trail, and reads
+	/// it again only where something came late for a frame it had read.
+	#[test]
+	fn a_changed_live_trail_beside_a_tween_reads_each_frame_once() {
+		let changes = [(5, "TextureLength", 0.5), (12, "TextureMode", 1.0), (20, "TextureMode", 2.0), (20, "Enabled", 0.0), (24, "Enabled", 1.0), (40, "MaxLength", 0.6), (50, "TextureLength", 1.5)];
+		for (min_length, set) in [(0.0f32, false), (0.7, false), (0.0, true)] {
+			let file = ribbon(0.4, min_length, 2);
+			let [mut plain, mut tweened] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+			tweened.playback.tweens = serde_json::from_value(serde_json::json!([{"target": "World.Holder", "property": "Reflectance", "to": 0.5, "at": 0.0, "duration": 0.5}])).unwrap();
+			let mut read = Vec::new();
+			for i in 0..80 {
+				// (one comes ten frames late)
+				let sets: Vec<_> = changes.iter().copied().filter(|change| change.0 == i).chain((i == 70).then_some((60, "TextureLength", 0.8))).collect();
+				let mut take = ribbon_take(i, f64::from(i) * 0.13, &sets);
+				if set {
+					take = ribbon_set(i, take, 0..0);
+				}
+				push_ribbon(&mut plain, &file, &take);
+				push_ribbon(&mut tweened, &file, &take);
+				assert_eq!(laid(tweened.frame().unwrap()), laid(plain.frame().unwrap()), "MinLength {min_length}, set: {set}, frame {i}");
+				read.push(tweened.kept.as_ref().unwrap().0.resolved().trail_frames_scanned.load(std::sync::atomic::Ordering::Relaxed));
+			}
+			// (all of them at the first change and at the late one, but for the three it leaves out while the trail is off)
+			let expected: Vec<_> = (0..80).map(|i| match i { 5 => 6, 70 => 68, _ => 1 }).collect();
+			assert_eq!(read, expected, "MinLength {min_length}, set: {set}");
+			assert_eq!(tweened.remade(), 79, "each after the first is resolved anew");
+		}
+	}
+
+	/// A trail with more points than a changed one keeps loses the oldest at its first change, the same in a live scene, in one that
+	/// forgot its past and in a frame drawn alone.
+	#[test]
+	fn a_live_trail_keeps_the_most_points_as_a_recording_does() {
+		use crate::scene::trails::MOST_POINTS;
+		let count = MOST_POINTS + 1_000;
+		let file = ribbon(20.0, 0.0, 0);
+		let at = |i: usize| i as f64 / 8192.0;
+		let take = |range: std::ops::Range<usize>, sets: serde_json::Value| {
+			let motion = [("End0", 1.0), ("End1", -1.0)].map(|(name, y)| {
+				let keys: Vec<_> = range.clone().map(|i| serde_json::json!({"at": at(i), "cframe": [at(i) * 8.0, y, 0]})).collect();
+				serde_json::json!({"target": format!("World.Holder.{name}"), "keys": keys})
+			});
+			let actions: Vec<_> = sets.as_object().unwrap().iter().map(|(name, value)| serde_json::json!({"at": at(range.start), "target": "World.Holder.Ribbon", "set": {name: value}})).collect();
+			serde_json::json!({"frames": range.clone().map(at).collect::<Vec<_>>(), "motion": motion, "actions": actions})
+		};
+		let none = serde_json::json!({});
+		let takes = [take(0..count, none.clone()), take(count..count + 1, serde_json::json!({"TextureMode": 2})), take(count + 1..count + 2, none.clone()), take(count + 2..count + 50, none)];
+		let [mut kept, mut forgetting] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+		let (mut document, recording) = recorded_ribbon(&file, &takes);
+		let still = document.copy();
+		for (index, take) in takes.iter().enumerate() {
+			push_ribbon(&mut kept, &file, take);
+			push_ribbon(&mut forgetting, &file, take);
+			let trail = laid(kept.frame().unwrap());
+			assert_eq!(trail.as_ref().unwrap().0.len(), if index == 0 { count } else { MOST_POINTS + 1 });
+			assert!(laid(forgetting.frame().unwrap()) == trail, "take {index}: forgetting");
+			let gone = forgetting.forget_before_all(forgetting.time());
+			assert!(index > 0 || gone.track_keys > 0);
+			let resolved = recording.resolve_at(&still, take["frames"].as_array().unwrap().last().unwrap().as_f64().unwrap() as f32).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			resolved.apply_history(&document, &mut scene);
+			undo.restore(&mut document);
+			assert!(laid(&scene) == trail, "take {index}: alone");
+		}
+	}
+
+	/// A Lifetime that grows once the scene let go of its past brings no point back, and leaves the texture where it lay. Nor does the
+	/// first change cut another number of points then.
+	#[test]
+	fn a_longer_lifetime_leaves_a_live_trail_s_texture_that_forgot_its_past() {
+		for (mode, max_length, changes) in [
+			(2, 0.0, &[(10, "TextureLength", 0.5), (15, "TextureLength", 1.5), (31, "Lifetime", 1.0)][..]),
+			(2, 0.0, &[(31, "Lifetime", 1.0), (35, "TextureMode", 1.0), (38, "TextureMode", 2.0)]),
+			(2, 0.0, &[(31, "TextureMode", 0.0), (32, "Lifetime", 1.0), (33, "TextureMode", 2.0)]),
+			// (what the last frame before the first change made isn't cut by it)
+			(2, 0.45, &[(31, "MaxLength", 0.0)]),
+			(0, 0.45, &[(31, "TextureMode", 2.0)]),
+			(0, 0.45, &[(33, "TextureMode", 2.0), (33, "MaxLength", 0.0)]),
+		] {
+			for min_length in [0.0f32, 0.1, 0.7] {
+				let file = ribbon_of(0.1, min_length, mode, max_length);
+				let [mut kept, mut forgetting] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+				for i in 0..50 {
+					let sets: Vec<_> = changes.iter().copied().filter(|change| change.0 == i).collect();
+					let take = ribbon_take(i, f64::from(i) * 0.13, &sets);
+					push_ribbon(&mut kept, &file, &take);
+					push_ribbon(&mut forgetting, &file, &take);
+					let trail = laid(kept.frame().unwrap());
+					assert_eq!(laid(forgetting.frame().unwrap()), trail, "{changes:?}, MaxLength {max_length}, MinLength {min_length}, frame {i}");
+					let gone = forgetting.forget_before_all(forgetting.time());
+					assert!(i != 30 || gone.keys + gone.track_keys > 0);
+				}
+			}
+		}
+	}
+
+	/// A scene as text without what differs between two loads of the same file (referents) or between runs (map order), and
+	/// without where a chrome was read (its `Origin`, which compares equal to any other: a live scene's holds the frames so
+	/// far, the written recording's all of them).
+	fn text(mut scene: Scene) -> String {
+		scene.lineage.clear();
+		let mut out = without_referents(&format!("{scene:?}"));
+		while let Some(found) = out.find("origin: Origin(") {
+			let open = found + "origin: Origin".len();
+			let mut depth = 0;
+			let close = out[open..]
+				.char_indices()
+				.find(|&(_, c)| {
+					depth += match c {
+						'(' | '[' | '{' => 1,
+						')' | ']' | '}' => -1,
+						_ => 0,
+					};
+					depth == 0
+				})
+				.map_or(out.len(), |(at, _)| open + at + 1);
+			out.replace_range(found..close, "origin");
+		}
+		out
+	}
+
+	#[test]
+	fn a_live_scene_without_the_screen_leaves_the_player_gui_out() {
+		let mut live = Live::new().without_screen();
+		let gui = InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(InstanceBuilder::new("ScreenGui").with_name("Hud"));
+		let scene = model(vec![mover(), gui]);
+		let parents = [String::new(), String::new()];
+		let playback = serde_json::to_vec(&serde_json::json!({
+			"actions": [{"at": 0.0, "set": {"Enabled": false}, "target": "PlayerGui.Hud"}, {"at": 0.0, "set": {"Transparency": 0.5}, "target": "Mover"}],
+			"motion": [],
+			"frames": [0.0]
+		}))
+		.unwrap();
+		live.push(LiveFrame { scene: Some(&scene), parents: &parents, refs: &[], playback: &playback, camera: b"[]" }).unwrap();
+		// a ScreenGui that comes later, under the PlayerGui already handed over
+		let later = model(vec![InstanceBuilder::new("ScreenGui").with_name("Later")]);
+		live.push(LiveFrame { scene: Some(&later), parents: &["PlayerGui".to_string()], refs: &[], playback: b"{\"frames\":[0.01667]}", camera: b"[]" }).unwrap();
+		let (document, playback) = live.recording();
+		assert!(document.dom.descendants().all(|instance| instance.class != "PlayerGui" && instance.class != "ScreenGui"));
+		assert_eq!(playback.actions.len(), 1);
+		assert_eq!(playback.actions[0].target, "Mover");
+		assert!(live.scene().is_ok());
+	}
+
+	/// A rig moving in a ViewportFrame of a ScreenGui: its motion is left out with the PlayerGui it moves in, as its
+	/// actions are (a track kept would move an instance the scene does not hold).
+	#[test]
+	fn a_live_scene_without_the_screen_leaves_a_rig_moving_in_the_player_gui_out() {
+		let mut live = Live::new().without_screen();
+		let rig = InstanceBuilder::new("Model").with_name("Rig").with_child(InstanceBuilder::new("Part").with_name("Torso").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity())));
+		let world_model = InstanceBuilder::new("WorldModel").with_name("WorldModel").with_child(rig);
+		let viewport = InstanceBuilder::new("ViewportFrame").with_name("ViewportFrame").with_child(world_model);
+		let gui = InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(InstanceBuilder::new("ScreenGui").with_name("Rewards").with_child(viewport));
+		let scene = model(vec![mover(), gui]);
+		let parents = [String::new(), String::new()];
+		let key = |x: f64| serde_json::json!([x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+		let playback = serde_json::to_vec(&serde_json::json!({
+			"motion": [{"keys": [{"at": 0.0, "cframe": key(0.0)}], "target": "PlayerGui.Rewards.ViewportFrame.WorldModel.Rig.Torso"}, {"keys": [{"at": 0.0, "cframe": key(1.0)}], "target": "Mover"}],
+			"frames": [0.0]
+		}))
+		.unwrap();
+		live.push(LiveFrame { scene: Some(&scene), parents: &parents, refs: &[], playback: &playback, camera: b"[]" }).unwrap();
+		let more = serde_json::to_vec(&serde_json::json!({"motion": [{"keys": [{"at": 0.01667, "cframe": key(2.0)}], "target": "PlayerGui.Rewards.ViewportFrame.WorldModel.Rig.Torso"}], "frames": [0.01667]})).unwrap();
+		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &more, camera: b"[]" }).unwrap();
+		let (_, playback) = live.recording();
+		assert_eq!(playback.motion.len(), 1);
+		assert_eq!(playback.motion[0].target, "Mover");
+		assert!(live.scene().is_ok());
+	}
+
+	#[test]
+	fn a_live_frame_reaches_decal_actions_received_in_advance() {
+		use rbx_dom_weak::types::Content;
+		let badge = InstanceBuilder::new("Decal").with_name("Badge").with_property("TextureContent", Content::from_uri("rbxassetid://1")).with_property("ZIndex", 2i32);
+		let grid = InstanceBuilder::new("Texture").with_name("Grid").with_property("TextureContent", Content::from_uri("rbxassetid://2")).with_property("ZIndex", -2i32);
+		let plate = InstanceBuilder::new("Part")
+			.with_name("Plate")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_children([badge, grid]);
+		let panels = InstanceBuilder::new("Folder").with_name("Panels").with_child(plate);
+		let scene = model(vec![InstanceBuilder::new("Model").with_name("Rack").with_child(panels)]);
+		let first = br#"{"frames":[0.0],"actions":[
+			{"at":0.03,"target":"Rack","class":"Decal","set":{"Transparency":0.25}},
+			{"at":0.03,"target":"Rack.Panels","class":"Texture","set":{"ZIndex":4,"Transparency":0}},
+			{"at":0.05,"target":"Rack.Panels.Plate.Grid","set":{"Transparency":1}},
+			{"at":0.07,"target":"Rack.Panels.Plate.Grid","parent":"Rack.Panels","set":{"Transparency":0}},
+			{"at":0.09,"target":"Rack.Panels.Plate.Grid","parent":"Rack.Panels.Plate"}
+		]}"#;
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			live.push(LiveFrame { scene: Some(&scene), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+			// Only the frame times arrive now. On the shared face the higher visible ZIndex wins.
+			for (time, expected_grid, top) in [
+				(0.0, Some((-2, 0.0)), 2),
+				(0.02, Some((-2, 0.0)), 2),
+				(0.04, Some((4, 0.0)), 4),
+				(0.06, Some((4, 1.0)), 2),
+				(0.08, None, 2),
+				(0.10, Some((4, 0.0)), 4),
+				(0.12, Some((4, 0.0)), 4),
+			] {
+				if time > 0.0 {
+					let playback = serde_json::to_vec(&serde_json::json!({"frames": [time]})).unwrap();
+					live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+				}
+				let decals = &live.frame().unwrap().parts[0].decals;
+				let grid = decals.iter().find(|d| d.tiling.is_some());
+				assert_eq!(grid.map(|d| (d.z_index, d.transparency)), expected_grid, "single={single} at {time}");
+				let badge = decals.iter().find(|d| d.tiling.is_none()).unwrap();
+				assert_eq!(badge.transparency, if time < 0.03 { 0.0 } else { 0.25 });
+				assert_eq!(decals.iter().filter(|d| d.transparency < 1.0).map(|d| d.z_index).max(), Some(top));
+			}
+			assert_eq!(live.documents_differed(), 0);
+			assert_eq!(live.differed(), 0);
+			assert!(live.remade() <= 4, "keep the frames between and after the actions incremental");
+		}
+	}
+
+	#[test]
+	fn a_live_scene_is_the_written_recording_at_each_frame() {
+		const FRAMES: u32 = 40;
+		let mut live = Live::new();
+		let (mut all_actions, mut keys) = (Vec::new(), Vec::new());
+		for frame in 0..FRAMES {
+			let (roots, actions, motion) = take(frame);
+			let scene = (!roots.is_empty()).then(|| model(roots));
+			let parents: Vec<String> = scene.iter().map(|_| String::new()).collect();
+			let playback = serde_json::to_vec(&serde_json::json!({"actions": actions, "motion": motion, "frames": [at(frame)]})).unwrap();
+			all_actions.extend(actions);
+			keys.extend(motion.iter().flat_map(|entry| entry["keys"].as_array().unwrap().clone()));
+			live.push(LiveFrame { scene: scene.as_deref(), parents: &parents, refs: &[], playback: &playback, camera: b"[]" }).unwrap();
+			let drawn = live.scene().unwrap();
+			// the written recording: every instance in one file, the playback whole, resolved at this frame
+			let mut document = load::read_bytes(&model(vec![mover(), late()])).unwrap();
+			document.play = true;
+			let written = serde_json::json!({"actions": all_actions, "motion": [{"keys": keys, "target": "Mover"}], "frames": (0..FRAMES).map(at).collect::<Vec<_>>(), "play": true});
+			let playback: Playback = serde_json::from_value(written).unwrap();
+			// (the written file holds the late part from the start, hidden: a live scene before it came draws it nowhere either)
+			let time = at(frame) as f32;
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let mut whole = crate::scene::extract::extract(&document);
+			resolved.apply_history(&document, &mut whole);
+			undo.restore(&mut document);
+			if frame >= 5 {
+				assert_eq!(text(drawn), text(whole), "frame {frame}");
+			} else {
+				// (before it came, the written file's late part is a hidden part the live scene does not have)
+				let mut whole = whole;
+				whole.parts.retain(|part| part.transparency < 1.0);
+				let mut drawn = drawn;
+				drawn.parts.retain(|part| part.transparency < 1.0);
+				assert_eq!(text(drawn), text(whole), "frame {frame}");
+			}
+		}
+	}
+
+	#[test]
+	fn a_late_emit_moves_the_new_quads_but_preserves_the_previous_snapshot() {
+		use crate::render::{camera::CameraSpec, particles};
+		use rbx_dom_weak::types::NumberRange;
+
+		let dust = InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+			.with_property("Rate", 125.0f32)
+			.with_property("Speed", NumberRange::new(0.0, 0.0))
+			.with_property("Lifetime", NumberRange::new(1.0, 1.0))
+			.with_property("LockedToPart", false);
+		let arm = InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("Transparency", 1.0f32)
+			.with_property("CFrame", CFrame::new(Vector3::new(-3.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_child(dust));
+		let bytes = model(vec![arm]);
+		let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 16.0], target: [0.0; 3], fov: 60.0 }.place(None, 64, 64);
+		let view = camera.view_projection(1.0);
+		let corners = |scene: &Scene| {
+			let emitter = &scene.particles[0];
+			let mut vertices = Vec::new();
+			particles::quads(emitter, &particles::simulate(emitter), &camera, 1.0, Some(&view), &mut vertices);
+			vertices.into_iter().map(|v| {
+				let at = view.project_point3(glam::Vec3::from(v.position));
+				assert!(at.x.abs() < 1.0 && at.y.abs() < 1.0 && (0.0..1.0).contains(&at.z) && v.color[3] > 0.0);
+				at.x
+			}).collect::<Vec<_>>()
+		};
+		let mut live = Live::new().without_screen().with_mode(super::Mode::Check).with_single_doc(true).with_history_fast(true);
+		live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: br#"{"frames":[0,0.01,0.02]}"#, ..Default::default() }).unwrap();
+		let before = live.scene().unwrap();
+		let left = corners(&before);
+		assert_eq!(left.len(), 12);
+		assert!(left.iter().all(|&x| x < 0.0));
+
+		// The edit and burst arrive one take late, at the same time as the second Rate birth.
+		let playback = br#"{"frames":[0.03],"actions":[
+			{"at":0.02,"target":"Arm.Tip.Dust","class":"ParticleEmitter","emit":1},
+			{"at":0.02,"target":"Arm","set":{"CFrame":[3,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		live.push(LiveFrame { playback, ..Default::default() }).unwrap();
+		let after = live.frame().unwrap();
+		let births = after.particles[0].births.as_ref().unwrap();
+		assert_eq!(births.iter().map(|b| (b.index, b.cframe.translation.x)).collect::<Vec<_>>(), [(1, 3.0), (0, -3.0), (2, 3.0), (3, 3.0)]);
+		let moved = corners(after);
+		assert_eq!(moved.len(), 24);
+		assert!(moved[..6].iter().all(|&x| x < 0.0));
+		assert!(moved[6..].iter().all(|&x| x > 0.0));
+		assert_eq!(corners(&before), left);
+		assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0));
+	}
+
+	#[test]
+	fn a_queued_burst_keeps_the_older_live_birth_across_a_sweep() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 0.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(1.0, 1.0)))]);
+		let first = br#"{"frames":[0,0.01,0.02],"actions":[
+			{"at":0.01,"target":"Arm.Dust","emit":1},
+			{"at":0.035,"target":"Arm.Dust","emit":1},
+			{"at":0.035,"target":"Arm","set":{"CFrame":[4,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		let positions = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter().map(|b| b.cframe.translation.x).collect::<Vec<_>>();
+		for fast in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Kept).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			assert_eq!(positions(&before), [0.0]);
+			live.push(LiveFrame { playback: br#"{"frames":[0.03]}"#, ..Default::default() }).unwrap();
+			assert_eq!(positions(live.frame().unwrap()), [0.0]);
+			live.push(LiveFrame { playback: br#"{"frames":[0.04]}"#, ..Default::default() }).unwrap();
+			live.forget_before_all(0.04);
+			assert_eq!(positions(live.frame().unwrap()), [0.0, 4.0]);
+			assert_eq!(positions(&before), [0.0]);
+			assert_eq!(live.remade(), 1);
+		}
+	}
+
+
+	#[test]
+	fn queued_endpoints_survive_a_sweep_and_a_later_file_reference() {
+		let end = |name: &str, x| InstanceBuilder::new("Attachment").with_name(name)
+			.with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_children([end("A", 1.0), end("B", 2.0), end("C", 3.0), InstanceBuilder::new("Beam").with_name("Ray")])]);
+		let reference = |name: &str, target: &str| ("Arm.Ray".to_string(), name.to_string(), target.to_string());
+		for single in [true, false] {
+			for mode in [super::Mode::Check, super::Mode::Kept] {
+				let mut live = Live::new().with_mode(mode).with_single_doc(single);
+				let first = br#"{"frames":[0,0.02],"actions":[
+					{"at":0.055,"target":"Arm.Ray","set":{"Attachment0":"Arm.B"}},
+					{"at":0,"target":"Arm.Ray","set":{"Attachment0":"Arm.A"}},
+					{"at":0.095,"target":"Arm.Ray","set":{"Attachment0":null}},
+					{"at":0.12,"target":"Arm.Ray","set":{"Attachment0":"Arm.B"}},
+					{"at":0.14,"target":"Arm.Ray","set":{"Attachment0":null}}
+				]}"#;
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &[reference("Attachment1", "Arm.C")], playback: first, ..Default::default() }).unwrap();
+				let x = |scene: &Scene| scene.beams.first().map(|beam| beam.attachment0.translation.x);
+				let before = live.scene().unwrap();
+				assert_eq!(x(&before), Some(1.0));
+				live.forget_before_all(0.02);
+				live.push(LiveFrame { refs: &[reference("Attachment0", "Arm.C")], playback: br#"{"frames":[0.04]}"#, ..Default::default() }).unwrap();
+				assert_eq!(x(live.frame().unwrap()), Some(1.0));
+				live.push(LiveFrame { playback: br#"{"frames":[0.06,0.08]}"#, ..Default::default() }).unwrap();
+				let middle = live.scene().unwrap();
+				assert_eq!(x(&middle), Some(2.0));
+				let swept = live.forget_before_all(0.08);
+				assert_eq!(swept.actions, usize::from(mode == super::Mode::Kept));
+				// Both calls land in the same frame. The later call wins despite its earlier raw time.
+				live.push(LiveFrame { playback: br#"{"actions":[{"at":0.09,"target":"Arm.Ray","set":{"Attachment0":"Arm.A"}}]}"#, ..Default::default() }).unwrap();
+				live.push(LiveFrame { playback: br#"{"frames":[0.10]}"#, ..Default::default() }).unwrap();
+				assert_eq!(x(live.frame().unwrap()), Some(1.0));
+				assert_eq!(x(live.frame().unwrap()), Some(1.0));
+				live.push(LiveFrame { playback: br#"{"frames":[0.12]}"#, ..Default::default() }).unwrap();
+				assert_eq!(x(live.frame().unwrap()), Some(2.0));
+				live.push(LiveFrame { playback: br#"{"frames":[0.14]}"#, ..Default::default() }).unwrap();
+				assert_eq!(x(live.frame().unwrap()), None);
+				assert_eq!(x(&middle), Some(2.0));
+				assert_eq!(x(&before), Some(1.0));
+				assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 2));
+			}
+		}
+	}
+
+	#[test]
+	fn exact_frame_sets_already_received_stay_incremental() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Pad")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))]);
+		let actions: Vec<_> = (1..=12).rev().map(|i| serde_json::json!({"at": at(i), "target":"Pad", "set":{"Transparency": i as f32 / 16.0}})).collect();
+		let first = serde_json::to_vec(&serde_json::json!({"frames":[0], "actions":actions})).unwrap();
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: &first, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			for i in 1..=14 {
+				let playback = serde_json::to_vec(&serde_json::json!({"frames":[at(i)]})).unwrap();
+				live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+				assert_eq!(live.frame().unwrap().parts[0].transparency, i.min(12) as f32 / 16.0);
+			}
+			assert_eq!(before.parts[0].transparency, 0.0);
+			assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0));
+		}
+	}
+
+	#[test]
+	fn tracked_endpoints_follow_world_keys_across_folder_moves() {
+		let frame = |x| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let tip = InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", frame(2.0))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Child").with_property("CFrame", frame(1.0)));
+		let mount = InstanceBuilder::new("Folder").with_name("Mount").with_child(InstanceBuilder::new("Folder").with_name("Inner").with_child(tip));
+		let world = InstanceBuilder::new("Folder").with_name("World").with_children([
+			InstanceBuilder::new("Part").with_name("A").with_property("CFrame", frame(10.0)).with_child(mount),
+			InstanceBuilder::new("Part").with_name("B").with_property("CFrame", frame(30.0))
+				.with_child(InstanceBuilder::new("Attachment").with_name("Anchor").with_property("CFrame", frame(5.0))),
+			InstanceBuilder::new("Attachment").with_name("Fixed"),
+			InstanceBuilder::new("Beam").with_name("Ray").with_property("TextureSpeed", 1.0f32),
+			InstanceBuilder::new("Trail").with_name("Ribbon").with_property("MinLength", 0.0f32).with_property("Enabled", true),
+		]);
+		let bytes = model(vec![world]);
+		let tip = "World.A.Mount.Inner.Tip";
+		let anchor = "World.B.Anchor";
+		let pair = |name: &str, target: &str| ["World.Ray", "World.Ribbon"].map(|of| (of.to_string(), name.to_string(), target.to_string()));
+		let fixed = pair("Attachment1", "World.Fixed");
+		let ends = pair("Attachment0", tip);
+		let children = pair("Attachment0", &format!("{tip}.Child"));
+		let parents = [String::new()];
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single).with_history_fast(fast);
+			let mut offset = 0.0;
+			for i in 0..=13 {
+				let t = at(i);
+				let motion = |target: &str, x: f32| serde_json::json!({"target": target, "keys": [{"at": t, "cframe": [x, 0, 0]}]});
+				let parent = |target: &str| serde_json::json!({"at": t, "target": "World.A.Mount", "parent": target});
+				let local = |target: &str, x: f32| serde_json::json!({"at": t, "target": target, "set": {"CFrame": [x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}});
+				let keys = match i {
+					0 => vec![motion(tip, 12.0), motion("World.B", 30.0), motion(anchor, 35.0)],
+					3 => vec![motion("World.B", 40.0)],
+					4 => vec![motion(tip, 14.0), motion(anchor, 46.0)],
+					5 => vec![motion(anchor, 60.0)],
+					9 => vec![motion(tip, 99.0)],
+					10 => vec![motion("World.B", 50.0)],
+					_ => vec![],
+				};
+				let actions = match i {
+					2 => vec![parent("World.B")],
+					4 | 7 => vec![parent(anchor)],
+					6 => vec![parent("")],
+					8 => vec![local(anchor, 3.0)],
+					9 => vec![local(tip, 4.0)],
+					12 => vec![serde_json::json!({"at": t, "target": tip, "parent": ""})],
+					13 => vec![serde_json::json!({"at": t, "target": tip, "parent": "World.A.Mount.Inner"})],
+					_ => vec![],
+				};
+				let refs: &[_] = match i {
+					0 => &fixed,
+					1 => &ends,
+					11 => &children,
+					_ => &[],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [t], "motion": keys, "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					refs,
+					playback: &playback,
+					camera: b"[]",
+				}).unwrap();
+				let scene = live.frame().unwrap();
+				if i == 0 || i == 12 {
+					assert!(scene.beams.is_empty() && scene.trails.is_empty(), "frame {i}");
+					continue;
+				}
+				let x = match i {
+					1..=3 => 12.0,
+					4..=8 => 14.0,
+					9 => 47.0,
+					10 => 57.0,
+					_ => 58.0,
+				};
+				let trail = &scene.trails[0];
+				assert_eq!(trail.cframe0.translation.x, x, "frame {i}");
+				if (4..=7).contains(&i) {
+					assert_eq!(trail.points.last().unwrap().position0.x, x);
+				}
+				if i == 6 {
+					// A detached Folder still supplies a frame for the Trail. The Beam needs a drawn endpoint.
+					assert!(scene.beams.is_empty());
+				} else {
+					let beam = &scene.beams[0];
+					assert_eq!(beam.attachment0.translation.x, x, "frame {i}");
+					assert!(i == 1 || beam.texture_offset > offset, "scroll stalled or restarted at frame {i}");
+					offset = beam.texture_offset;
+				}
+			}
+			assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0), "single={single} fast={fast}");
+		}
+	}
+
+	#[test]
+	fn tracked_endpoints_use_the_applied_model_pivot() {
+		let frame = |x| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let part = |name: &str, x: f32| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", frame(x));
+		let rig = InstanceBuilder::new("Model").with_name("Rig").with_property("WorldPivotData", rbx_dom_weak::types::Variant::OptionalCFrame(None)).with_children([
+			part("Left", 10.0),
+			part("Right", 30.0).with_property("PivotOffset", frame(2.0)),
+			InstanceBuilder::new("Folder").with_name("Mount").with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", frame(1.0))),
+			InstanceBuilder::new("Folder").with_name("Parts"),
+			InstanceBuilder::new("Attachment").with_name("Fixed"),
+			InstanceBuilder::new("Beam").with_name("Ray"),
+		]);
+		let bytes = model(vec![rig]);
+		let extra = model(vec![part("Extra", 90.0)]);
+		let refs = [
+			("Rig.Ray".to_string(), "Attachment0".to_string(), "Rig.Mount.Tip".to_string()),
+			("Rig.Ray".to_string(), "Attachment1".to_string(), "Rig.Fixed".to_string()),
+		];
+		let primary = [("Rig".to_string(), "PrimaryPart".to_string(), "Rig.Left".to_string())];
+		let root = [String::new()];
+		let parts = ["Rig.Parts".to_string()];
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			for (i, pivot) in [20.0, 50.0, 55.0, 20.0, 32.0, 42.0, 55.0, 65.0, 70.0, 70.0].into_iter().enumerate() {
+				let t = at(i as u32);
+				let key = |target: &str, x: f32| serde_json::json!({"target": target, "keys": [{"at": t, "cframe": [x, 0, 0]}]});
+				let motion = match i {
+					0 => vec![key("Rig.Mount.Tip", 21.0), key("Rig.Left", 10.0), key("Rig.Right", 30.0)],
+					2 => vec![key("Rig.Left", 20.0)],
+					5 => vec![key("Rig.Right", 40.0)],
+					7 => vec![key("Rig.Left", 30.0), key("Rig.Right", 100.0)],
+					_ => vec![],
+				};
+				let actions = match i {
+					4 => vec![serde_json::json!({"at": t, "target": "Rig", "set": {"PrimaryPart": "Rig.Right"}})],
+					6 => vec![serde_json::json!({"at": t, "target": "Rig", "set": {"PrimaryPart": null}})],
+					8 => vec![
+						serde_json::json!({"at": t, "target": "Rig", "set": {"PrimaryPart": "Rig.Right"}}),
+						serde_json::json!({"at": t, "target": "Rig.Right", "set": {"CFrame": [70, -2, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1]}}),
+					],
+					9 => vec![serde_json::json!({"at": t, "target": "Rig.Right", "set": {"PivotOffset": [5, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})],
+					_ => vec![],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [t], "actions": actions, "motion": motion})).unwrap();
+				live.push(LiveFrame {
+					scene: match i {
+						0 => Some(bytes.as_slice()),
+						1 => Some(extra.as_slice()),
+						_ => None,
+					},
+					parents: match i {
+						0 => &root,
+						1 => &parts,
+						_ => &[],
+					},
+					refs: match i {
+						0 => &refs,
+						3 => &primary,
+						_ => &[],
+					},
+					playback: &playback,
+					camera: b"[]",
+				}).unwrap();
+				let beam = &live.frame().unwrap().beams[0];
+				assert_eq!(beam.attachment0, glam::Affine3A::from_translation(glam::Vec3::X * 21.0), "frame {i}");
+				assert_eq!(beam.attachment1.translation.y, if i == 9 { 3.0 } else { 0.0 }, "frame {i}");
+				assert_eq!(beam.attachment1.translation.x, pivot, "frame {i}");
+			}
+			assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0));
+		}
+	}
+
+	#[test]
+	fn an_attachment_track_under_a_folder_does_not_repeat_the_primary_parts_motion() {
+		let frame = |x| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let scene = model(vec![
+			InstanceBuilder::new("Model").with_name("Rig").with_children([
+				InstanceBuilder::new("Part").with_name("Body").with_property("CFrame", frame(10.0)),
+				InstanceBuilder::new("Folder").with_name("Mount").with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", frame(2.0))),
+			]),
+			InstanceBuilder::new("Attachment").with_name("Fixed"),
+			InstanceBuilder::new("Beam").with_name("Ray"),
+		]);
+		let refs = [
+			("Rig".to_string(), "PrimaryPart".to_string(), "Rig.Body".to_string()),
+			("Ray".to_string(), "Attachment0".to_string(), "Rig.Mount.Tip".to_string()),
+			("Ray".to_string(), "Attachment1".to_string(), "Fixed".to_string()),
+		];
+		let parents = [String::new(), String::new(), String::new()];
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			for (i, body) in [10.0, 30.0, 40.0].into_iter().enumerate() {
+				let t = at(i as u32);
+				let tip = if i == 0 { 12.0 } else { 32.0 };
+				let motion = |target: &str, x: f32| serde_json::json!({"target": target, "keys": [{"at": t, "cframe": [x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}]});
+				let mut keys = vec![motion("Rig.Body", body)];
+				if i < 2 {
+					keys.push(motion("Rig.Mount.Tip", tip));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [t], "motion": keys})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(scene.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					refs: if i == 0 { &refs } else { &[] },
+					playback: &playback,
+					camera: b"[]",
+				}).unwrap();
+				assert_eq!(live.frame().unwrap().beams[0].attachment0.translation.x, tip);
+			}
+			assert_eq!(live.differed(), 0);
+			assert_eq!(live.documents_differed(), 0);
+			assert_eq!(live.remade(), 0);
+		}
+	}
+
+	/// A small random stream, the same for a seed: a rig walking and holding still, a trail and an emitter on it, effects
+	/// switched under a model that new parts keep coming into, a model parented out of the world and back and into a
+	/// folder, parts parented into a folder in another order than they first moved, beams given their attachments later
+	/// by reference, Explosions, two frames in a take at times.
+	struct Stream {
+		random: Random,
+		frame: u32,
+		parts: u32,
+		beams: u32,
+	}
+
+	/// A take: new roots (with their parents' paths), references, playback entries, camera keys
+	type Take = (Vec<(InstanceBuilder, String)>, Vec<(String, String, String)>, serde_json::Value, serde_json::Value);
+
+	/// Hands a take to each of `lives`.
+	fn push_take(lives: &mut [&mut Live], (roots, refs, playback, camera): Take) {
+		let parents: Vec<String> = roots.iter().map(|(_, parent)| parent.clone()).collect();
+		let scene = (!roots.is_empty()).then(|| model(roots.into_iter().map(|(root, _)| root).collect()));
+		let playback = serde_json::to_vec(&playback).unwrap();
+		let camera = serde_json::to_vec(&camera).unwrap();
+		for live in lives {
+			live.push(LiveFrame { scene: scene.as_deref(), parents: &parents, refs: &refs, playback: &playback, camera: &camera }).unwrap();
+		}
+	}
+
+	/// The tests' random numbers, the same for a seed.
+	struct Random(u64);
+
+	impl Random {
+		fn next(&mut self) -> u64 {
+			self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+			self.0 >> 33
+		}
+
+		fn chance(&mut self, percent: u64) -> bool {
+			self.next() % 100 < percent
+		}
+	}
+
+	impl Stream {
+		fn world() -> InstanceBuilder {
+			let body = InstanceBuilder::new("Part")
+				.with_name("Body")
+				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+				.with_property("CFrame", CFrame::new(Vector3::new(0.0, 3.0, 0.0), Matrix3::identity()))
+				.with_child(InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity())))
+				.with_child(InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", CFrame::new(Vector3::new(0.0, -1.0, 0.0), Matrix3::identity())))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Sparks").with_property("Enabled", false).with_property("Rate", 40.0f32))
+				.with_child(InstanceBuilder::new("PointLight").with_name("Lamp").with_property("Enabled", false));
+			let rig = InstanceBuilder::new("Model").with_name("Rig").with_child(body);
+			let core = InstanceBuilder::new("Part")
+				.with_name("Core")
+				.with_property("CFrame", CFrame::new(Vector3::new(6.0, 2.0, 0.0), Matrix3::identity()))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Glow").with_property("Rate", 15.0f32))
+				.with_child(InstanceBuilder::new("Fire").with_name("Flame").with_property("Enabled", false));
+			let fx = InstanceBuilder::new("Model").with_name("Fx").with_child(core);
+			let pad = InstanceBuilder::new("Part").with_name("Pad").with_property("Size", Vector3::new(8.0, 1.0, 8.0)).with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()));
+			let crates = (0..3).map(|index| InstanceBuilder::new("Part").with_name(format!("Crate{index}")).with_property("CFrame", CFrame::new(Vector3::new(-4.0 - index as f32 * 2.0, 1.0, 3.0), Matrix3::identity())));
+			InstanceBuilder::new("Folder").with_name("World").with_child(rig).with_child(fx).with_child(pad).with_children(crates).with_child(InstanceBuilder::new("Folder").with_name("Store"))
+		}
+
+		/// The next take: new roots (with their parents' paths), references, playback entries, camera keys.
+		fn take(&mut self) -> Take {
+			let mut roots = Vec::new();
+			let mut refs = Vec::new();
+			let mut actions = Vec::new();
+			let mut motion = Vec::new();
+			let mut frames = Vec::new();
+			let mut camera = Vec::new();
+			if self.frame == 0 {
+				roots.push((Self::world(), String::new()));
+			}
+			let count = if self.frame > 0 && self.random.chance(20) { 2 } else { 1 };
+			for _ in 0..count {
+				let frame = self.frame;
+				self.frame += 1;
+				let t = at(frame);
+				frames.push(t);
+				let x = (frame as f64 * 0.3).sin() * 4.0;
+				camera.push(serde_json::json!({"at": t, "cframe": [x, 6.0, 14.0, 1.0, 0.0, 0.0, 0.0, 0.94, 0.33, 0.0, -0.33, 0.94], "fov": 70.0}));
+				// the rig walks, or holds still (no key) for a while
+				if frame == 0 || self.random.chance(70) {
+					let y = 3.0 + (frame % 7) as f64 * 0.1;
+					motion.push(serde_json::json!({"keys": [{"at": t, "cframe": [x, y, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]}], "target": "World.Rig.Body"}));
+				}
+				if self.random.chance(30) {
+					actions.push(serde_json::json!({"at": t, "set": {"Transparency": (self.random.next() % 10) as f64 / 10.0}, "target": "World.Pad"}));
+				}
+				if self.random.chance(15) {
+					actions.push(serde_json::json!({"at": t, "enabled": self.random.chance(50), "target": "World.Fx"}));
+				}
+				if self.random.chance(15) {
+					actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "enabled": self.random.chance(60), "target": "World.Rig.Body.Sparks"}));
+				}
+				if self.random.chance(10) {
+					actions.push(serde_json::json!({"at": t, "emit": 1 + self.random.next() % 5, "target": "World.Rig.Body.Sparks"}));
+				}
+				if self.random.chance(8) {
+					actions.push(serde_json::json!({"at": t, "set": {"Enabled": self.random.chance(50)}, "target": "World.Rig.Body.Lamp"}));
+				}
+				if self.random.chance(6) {
+					let to = ["", "World", "World.Store"][(self.random.next() % 3) as usize];
+					actions.push(serde_json::json!({"at": t, "parent": to, "target": "World.Fx"}));
+				}
+				if self.random.chance(6) {
+					let index = self.random.next() % 3;
+					let to = ["World.Store", "World", ""][(self.random.next() % 3) as usize];
+					actions.push(serde_json::json!({"at": t, "parent": to, "target": format!("World.Crate{index}")}));
+				}
+				if self.random.chance(10) {
+					// a new part with its emitter under the switched model, after its switches
+					let name = format!("P{}", self.parts);
+					self.parts += 1;
+					let part = InstanceBuilder::new("Part")
+						.with_name(name.clone())
+						.with_property("CFrame", CFrame::new(Vector3::new(6.0, 4.0 + self.parts as f32, 0.0), Matrix3::identity()))
+						.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Puff").with_property("Rate", 8.0f32));
+					roots.push((part, "World.Fx".into()));
+					if self.random.chance(50) {
+						actions.push(serde_json::json!({"at": t, "set": {"Color": [0.2, 0.4, 0.9]}, "target": format!("World.Fx.{name}")}));
+					}
+				}
+				if self.random.chance(5) {
+					let name = format!("Boom{}", self.parts);
+					self.parts += 1;
+					roots.push((InstanceBuilder::new("Explosion").with_name(name), "World".into()));
+				}
+				if self.random.chance(6) {
+					// a model with an emitter that appears now: the recorder hides it from the start (out of the world at 0)
+					// and shows it at its frame, in one take
+					let name = format!("Prop{}", self.parts);
+					self.parts += 1;
+					let base = InstanceBuilder::new("Part")
+						.with_name("Base")
+						.with_property("CFrame", CFrame::new(Vector3::new(-6.0, 1.0 + self.parts as f32, -3.0), Matrix3::identity()))
+						.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 12.0f32));
+					roots.push((InstanceBuilder::new("Model").with_name(name.clone()).with_child(base), "World".into()));
+					actions.push(serde_json::json!({"at": 0.0, "parent": "", "target": format!("World.{name}")}));
+					actions.push(serde_json::json!({"at": t, "parent": "World", "target": format!("World.{name}")}));
+				}
+				if self.random.chance(6) {
+					let name = format!("Beam{}", self.beams);
+					self.beams += 1;
+					roots.push((InstanceBuilder::new("Beam").with_name(name.clone()).with_property("Width0", 0.5f32).with_property("Width1", 0.5f32), "World.Rig.Body".into()));
+					refs.push((format!("World.Rig.Body.{name}"), "Attachment0".into(), "World.Rig.Body.A0".into()));
+					refs.push((format!("World.Rig.Body.{name}"), "Attachment1".into(), "World.Fx.Core".into()));
+				}
+			}
+			// (the recorder hands over a take's actions record by record, not in time order)
+			if actions.len() > 1 && self.random.chance(50) {
+				actions.reverse();
+			}
+			let playback = serde_json::json!({"actions": actions, "motion": motion, "frames": frames});
+			(roots, refs, playback, serde_json::Value::Array(camera))
+		}
+	}
+
+	/// What a recorder hides from the start as it appears later (parented out of the world at 0 and back at its frame, in
+	/// the take it came in) extends the kept resolution, after other actions and parentings, and draws what resolving anew
+	/// draws.
+	#[test]
+	fn what_came_hidden_from_the_start_extends_the_kept_resolution() {
+		let mut live = Live::new().with_mode(super::Mode::Check);
+		let mut frame = 0;
+		for index in 0..12 {
+			let t = at(frame);
+			let mut roots = Vec::new();
+			let mut actions = vec![
+				serde_json::json!({"at": t, "set": {"Transparency": (index % 3) as f64 / 4.0}, "target": "World.Pad"}),
+				serde_json::json!({"at": t, "parent": (["World.Store", "World"][index % 2]), "target": "World.Crate1"}),
+			];
+			if index == 0 {
+				roots.push((Stream::world(), String::new()));
+			} else if index % 3 == 0 {
+				let name = format!("Prop{index}");
+				let base = InstanceBuilder::new("Part")
+					.with_name("Base")
+					.with_property("CFrame", CFrame::new(Vector3::new(-6.0, 1.0, -3.0), Matrix3::identity()))
+					.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 12.0f32));
+				roots.push((InstanceBuilder::new("Model").with_name(name.clone()).with_child(base), "World".into()));
+				actions.push(serde_json::json!({"at": 0.0, "parent": "", "target": format!("World.{name}")}));
+				actions.push(serde_json::json!({"at": t, "parent": "World", "target": format!("World.{name}")}));
+			}
+			frame += 1;
+			push_take(&mut [&mut live], (roots, Vec::new(), serde_json::json!({"actions": actions, "frames": [t]}), serde_json::json!([])));
+			live.scene().unwrap();
+		}
+		assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 0));
+		// (an earlier action on what was there before is still made anew)
+		let t = at(frame);
+		let actions = serde_json::json!([{"at": 0.0, "parent": "", "target": "World.Crate2"}]);
+		let playback = serde_json::to_vec(&serde_json::json!({"actions": actions, "frames": [t]})).unwrap();
+		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &playback, camera: b"[]" }).unwrap();
+		live.scene().unwrap();
+		assert_eq!((live.differed(), live.documents_differed(), live.remade()), (0, 0, 1));
+	}
+
+	#[test]
+	fn live_viewport_zoom_starts_from_the_limit_when_the_camera_returns() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::guis::ViewportKind;
+		use glam::{Vec3, Vec4};
+		use serde_json::json;
+
+		let view = "PlayerGui.Menu.View";
+		let lens = "PlayerGui.Menu.View.Lens";
+		let other = "PlayerGui.Menu.View.Other";
+		let yaw = Matrix3::new(Vector3::new(0.0, 0.0, 1.0), Vector3::new(0.0, 1.0, 0.0), Vector3::new(-1.0, 0.0, 0.0));
+		let camera = |name: &str, fov: f32| InstanceBuilder::new("Camera").with_name(name).with_property("FieldOfView", fov)
+			.with_property("CFrame", CFrame::new(Vector3::new(10.0, 0.0, 0.0), yaw));
+		let frame = InstanceBuilder::new("ViewportFrame").with_name("View")
+			.with_child(camera("Lens", 70.0)).with_child(camera("Other", 40.0))
+			.with_child(InstanceBuilder::new("WorldModel").with_child(InstanceBuilder::new("Part")));
+		let menu = InstanceBuilder::new("ScreenGui").with_name("Menu").with_child(frame);
+		let bytes = model(vec![InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(menu)]);
+		let mut live = Live::new().with_mode(super::Mode::Kept);
+		live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &[(view.into(), "CurrentCamera".into(), lens.into())], ..Default::default() }).unwrap();
+		let steps = [
+			(lens, json!({"FieldOfView":70}), 70.0f32),
+			(lens, json!({"FieldOfView":{"add":60}}), 120.0),
+			(view, json!({"CurrentCamera":other}), 40.0),
+			(lens, json!({"FieldOfView":{"add":-1}}), 40.0),
+			(view, json!({"CurrentCamera":lens}), 119.0),
+			(lens, json!({"FieldOfView":{"add":-130}}), 1.0),
+			(lens, json!({"FieldOfView":{"add":1}}), 2.0),
+		];
+		for (i, (target, set, expected)) in steps.into_iter().enumerate() {
+			let t = at(i as u32);
+			let playback = serde_json::to_vec(&json!({"frames":[t], "actions":[{"at":t, "target":target, "set":set}]})).unwrap();
+			live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+			let scene = live.frame().unwrap();
+			let viewport = scene.guis.iter().flat_map(|gui| &gui.viewports).next().unwrap();
+			let ViewportKind::Framed(camera) = &viewport.kind else { panic!("expected a framed world") };
+			assert_eq!(camera.fov, expected, "frame {i}");
+			let spec = CameraSpec::CFrame { components: camera.camera, fov: camera.fov, near: None };
+			for (w, h) in [(400, 200), (200, 400)] {
+				let placed = spec.place(None, w, h);
+				let aspect = w as f32 / h as f32;
+				let up = (expected.to_radians() * 0.5).tan();
+				// Looking down -X with -Z to the right.
+				let point = Vec3::new(0.0, 2.5 * up, -5.0 * aspect * up);
+				let ndc = placed.view_projection(aspect).project_point3(point);
+				assert!((ndc.x - 0.5).abs() < 1e-5 && (ndc.y - 0.25).abs() < 1e-5);
+				let ray = placed.ray_unprojection(aspect) * Vec4::new(0.5, 0.25, 1.0, 1.0);
+				assert!(ray.truncate().normalize().distance((point - placed.eye).normalize()) < 1e-5);
+			}
+			assert_eq!(live.remade(), 0);
+		}
+	}
+
+	#[test]
+	fn live_is_still_since_draw_tracks_camera_actions_and_effects() {
+		let mut live = Live::new().without_screen();
+		assert!(!live.is_still_since_draw(), "not still before the first draw");
+		let cam = |x: f64, at: f64| serde_json::to_vec(&serde_json::json!([{"at": at, "cframe": [x, 5.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+		let scene_bytes = model(vec![mover()]);
+		let pb0 = serde_json::to_vec(&serde_json::json!({"frames": [0.0]})).unwrap();
+		live.push(LiveFrame { scene: Some(&scene_bytes), parents: &[String::new()], refs: &[], playback: &pb0, camera: &cam(0.0, 0.0) }).unwrap();
+		assert!(!live.is_still_since_draw());
+		live.frame().unwrap();
+		assert!(live.is_still_since_draw(), "still right after drawing a static scene");
+
+		// Advancing frame with identical camera and no world deltas stays still.
+		let pb1 = serde_json::to_vec(&serde_json::json!({"frames": [at(1)]})).unwrap();
+		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb1, camera: &cam(0.0, at(1)) }).unwrap();
+		assert!(live.is_still_since_draw(), "identical camera key and empty delta stays still");
+
+		// PlayerGui-only actions are filtered out by `without_screen`, so the 3D world remains still.
+		let pb_gui = serde_json::to_vec(&serde_json::json!({"actions": [{"at": at(2), "set": {"Visible": false}, "target": "PlayerGui.Hud"}], "frames": [at(2)]})).unwrap();
+		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb_gui, camera: &cam(0.0, at(2)) }).unwrap();
+		assert!(live.is_still_since_draw(), "PlayerGui-only action does not dirty the 3D world");
+
+		// Moving the camera breaks stillness until redrawn.
+		let pb3 = serde_json::to_vec(&serde_json::json!({"frames": [at(3)]})).unwrap();
+		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb3, camera: &cam(1.0, at(3)) }).unwrap();
+		assert!(!live.is_still_since_draw(), "camera move breaks stillness");
+		live.frame().unwrap();
+		assert!(live.is_still_since_draw(), "still again after redrawing");
+
+		// Enabling a particle emitter via timeline action breaks stillness on subsequent frames even with empty takes.
+		let pb4 = serde_json::to_vec(&serde_json::json!({"actions": [{"at": at(4), "class": "ParticleEmitter", "enabled": true, "target": "Mover.Sparks"}], "frames": [at(4)]})).unwrap();
+		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb4, camera: &cam(1.0, at(4)) }).unwrap();
+		assert!(!live.is_still_since_draw());
+		live.frame().unwrap();
+		let pb5 = serde_json::to_vec(&serde_json::json!({"frames": [at(5)]})).unwrap();
+		live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb5, camera: &cam(1.0, at(5)) }).unwrap();
+		assert!(!live.is_still_since_draw(), "active ParticleEmitter is never still when time advances");
+	}
+
+	#[test]
+	fn a_kept_live_scene_is_the_scene_resolved_anew_at_each_frame() {
+		for seed in [1u64, 7, 42, 1234] {
+			let mut live = Live::new().with_mode(super::Mode::Check);
+			let mut stream = Stream { random: Random(seed), frame: 0, parts: 0, beams: 0 };
+			while stream.frame < 150 {
+				push_take(&mut [&mut live], stream.take());
+				live.scene().unwrap();
+			}
+			assert_eq!((live.differed(), live.documents_differed()), (0, 0), "seed {seed}");
+		}
+	}
+
+	/// A top-level part parked out of the world and brought back starts its effects afresh, live as in a clip.
+	#[test]
+	fn a_top_level_part_out_of_the_world_and_back_starts_its_effects_afresh() {
+		let mut live = Live::new().with_mode(super::Mode::Check);
+		for frame in 0..60 {
+			let mut roots = Vec::new();
+			if frame == 0 {
+				let sparks = InstanceBuilder::new("ParticleEmitter").with_name("Sparks").with_property("Rate", 30.0f32);
+				roots.push((InstanceBuilder::new("Part").with_name("Fx").with_child(sparks), String::new()));
+				roots.push((InstanceBuilder::new("Folder").with_name("World"), String::new()));
+			}
+			let actions = match frame {
+				20 => serde_json::json!([{"at": at(frame), "parent": "", "target": "Fx"}]),
+				40 => serde_json::json!([{"at": at(frame), "parent": "World", "target": "Fx"}]),
+				_ => serde_json::json!([]),
+			};
+			let camera = serde_json::json!([{"at": at(frame), "cframe": [0.0, 0.0, 14.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}]);
+			push_take(&mut [&mut live], (roots, Vec::new(), serde_json::json!({"actions": actions, "motion": [], "frames": [at(frame)]}), camera));
+			let scene = live.scene().unwrap();
+			let births = scene.particles.first().and_then(|emitter| emitter.births.as_ref()).map_or(0, |births| births.len());
+			assert!(frame < 40 || births <= (frame as usize - 40) / 2 + 1, "{births} particles at frame {frame}: some were born while it was away");
+		}
+		assert_eq!((live.differed(), live.documents_differed()), (0, 0));
+	}
+
+	/// A board of ViewportFrames on a part in the world, as a shop's billboard shows its units: a skinned rig whose Bones and
+	/// parts move, one in a frame the GUI hides, one that fades away whole, a camera in a frame's world, a joint that takes
+	/// another part, parts that come into a world and leave it for the place's; and a label beside them.
+	struct Board {
+		random: Random,
+		frame: u32,
+		/// What the next takes may change besides the rigs' motion
+		events: bool,
+		added: u32,
+		out: bool,
+		/// Where the camera looks in each frame: at the board, or away from it (none: no camera keys)
+		look: Option<fn(u32) -> bool>,
+	}
+
+	impl Board {
+		fn chance(&mut self, percent: u64) -> bool {
+			self.events && self.random.chance(percent)
+		}
+
+		fn frame(name: &str, class: &str) -> InstanceBuilder {
+			let place = CFrame::new(Vector3::new(0.0, 1.0, 12.0), Matrix3::identity());
+			let body = InstanceBuilder::new("MeshPart").with_name("Body").with_property("MeshId", rbx_dom_weak::types::ContentId::from("rbxassetid://1")).with_property("HasSkinnedMesh", true).with_property("Size", Vector3::new(2.0, 3.0, 1.0)).with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()));
+			let hip = InstanceBuilder::new("Bone").with_name("Hip").with_child(InstanceBuilder::new("Bone").with_name("Knee"));
+			let root = InstanceBuilder::new("Part").with_name("Root").with_property("Size", Vector3::new(1.0, 1.0, 1.0)).with_child(hip);
+			let spare = InstanceBuilder::new("Part").with_name("Spare").with_property("CFrame", CFrame::new(Vector3::new(3.0, 0.0, 0.0), Matrix3::identity())).with_child(InstanceBuilder::new("Bone").with_name("Wing"));
+			let joint = InstanceBuilder::new("Motor6D").with_name("Joint").with_property("Part0", root.referent()).with_property("Part1", body.referent());
+			// (an emitter on the rig: a ViewportFrame draws none)
+			let aura = InstanceBuilder::new("ParticleEmitter").with_name("Aura").with_property("Rate", 20.0f32);
+			let root = root.with_child(aura);
+			let rig = InstanceBuilder::new("Model").with_name("Rig").with_child(body).with_child(root).with_child(spare).with_child(joint);
+			InstanceBuilder::new(class)
+				.with_name(name)
+				.with_property("CameraCFrame", place)
+				.with_property("CameraFieldOfView", 50.0f32)
+				.with_child(InstanceBuilder::new("WorldModel").with_name("World").with_child(rig))
+				.with_child(InstanceBuilder::new("UICorner").with_name("Corner"))
+		}
+
+		fn take(&mut self) -> Take {
+			let frame = self.frame;
+			self.frame += 1;
+			let t = at(frame);
+			let (mut roots, mut actions, mut motion) = (Vec::new(), Vec::new(), Vec::new());
+			if frame == 0 {
+				let hidden = InstanceBuilder::new("Frame").with_name("Panel").with_property("Visible", false).with_child(Self::frame("Hidden", "ViewportFrame"));
+				let label = InstanceBuilder::new("TextLabel").with_name("Label").with_property("Text", "Units").with_property("ZIndex", 3i32);
+				// (as r-engine records a PlayerGui's GUIs, in the Adornee they name; the last one is the part's own, whose frames a client leaves
+				// empty)
+				let post = InstanceBuilder::new("Part").with_name("Post").with_property("Size", Vector3::new(8.0, 6.0, 1.0));
+				let adornee = rbx_dom_weak::types::Variant::Ref(post.referent());
+				let board = InstanceBuilder::new("SurfaceGui").with_name("Board").with_property("Adornee", adornee.clone()).with_child(Self::frame("Shown", "ViewportFrame")).with_child(Self::frame("Fading", "ViewportFrame")).with_child(hidden).with_child(label);
+				let sign = InstanceBuilder::new("BillboardGui").with_name("Sign").with_property("Adornee", adornee).with_child(Self::frame("Shown", "ViewportFrame"));
+				let bare = InstanceBuilder::new("SurfaceGui").with_name("Bare").with_child(Self::frame("Shown", "ViewportFrame"));
+				let post = post.with_child(board).with_child(sign).with_child(bare);
+				roots.push((InstanceBuilder::new("Folder").with_name("World").with_child(post), String::new()));
+				// a menu's, on the screen (a live scene without its screen leaves it out)
+				let menu = InstanceBuilder::new("ScreenGui").with_name("Menu").with_child(Self::frame("Shown", "ViewportFrame")).with_child(InstanceBuilder::new("TextLabel").with_name("Label"));
+				roots.push((InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(menu), String::new()));
+			}
+			// (moved, not turned: a turn's keys rounded to f32 are not quite a rotation, which a kept and a fresh document
+			// round apart)
+			let (sin, cos) = (frame as f64 * 0.07).sin_cos();
+			let turned = |x: f64| serde_json::json!([x + sin, cos, 0.25 * sin, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+			for (at_frame, x) in [("World.Post.Board.Shown", 0.0), ("World.Post.Board.Fading", 0.5), ("World.Post.Board.Panel.Hidden", 1.0), ("World.Post.Sign.Shown", 1.5), ("World.Post.Bare.Shown", 1.8), ("PlayerGui.Menu.Shown", 2.0)] {
+				for (what, x) in [("Root", x), ("Root.Hip", x + 0.1), ("Root.Hip.Knee", x + 0.2), ("Body", x + 0.3)] {
+					if !self.events || self.random.next() % 100 < 70 {
+						motion.push(serde_json::json!({"keys": [{"at": t, "cframe": turned(x)}], "target": format!("{at_frame}.World.Rig.{what}")}));
+					}
+				}
+			}
+			if self.chance(10) {
+				let visible = self.random.next().is_multiple_of(2);
+				actions.push(serde_json::json!({"at": t, "set": {"Visible": visible}, "target": "World.Post.Board.Panel"}));
+			}
+			if self.chance(12) {
+				let gone = if self.random.next().is_multiple_of(2) { 1.0 } else { 0.0 };
+				for part in ["Body", "Root", "Spare"] {
+					actions.push(serde_json::json!({"at": t, "set": {"Transparency": gone}, "target": format!("World.Post.Board.Fading.World.Rig.{part}")}));
+				}
+			}
+			if self.chance(10) {
+				let text = format!("Units {frame}");
+				actions.push(serde_json::json!({"at": t, "set": {"Text": text}, "target": "World.Post.Board.Label"}));
+			}
+			if self.chance(10) {
+				let opacity = (self.random.next() % 3) as f64 * 0.5;
+				actions.push(serde_json::json!({"at": t, "set": {"ImageTransparency": opacity}, "target": "World.Post.Board.Shown"}));
+			}
+			if self.chance(10) {
+				actions.push(serde_json::json!({"at": t, "set": {"Enabled": !self.random.next().is_multiple_of(3)}, "target": "World.Post.Sign"}));
+			}
+			if self.chance(10) {
+				let text = format!("Menu {frame}");
+				actions.push(serde_json::json!({"at": t, "set": {"Text": text}, "target": "PlayerGui.Menu.Label"}));
+			}
+			// the joint takes another part, whose Bones are others
+			if self.chance(10) {
+				let part = if self.random.next().is_multiple_of(2) { "Root" } else { "Spare" };
+				actions.push(serde_json::json!({"at": t, "set": {"Part0": format!("World.Post.Board.Shown.World.Rig.{part}")}, "target": "World.Post.Board.Shown.World.Rig.Joint"}));
+			}
+			// a part that comes: into a frame's world, or into the place (which changes nothing in the GUIs)
+			if self.chance(12) {
+				self.added += 1;
+				let part = InstanceBuilder::new("Part").with_name(format!("Extra{}", self.added)).with_property("CFrame", CFrame::new(Vector3::new(1.0, 2.0, 0.0), Matrix3::identity()));
+				roots.push((part, if self.random.next().is_multiple_of(2) { "World.Post.Board.Shown.World.Rig".to_string() } else { "World".to_string() }));
+			}
+			// the spare part leaves its rig for the place and comes back, moving all the while (not with a camera: a scene
+			// resolved anew, which that test compares with, walks a moved stretch where the file has it)
+			if self.look.is_none() && self.chance(10) {
+				self.out = !self.out;
+				actions.push(serde_json::json!({"at": t, "parent": if self.out { "World" } else { "World.Post.Sign.Shown.World.Rig" }, "target": "World.Post.Sign.Shown.World.Rig.Spare"}));
+			}
+			let playback = serde_json::json!({"actions": actions, "motion": motion, "frames": [t]});
+			// the board (the post at the origin) seen from 30 studs in front, or the camera turned round
+			let camera = match self.look {
+				Some(look) => {
+					let turn = if look(frame) { 1.0 } else { -1.0 };
+					serde_json::json!([{"at": t, "cframe": [0.0, 3.0, -30.0, -turn, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, -turn], "fov": 70.0}])
+				}
+				None => serde_json::json!([]),
+			};
+			(roots, Vec::new(), playback, camera)
+		}
+
+		fn run(seed: u64, events: bool, screen: bool, frames: u32, each: impl FnMut(u32, &Scene)) {
+			Self::run_with(seed, events, screen, frames, super::Mode::Check, None, each);
+		}
+
+		#[allow(clippy::too_many_arguments)]
+		fn run_with(seed: u64, events: bool, screen: bool, frames: u32, mode: super::Mode, look: Option<fn(u32) -> bool>, mut each: impl FnMut(u32, &Scene)) {
+			let live = Live::new().with_mode(mode);
+			let mut live = if screen { live } else { live.without_screen() };
+			let mut board = Board { random: Random(seed), frame: 0, events, added: 0, out: false, look };
+			while board.frame < frames {
+				push_take(&mut [&mut live], board.take());
+				each(board.frame, &live.scene().unwrap());
+			}
+			assert_eq!((live.differed(), live.documents_differed()), (0, 0), "seed {seed}, screen {screen}");
+		}
+	}
+
+	/// What a GUI's ViewportFrames show is, whatever changes in and around them, what a GUI read anew shows.
+	#[test]
+	fn a_guis_viewport_worlds_kept_are_the_worlds_read_anew() {
+		for seed in [3u64, 11, 77, 2026] {
+			for screen in [false, true] {
+				Board::run(seed, true, screen, 150, |_, _| {});
+			}
+		}
+	}
+
+	/// While only what is in its ViewportFrames moves, a GUI is not read again: its content stays the one it had.
+	#[test]
+	fn a_rig_moving_in_a_viewport_frame_leaves_its_guis_content_alone() {
+		// (the world's two; and the screen's, in a live scene that keeps its screen)
+		for (screen, guis) in [(false, 2), (true, 3)] {
+			let mut first: Vec<std::sync::Arc<Vec<u8>>> = Vec::new();
+			let mut bones = vec![std::collections::BTreeSet::new(); guis];
+			Board::run(5, false, screen, 40, |frame, scene| {
+				// (the GUIs with ViewportFrames: a scene with its screen holds Roblox's own too)
+				let shown: Vec<_> = scene.guis.iter().filter(|gui| !gui.viewports.is_empty()).collect();
+				let content: Vec<_> = shown.iter().map(|gui| gui.content.clone()).collect();
+				assert_eq!(content.len(), guis);
+				if frame == 2 {
+					first = content;
+				} else if frame > 2 {
+					assert!(content.iter().zip(&first).all(|(now, then)| std::sync::Arc::ptr_eq(now, then)), "frame {frame}, screen {screen}");
+				}
+				for (gui, places) in shown.iter().zip(&mut bones) {
+					// (a bone of the part joined to the skinned one: the joints are found)
+					let skeleton = gui.viewports[0].scene.parts.iter().find_map(|part| part.skeleton.as_ref()).expect("a skinned part");
+					places.insert(format!("{:?}", skeleton.bones.get("Hip").expect("the joined part's bone")));
+				}
+			});
+			assert!(bones.iter().all(|bones| bones.len() == 40), "and the rigs moved in every frame");
+		}
+	}
+
+	/// While the camera looks away from a board its ViewportFrames keep what they showed, however their rigs move; when it
+	/// turns back they show at once what a GUI read anew shows.
+	#[test]
+	fn a_guis_viewport_worlds_out_of_view_wait_until_it_comes_into_view() {
+		fn look(frame: u32) -> bool {
+			!(10..30).contains(&frame) && !(45..47).contains(&frame)
+		}
+		// (two loads of the file: their referents differ)
+		let compared = |scene: &Scene| without_referents(&super::compared(scene));
+		let mut anew = Vec::new();
+		// (as a checked live scene compares it: without the screen's GUIs, which a scene without its screen leaves out)
+		Board::run_with(9, true, false, 60, super::Mode::Anew, Some(look), |_, scene| {
+			let mut scene = scene.clone();
+			scene.guis.retain(|gui| !matches!(gui.kind, crate::scene::guis::GuiKind::Screen(_) | crate::scene::guis::GuiKind::Chrome(_)));
+			anew.push(compared(&scene));
+		});
+		let mut held = None;
+		Board::run_with(9, true, false, 60, super::Mode::Kept, Some(look), |frame, scene| {
+			// (a GUI read whole, as a change in its own content reads it, shows its worlds as they are: what is held starts again)
+			let worlds: Vec<_> = scene.guis.iter().flat_map(|gui| gui.viewports.iter().map(move |viewport| (gui.content.clone(), viewport.scene.clone()))).collect();
+			if look(frame - 1) {
+				let (kept, fresh) = (compared(scene), &anew[frame as usize - 1]);
+				if &kept != fresh {
+					let at = kept.bytes().zip(fresh.bytes()).take_while(|(x, y)| x == y).count();
+					panic!("frame {frame}, in view, at byte {at}:\n  kept: {}\n  anew: {}", &kept[at.saturating_sub(200)..(at + 300).min(kept.len())], &fresh[at.saturating_sub(200)..(at + 300).min(fresh.len())]);
+				}
+				held = None;
+			} else if let Some(held) = &held {
+				type Held = Vec<(std::sync::Arc<Vec<u8>>, std::sync::Arc<Scene>)>;
+				let read_whole = |a: &Held, b: &Held| a.len() != b.len() || a.iter().zip(b).any(|(a, b)| !std::sync::Arc::ptr_eq(&a.0, &b.0));
+				let same = |a: &Held, b: &Held| a.iter().zip(b).all(|(a, b)| std::sync::Arc::ptr_eq(&a.1, &b.1));
+				if !read_whole(&worlds, held) {
+					assert!(same(&worlds, held), "frame {frame}, out of view");
+				}
+			}
+			if !look(frame - 1) && held.as_ref().is_none_or(|held| held.len() != worlds.len() || held.iter().zip(&worlds).any(|(a, b)| !std::sync::Arc::ptr_eq(&a.0, &b.0))) {
+				held = Some(worlds);
+			}
+		});
+	}
+
+	/// A long session of moving emitters ([`fast_live_history_draws_what_the_forms_before_draw_across_moving_emitters_bursts_and_long_sessions`]): a
+	/// part's and an attachment's on a rig that walks round and turns (and holds still a while), a still one's, a burst-only
+	/// one's; bursts, Rate switched off and on, Clears, lifetimes short enough that births die all along, and a camera that
+	/// cuts away from them and back.
+	struct Session {
+		random: Random,
+		frame: u32,
+		away: bool,
+		smoke_out: bool,
+	}
+
+	impl Session {
+		fn world() -> InstanceBuilder {
+			let emitter = |name: &str, rate: f32, life: (f32, f32)| {
+				InstanceBuilder::new("ParticleEmitter").with_name(name).with_property("Rate", rate).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(life.0, life.1)).with_property("Speed", rbx_dom_weak::types::NumberRange::new(2.0, 4.0))
+			};
+			let body = InstanceBuilder::new("Part")
+				.with_name("Body")
+				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+				.with_property("CFrame", CFrame::new(Vector3::new(0.0, 3.0, 4.0), Matrix3::identity()))
+				.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", CFrame::new(Vector3::new(0.5, 1.0, 0.0), Matrix3::identity())).with_child(emitter("Wisp", 30.0, (0.4, 0.8))))
+				.with_child(emitter("Sparks", 25.0, (0.5, 1.0)));
+			let post = InstanceBuilder::new("Part").with_name("Post").with_property("CFrame", CFrame::new(Vector3::new(5.0, 2.0, 0.0), Matrix3::identity())).with_child(emitter("Smoke", 12.0, (1.0, 2.0)));
+			let ground = InstanceBuilder::new("Part").with_name("Ground").with_property("CFrame", CFrame::new(Vector3::new(-5.0, 1.0, 0.0), Matrix3::identity())).with_child(emitter("Dust", 0.0, (0.3, 0.6)));
+			InstanceBuilder::new("Folder").with_name("World").with_child(InstanceBuilder::new("Model").with_name("Rig").with_child(body)).with_child(post).with_child(ground)
+		}
+
+		fn take(&mut self) -> Take {
+			let mut actions = Vec::new();
+			let mut motion = Vec::new();
+			let roots = if self.frame == 0 { vec![(Self::world(), String::new())] } else { Vec::new() };
+			let frame = self.frame;
+			self.frame += 1;
+			let t = at(frame);
+			// the camera looks at the emitters, or cuts away from them for a while
+			if self.random.chance(3) {
+				self.away = !self.away;
+			}
+			let x = if self.away { 400.0 } else { (frame as f64 * 0.02).sin() * 2.0 };
+			let camera = serde_json::json!([{"at": t, "cframe": [x, 6.0, 16.0, 1.0, 0.0, 0.0, 0.0, 0.94, 0.33, 0.0, -0.33, 0.94], "fov": 70.0}]);
+			// the rig walks round, turning, or holds still (no key) for a while
+			if frame == 0 || self.random.chance(80) {
+				let angle = frame as f64 * 0.05;
+				let (sin, cos) = angle.sin_cos();
+				motion.push(serde_json::json!({"keys": [{"at": t, "cframe": [4.0 * sin, 3.0, 4.0 * cos, cos, 0.0, sin, 0.0, 1.0, 0.0, -sin, 0.0, cos]}], "target": "World.Rig.Body"}));
+			}
+			if self.random.chance(6) {
+				actions.push(serde_json::json!({"at": t, "emit": 1 + self.random.next() % 6, "target": "World.Rig.Body.Sparks"}));
+			}
+			if self.random.chance(8) {
+				actions.push(serde_json::json!({"at": t, "emit": 1 + self.random.next() % 6, "target": "World.Ground.Dust"}));
+			}
+			if self.random.chance(4) {
+				actions.push(serde_json::json!({"at": t, "enabled": self.random.chance(50), "target": "World.Rig.Body.Sparks"}));
+			}
+			if self.random.chance(4) {
+				actions.push(serde_json::json!({"at": t, "enabled": self.random.chance(60), "target": "World.Rig.Body.Tip.Wisp"}));
+			}
+			if self.random.chance(2) {
+				actions.push(serde_json::json!({"at": t, "clear": true, "target": "World.Post.Smoke"}));
+			}
+			// Smoke leaves the world and comes back: it goes on from the scans it left
+			if self.random.chance(3) {
+				self.smoke_out = !self.smoke_out;
+				actions.push(serde_json::json!({"at": t, "parent": if self.smoke_out { "" } else { "World.Post" }, "target": "World.Post.Smoke"}));
+			}
+			if self.random.chance(2) {
+				actions.push(serde_json::json!({"at": t, "clear": true, "target": "World.Rig.Body.Sparks"}));
+			}
+			let playback = serde_json::json!({"actions": actions, "motion": motion, "frames": [t]});
+			(roots, Vec::new(), playback, camera)
+		}
+	}
+
+	#[test]
+	fn fast_live_history_draws_what_the_forms_before_draw_across_moving_emitters_bursts_and_long_sessions() {
+		for seed in [3u64, 11] {
+			// a live scene with the fast forms against one with the forms before (`R_OBJECT_LIVE_HISTORY_FAST=0`, what a live scene
+			// drew before them), each frame: the whole scene (`compared`) and its history bit for bit
+			let mut fast = Live::new().with_mode(super::Mode::Kept).with_history_fast(true);
+			let mut before = Live::new().with_mode(super::Mode::Kept).with_history_fast(false);
+			let mut session = Session { random: Random(seed), frame: 0, away: false, smoke_out: false };
+			while session.frame < 500 {
+				push_take(&mut [&mut fast, &mut before], session.take());
+				assert_same_scene(fast.frame().unwrap(), before.frame().unwrap(), format_args!("seed {seed}: frame {}", session.frame));
+			}
+			// (the still emitters went on from the frame before, not worked out again but for the clears, switches and
+			// bursts; the two on the moving rig are worked out again each frame, as the forms before work out every one)
+			assert!(fast.emitters_kept * 10 >= fast.emitters_drawn * 3, "seed {seed}: {} of {} emitters went on", fast.emitters_kept, fast.emitters_drawn);
+			assert_eq!(before.emitters_kept, 0, "seed {seed}");
+		}
+	}
+
+	/// A live scene that forgets its history behind a window draws every frame as one that keeps it all (the whole scene and
+	/// its history bit for bit: moving emitters, bursts, switches, clears, an emitter leaving the world and coming back, a
+	/// part's Transparency set every frame and its Color now and then), and holds at most a third of the other's keys and
+	/// states and half its actions, which grow with the frames.
+	#[test]
+	fn a_live_scene_forgetting_behind_a_window_draws_every_frame_as_before() {
+		for seed in [5u64, 17] {
+			let mut forgetting = Live::new().with_mode(super::Mode::Kept).with_history_fast(true);
+			let mut keeping = Live::new().with_mode(super::Mode::Kept).with_history_fast(true);
+			let mut session = Session { random: Random(seed), frame: 0, away: false, smoke_out: false };
+			let mut forgot = super::Forgot::default();
+			while session.frame < 1200 {
+				let frame = session.frame;
+				let (roots, refs, mut playback, camera) = session.take();
+				let t = at(frame);
+				let actions = playback["actions"].as_array_mut().unwrap();
+				actions.push(serde_json::json!({"at": t, "set": {"Transparency": (frame % 7) as f64 * 0.1}, "target": "World.Post"}));
+				if frame.is_multiple_of(10) {
+					actions.push(serde_json::json!({"at": t, "set": {"Color": [(frame % 3) as f64 * 0.3, 0.5, 0.2]}, "target": "World.Ground"}));
+				}
+				push_take(&mut [&mut forgetting, &mut keeping], (roots, refs, playback, camera));
+				let time = forgetting.time();
+				// (cut at the latest frame: every list keeps only what the frame reads, a track back to its emitters' oldest
+				// live birth)
+				let gone = forgetting.forget_before(time);
+				forgot = super::Forgot { keys: forgot.keys + gone.keys, track_keys: forgot.track_keys + gone.track_keys, states: forgot.states + gone.states, actions: forgot.actions + gone.actions };
+				assert_same_scene(forgetting.frame().unwrap(), keeping.frame().unwrap(), format_args!("seed {seed}: frame {frame}"));
+			}
+			assert!(forgot.keys > 0 && forgot.track_keys > 0 && forgot.states > 0 && forgot.actions > 0, "seed {seed}: {forgot:?}");
+			let keys = |live: &Live| live.playback.motion.iter().map(|motion| motion.keys.len()).sum::<usize>();
+			let held = |live: &Live| live.kept.as_ref().unwrap().0.held();
+			// (what the live births read back to, half again: the rig's emitters' particles live up to 2 s, longer while the
+			// camera looks away)
+			assert!(keys(&forgetting) * 3 <= keys(&keeping), "seed {seed}: {} of {} motion keys held", keys(&forgetting), keys(&keeping));
+			assert!(held(&forgetting)[0] * 3 <= held(&keeping)[0], "seed {seed}: {:?} / {:?}", held(&forgetting), held(&keeping));
+			assert!(held(&forgetting)[1] * 3 <= held(&keeping)[1], "seed {seed}: {:?} / {:?}", held(&forgetting), held(&keeping));
+			// (actions: forgotten once a sweep)
+			let actions = forgetting.playback.actions.len();
+			assert!(actions * 2 <= keeping.playback.actions.len(), "seed {seed}: {actions} actions held");
+			assert!(keys(&keeping) >= 800 && keeping.playback.actions.len() >= 1200, "seed {seed}: the other keeps every key and action");
+		}
+	}
+
+	/// A scene's [`super::compared`] text with each referent put as the order it first comes in: two live scenes load a
+	/// recording each, with referents of their own.
+	fn without_referents(text: &str) -> String {
+		use std::fmt::Write;
+		const REF: &str = "Ref(Some(";
+		let mut seen: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+		let mut out = String::with_capacity(text.len());
+		let mut rest = text;
+		while let Some(at) = rest.find(REF) {
+			let start = at + REF.len();
+			let len = rest[start..].find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len() - start);
+			let count = seen.len();
+			let index = *seen.entry(&rest[start..start + len]).or_insert(count);
+			out.push_str(&rest[..start]);
+			let _ = write!(out, "#{index}");
+			rest = &rest[start + len..];
+		}
+		out.push_str(rest);
+		out
+	}
+
+	/// Panics, `label` said, where two scenes ([`super::compared`], [`without_referents`]) first differ.
+	fn assert_same_scene(a: &Scene, b: &Scene, label: std::fmt::Arguments<'_>) {
+		let (a, b) = (without_referents(&super::compared(a)), without_referents(&super::compared(b)));
+		if a != b {
+			let at = a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count();
+			let near = |text: &str| String::from_utf8_lossy(&text.as_bytes()[at.saturating_sub(200)..(at + 200).min(text.len())]).into_owned();
+			panic!("{label}: the scenes differ at byte {at}: {} / {}", near(&a), near(&b));
+		}
+	}
+
+	/// An explicit BodyColors value matching its class default still wins over a conflicting
+	/// BrickColor. The binary writer omits the palette property, but a typed take can hold both. A recorder whose parts hold what the
+	/// BodyColors wrote gives the format's number: the limb draws in its own colour, whichever way the take comes.
+	#[test]
+	fn clothing_body_color_precedence_survives_live_default_stripping() {
+		use crate::scene::typed_delta::{TypedDeltaFrame, TypedDeltaInstance};
+		use rbx_dom_weak::types::{BrickColor, Content, Enum, Variant};
+		use rbx_dom_weak::{Ustr, ustr};
+
+		let precise = crate::scene::props::default(ustr("BodyColors"), ustr("TorsoColor3")).unwrap();
+		let Variant::Color3(rgb) = precise else { panic!("expected TorsoColor3") };
+		// (whole 255ths, which the file and the default hold a last digit apart)
+		let expected = (glam::Vec3::new(rgb.r, rgb.g, rgb.b) * 255.0).round() / 255.0;
+		let blue = BrickColor::ReallyBlue.to_color3uint8();
+		let own = glam::Vec3::new(f32::from(blue.r), f32::from(blue.g), f32::from(blue.b)) / 255.0;
+		assert!(expected != glam::Vec3::X && expected != own);
+
+		for (rig, class, torso, version) in [(0, "Part", "Torso", None), (1, "MeshPart", "UpperTorso", None), (0, "Part", "Torso", Some(2)), (1, "MeshPart", "UpperTorso", Some(2))] {
+			let playback = serde_json::to_vec(&serde_json::json!({ "playbackVersion": version, "frames": [0] })).unwrap();
+			let mut instances = Vec::new();
+			let mut root = InstanceBuilder::new("Model").with_name("Rig");
+			let mut add = |class: &str, name: &str, properties: Vec<(Ustr, Variant)>| {
+				let record_id = instances.len() as u32;
+				if record_id != 0 {
+					root.add_child(InstanceBuilder::new(class).with_name(name).with_properties(properties.clone()));
+				}
+				instances.push(TypedDeltaInstance {
+					record_id,
+					parent_record: (record_id != 0).then_some(0),
+					parent_folder: None,
+					create_folder: None,
+					class_name: class.into(),
+					name: name.into(),
+					path: if record_id == 0 { name.into() } else { format!("Rig.{name}") },
+					properties,
+					inline_refs: Vec::new(),
+				});
+			};
+			add("Model", "Rig", vec![]);
+			add("Humanoid", "Humanoid", vec![(ustr("RigType"), Enum::from_u32(rig).into())]);
+			add(class, torso, vec![(ustr("BrickColor"), BrickColor::ReallyBlue.into())]);
+			add("Pants", "Pants", vec![(ustr("PantsTemplateContent"), Content::from_uri("rbxassetid://2").into())]);
+			add("BodyColors", "BodyColors", vec![(ustr("TorsoColor3"), precise.clone()), (ustr("TorsoColor"), BrickColor::ReallyRed.into())]);
+
+			let bytes = model(vec![root]);
+			let offline = crate::scene::extract::extract(&load::read_bytes(&bytes).unwrap());
+			let mut binary = Live::new();
+			binary.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: &playback, ..Default::default() }).unwrap();
+			let mut typed = Live::new();
+			typed.push_typed(TypedDeltaFrame { instances, frames: vec![0.0], playback_version: version, ..Default::default() }).unwrap();
+			let live = if version.is_some() { own } else { expected };
+			for (source, scene, expected) in [("offline", offline, expected), ("binary", binary.scene().unwrap(), live), ("typed", typed.scene().unwrap(), live)] {
+				let part = scene.parts.iter().find(|part| part.path.ends_with(torso)).expect(torso);
+				assert_eq!(part.color, expected, "{source} {torso}");
+				let composite = part.composite.as_ref().unwrap();
+				assert_eq!(composite.pants.as_ref().unwrap().image, "rbxassetid://2");
+				assert_eq!(composite.colors[0], expected.to_array(), "{source} {torso}");
+			}
+		}
+	}
+
+	/// The recorder's format is the whole recording's, whichever take gives it: the first, or one after frames were drawn, whose limbs then
+	/// draw in their own colours too; the takes after it needn't, and one that can't be read gives none. However the frames are resolved,
+	/// and in a new recording not before it gives its own
+	#[test]
+	fn the_recorders_format_holds_from_the_take_that_gives_it() {
+		use super::Mode;
+		use crate::scene::typed_delta::TypedDeltaFrame;
+		let rig = InstanceBuilder::new("Model").with_name("Rig").with_children([
+			InstanceBuilder::new("Humanoid"),
+			InstanceBuilder::new("Part").with_name("Head").with_property("Color", rbx_dom_weak::types::Color3uint8::new(0, 0, 255)),
+			InstanceBuilder::new("BodyColors").with_property("HeadColor3", rbx_dom_weak::types::Color3::new(1.0, 0.0, 0.0)),
+		]);
+		let bytes = model(vec![rig]);
+		for mode in [Mode::Kept, Mode::Anew, Mode::Check] {
+			for single_doc in [false, true] {
+				for typed in [false, true] {
+					for given in [0, 2] {
+						let mut live = Live::new().with_mode(mode).with_single_doc(single_doc).without_screen();
+						assert!(live.push(LiveFrame { scene: Some(b"no scene"), parents: &[String::new()], playback: br#"{"playbackVersion": 99}"#, ..Default::default() }).is_err());
+						assert!(live.push(LiveFrame { camera: b"no camera", playback: br#"{"playbackVersion": 99}"#, ..Default::default() }).is_err());
+						assert!(live.push_typed(TypedDeltaFrame { terrain: Some(vec![255]), playback_version: Some(99), ..Default::default() }).is_err());
+						for frame in 0..4u32 {
+							let (version, time) = ((frame == given).then_some(2), frame as f32 / 60.0);
+							let json = |version: Option<u32>| serde_json::to_vec(&serde_json::json!({ "playbackVersion": version, "frames": [time] })).unwrap();
+							let scene = (frame == 0).then_some(&bytes[..]);
+							if typed {
+								if scene.is_some() {
+									live.push(LiveFrame { scene, parents: &[String::new()], ..Default::default() }).unwrap();
+								}
+								live.push_typed(TypedDeltaFrame { frames: vec![f64::from(time)], playback_version: version, ..Default::default() }).unwrap();
+							} else {
+								live.push(LiveFrame { scene, parents: &[String::new()], playback: &json(version), ..Default::default() }).unwrap();
+							}
+							let color = live.frame().unwrap().parts[0].color;
+							assert_eq!(color, if frame < given { glam::Vec3::X } else { glam::Vec3::Z }, "{mode:?}, single: {single_doc}, typed: {typed}, given at {given}, frame {frame}");
+						}
+						assert_eq!(live.differed, 0);
+						assert!(live.scene().unwrap().warnings.is_empty());
+					}
+				}
+			}
+		}
+	}
+
+	/// A Humanoid's Health of 100 is the class's default, but at a MaxHealth of 200 its name tag shows half a bar. (A live scene keeps
+	/// its Humanoids' Health where it keeps a StarterGui: see `chrome::keeps_live_health`.)
+	#[test]
+	fn a_health_of_100_survives_live_default_stripping() {
+		use crate::scene::guis::GuiKind;
+		use crate::scene::typed_delta::{TypedDeltaFrame, TypedDeltaInstance};
+		use rbx_dom_weak::types::Variant;
+		use rbx_dom_weak::{Ustr, ustr};
+
+		type Properties = Vec<(Ustr, Variant)>;
+		let health = |scene: &Scene| scene.guis.iter().find_map(|gui| if let GuiKind::NameTag(tag) = &gui.kind { Some(tag.health) } else { None });
+		for (max, share) in [(200.0f32, Some(0.5)), (100.0, None)] {
+			let rig: [(&str, &str, Properties); 3] = [
+				("Model", "Rig", Vec::new()),
+				("Part", "Head", vec![(ustr("Size"), Vector3::new(2.0, 1.0, 1.0).into()), (ustr("CFrame"), CFrame::new(Vector3::new(0.0, 4.5, 0.0), Matrix3::identity()).into())]),
+				("Humanoid", "Humanoid", vec![(ustr("MaxHealth"), max.into()), (ustr("Health_XML"), 100.0f32.into())]),
+			];
+			let mut root = InstanceBuilder::new("Model").with_name("Rig");
+			let mut instances = Vec::new();
+			for (record_id, (class, name, properties)) in (0u32..).zip(rig) {
+				if record_id != 0 {
+					root.add_child(InstanceBuilder::new(class).with_name(name).with_properties(properties.clone()));
+				}
+				instances.push(TypedDeltaInstance {
+					record_id,
+					parent_record: (record_id != 0).then_some(0),
+					parent_folder: None,
+					create_folder: None,
+					class_name: class.into(),
+					name: name.into(),
+					path: if record_id == 0 { name.into() } else { format!("Rig.{name}") },
+					properties,
+					inline_refs: Vec::new(),
+				});
+			}
+			let starter_gui = || InstanceBuilder::new("StarterGui").with_name("~StarterGui");
+			let bytes = model(vec![root, starter_gui()]);
+			let offline = crate::scene::extract::extract(&load::read_bytes(&bytes).unwrap());
+			let mut binary = Live::new();
+			binary.push(LiveFrame { scene: Some(&bytes), parents: &[String::new(), String::new()], playback: br#"{"frames":[0]}"#, ..Default::default() }).unwrap();
+			let mut typed = Live::new();
+			typed.push_typed(TypedDeltaFrame { instances, file_roots: vec![starter_gui()], frames: vec![0.0], ..Default::default() }).unwrap();
+			for (source, scene) in [("offline", offline), ("binary", binary.scene().unwrap()), ("typed", typed.scene().unwrap())] {
+				assert_eq!(health(&scene), Some(share), "{source}, 100 of {max}");
+			}
+		}
+	}
+
+	/// Differential proof: identical multi-frame streams fed through `Live::push` (.rbxm + JSON)
+	/// and `Live::push_typed` (`TypedDeltaFrame`) must yield identical scenes, histories, and cameras
+	/// on every single frame (including multi-root folders, ContentId folding, inline/cross-take refs,
+	/// `Set`/`SetRef`/`Enabled`/`TimeScale`/`Emit`/`Clear`/`Parent`/`Stage`, `Lighting`, `PlayerGui`
+	/// filtering, and moving/reparented attachments).
+	#[test]
+	fn typed_delta_matches_rbxm_live_scene_every_frame() {
+		use crate::scene::typed_delta::{
+			TypedDeltaAction, TypedDeltaCameraKey, TypedDeltaFolder, TypedDeltaFrame, TypedDeltaInstance, TypedDeltaMotion, TypedDeltaMotionKey, TypedDeltaRef, TypedDeltaTarget, TypedDeltaValue,
+		};
+		use rbx_dom_weak::types::{ContentId, Variant};
+		use rbx_dom_weak::ustr;
+
+		for screen in [false, true] {
+			let mut rbxm_live = if screen { Live::new() } else { Live::new().without_screen() };
+			let mut typed_live = if screen { Live::new() } else { Live::new().without_screen() };
+			rbxm_live.set_aspect(16.0 / 9.0);
+			typed_live.set_aspect(16.0 / 9.0);
+
+			for frame in 0u32..16 {
+				let t = at(frame);
+				let cam_cf = [frame as f64 * 0.25, 6.0, 14.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+				let mut typed = TypedDeltaFrame {
+					frame,
+					time: t,
+					frames: vec![t],
+					camera: vec![TypedDeltaCameraKey { at: t, cframe: cam_cf, fov: 70.0 }],
+					..Default::default()
+				};
+				let mut rbxm_roots: Vec<(InstanceBuilder, String)> = Vec::new();
+				let mut rbxm_refs: Vec<(String, String, String)> = Vec::new();
+				let mut rbxm_actions: Vec<serde_json::Value> = Vec::new();
+				let mut rbxm_motion: Vec<serde_json::Value> = Vec::new();
+
+				if frame == 0 {
+					let part_cf = CFrame::new(Vector3::new(0.0, 3.0, 0.0), Matrix3::identity());
+					let part2_cf = CFrame::new(Vector3::new(5.0, 3.0, 0.0), Matrix3::identity());
+					let att_cf = CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity());
+
+					// World (0) -> Body (1) -> Tip (2, Attachment), Sparks (3, ParticleEmitter with legacy ContentId Texture);
+					// World (0) -> TargetPart (4); ~Lighting -> SkyA (5) + BloomA (6) (two instances in one new folder);
+					// PlayerGui -> Hud (7) (filtered when !screen).
+					let leaf_color = rbx_dom_weak::types::Color3::new(0.23333, 0.40555, 0.21444);
+					let body = InstanceBuilder::new("Part")
+						.with_name("Body")
+						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+						.with_property("Color", leaf_color)
+						.with_property("CFrame", part_cf)
+						.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", att_cf))
+						.with_child(
+							InstanceBuilder::new("ParticleEmitter")
+								.with_name("Sparks")
+								.with_property("Enabled", false)
+								.with_property("Rate", 20.0f32)
+								.with_property("Texture", Variant::ContentId(ContentId::from("rbxasset://textures/particles/sparkles_main.dds"))),
+						);
+					let target_part = InstanceBuilder::new("Part")
+						.with_name("TargetPart")
+						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+						.with_property("CFrame", part2_cf);
+					let world = InstanceBuilder::new("Folder").with_name("World").with_child(body).with_child(target_part);
+					let lighting_folder = InstanceBuilder::new("Folder")
+						.with_name("~Lighting")
+						.with_child(InstanceBuilder::new("BloomEffect").with_name("BloomA").with_property("Enabled", true))
+						.with_child(InstanceBuilder::new("BlurEffect").with_name("BlurA").with_property("Enabled", false));
+					let player_gui = InstanceBuilder::new("PlayerGui").with_name("PlayerGui").with_child(InstanceBuilder::new("ScreenGui").with_name("Hud"));
+					let starter_gui = InstanceBuilder::new("StarterGui").with_name("~StarterGui").with_property("TopbarEnabled", true);
+					rbxm_roots.push((world, String::new()));
+					rbxm_roots.push((lighting_folder, String::new()));
+					rbxm_roots.push((player_gui, String::new()));
+					rbxm_roots.push((starter_gui, String::new()));
+
+					typed.instances = vec![
+						TypedDeltaInstance {
+							record_id: 0,
+							parent_record: None,
+							parent_folder: None,
+							create_folder: None,
+							class_name: "Folder".into(),
+							name: "World".into(),
+							path: "World".into(),
+							properties: Vec::new(),
+							inline_refs: Vec::new(),
+						},
+						TypedDeltaInstance {
+							record_id: 1,
+							parent_record: Some(0),
+							parent_folder: None,
+							create_folder: None,
+							class_name: "Part".into(),
+							name: "Body".into(),
+							path: "World.Body".into(),
+							properties: vec![(ustr("Size"), Vector3::new(2.0, 2.0, 2.0).into()), (ustr("Color"), leaf_color.into()), (ustr("CFrame"), part_cf.into())],
+							inline_refs: Vec::new(),
+						},
+						TypedDeltaInstance {
+							record_id: 2,
+							parent_record: Some(1),
+							parent_folder: None,
+							create_folder: None,
+							class_name: "Attachment".into(),
+							name: "Tip".into(),
+							path: "World.Body.Tip".into(),
+							properties: vec![(ustr("CFrame"), att_cf.into())],
+							inline_refs: Vec::new(),
+						},
+						TypedDeltaInstance {
+							record_id: 3,
+							parent_record: Some(1),
+							parent_folder: None,
+							create_folder: None,
+							class_name: "ParticleEmitter".into(),
+							name: "Sparks".into(),
+							path: "World.Body.Sparks".into(),
+							properties: vec![
+								(ustr("Enabled"), false.into()),
+								(ustr("Rate"), 20.0f32.into()),
+								(ustr("Texture"), Variant::ContentId(ContentId::from("rbxasset://textures/particles/sparkles_main.dds"))),
+							],
+							inline_refs: Vec::new(),
+						},
+						TypedDeltaInstance {
+							record_id: 4,
+							parent_record: Some(0),
+							parent_folder: None,
+							create_folder: None,
+							class_name: "Part".into(),
+							name: "TargetPart".into(),
+							path: "World.TargetPart".into(),
+							properties: vec![(ustr("Size"), Vector3::new(2.0, 2.0, 2.0).into()), (ustr("CFrame"), part2_cf.into())],
+							inline_refs: Vec::new(),
+						},
+						TypedDeltaInstance {
+							record_id: 5,
+							parent_record: None,
+							parent_folder: Some("~Lighting"),
+							create_folder: Some(TypedDeltaFolder { class_name: "Folder", name: "~Lighting" }),
+							class_name: "BloomEffect".into(),
+							name: "BloomA".into(),
+							path: "~Lighting.BloomA".into(),
+							properties: vec![(ustr("Enabled"), true.into())],
+							inline_refs: Vec::new(),
+						},
+						TypedDeltaInstance {
+							record_id: 6,
+							parent_record: None,
+							parent_folder: Some("~Lighting"),
+							create_folder: None,
+							class_name: "BlurEffect".into(),
+							name: "BlurA".into(),
+							path: "~Lighting.BlurA".into(),
+							properties: vec![(ustr("Enabled"), false.into())],
+							inline_refs: Vec::new(),
+						},
+						TypedDeltaInstance {
+							record_id: 7,
+							parent_record: None,
+							parent_folder: Some("PlayerGui"),
+							create_folder: Some(TypedDeltaFolder { class_name: "PlayerGui", name: "PlayerGui" }),
+							class_name: "ScreenGui".into(),
+							name: "Hud".into(),
+							path: "PlayerGui.Hud".into(),
+							properties: Vec::new(),
+							inline_refs: Vec::new(),
+						},
+					];
+					typed.file_roots = vec![InstanceBuilder::new("StarterGui").with_name("~StarterGui").with_property("TopbarEnabled", true)];
+				}
+
+				// Frame 1+: move Body and its Attachment Tip; verify the local pose updates when either Body or Tip moves.
+				if (1..=10).contains(&frame) {
+					let x = frame as f64 * 0.4;
+					let body_cf = [x, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+					let start = typed.motion_keys.len() as u32;
+					typed.motion_keys.push(TypedDeltaMotionKey { at: t, cframe: body_cf });
+					typed.motion.push(TypedDeltaMotion { record_id: 1, physics_from: None, keys_start: start, keys_len: 1 });
+					rbxm_motion.push(serde_json::json!({"keys": [{"at": t, "cframe": body_cf}], "target": "World.Body"}));
+				}
+				if frame == 1 || frame == 4 || frame == 9 {
+					let tip_cf = [frame as f64 * 0.5, 4.5, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+					let start = typed.motion_keys.len() as u32;
+					typed.motion_keys.push(TypedDeltaMotionKey { at: t, cframe: tip_cf });
+					typed.motion.push(TypedDeltaMotion { record_id: 2, physics_from: None, keys_start: start, keys_len: 1 });
+					rbxm_motion.push(serde_json::json!({"keys": [{"at": t, "cframe": tip_cf}], "target": "World.Body.Tip"}));
+				}
+				// Frame 2: enable emitter, burst, PlayerGui action (filtered when !screen), and Lighting change.
+				if frame == 2 {
+					typed.actions.push(TypedDeltaAction::Enabled { at: t, record_id: 3, class: ustr("ParticleEmitter"), enabled: true });
+					typed.actions.push(TypedDeltaAction::Emit { at: t, record_id: 3, class: ustr("ParticleEmitter"), emit: 3, cframe: None, part_size: None });
+					typed.actions.push(TypedDeltaAction::Set { at: t, target: TypedDeltaTarget::Record(7), property: ustr("Enabled"), value: TypedDeltaValue::Bool(false) });
+					typed.actions.push(TypedDeltaAction::Set { at: t, target: TypedDeltaTarget::Lighting, property: ustr("Brightness"), value: TypedDeltaValue::Float(2.5) });
+					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "enabled": true, "target": "World.Body.Sparks"}));
+					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "emit": 3, "target": "World.Body.Sparks"}));
+					rbxm_actions.push(serde_json::json!({"at": t, "set": {"Enabled": false}, "target": "PlayerGui.Hud"}));
+					rbxm_actions.push(serde_json::json!({"at": t, "set": {"Brightness": 2.5}, "target": "Lighting"}));
+				}
+				// Frame 5: graft a Beam with a cross-take ref and a SetRef, plus TimeScale.
+				if frame == 5 {
+					rbxm_roots.push((InstanceBuilder::new("Beam").with_name("Ray").with_property("Width0", 0.5f32).with_property("Width1", 0.5f32), "World.Body".into()));
+					rbxm_refs.push(("World.Body.Ray".into(), "Attachment0".into(), "World.Body.Tip".into()));
+					rbxm_actions.push(serde_json::json!({"at": t, "set": {"Attachment1": "World.TargetPart"}, "target": "World.Body.Ray"}));
+					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "timeScale": 0.5, "target": "World.Body.Sparks"}));
+
+					typed.instances.push(TypedDeltaInstance {
+						record_id: 8,
+						parent_record: Some(1),
+						parent_folder: None,
+						create_folder: None,
+						class_name: "Beam".into(),
+						name: "Ray".into(),
+						path: "World.Body.Ray".into(),
+						properties: vec![(ustr("Width0"), 0.5f32.into()), (ustr("Width1"), 0.5f32.into())],
+						inline_refs: Vec::new(),
+					});
+					typed.refs.push(TypedDeltaRef { source_record: 8, property: ustr("Attachment0"), target_record: 2 });
+					typed.actions.push(TypedDeltaAction::SetRef { at: t, record_id: 8, property: ustr("Attachment1"), target_record: Some(4) });
+					typed.actions.push(TypedDeltaAction::TimeScale { at: t, record_id: 3, class: ustr("ParticleEmitter"), time_scale: 0.5 });
+				}
+				// Frame 7: reparent moving Attachment Tip onto TargetPart, then move TargetPart on frame 8+!
+				if frame == 7 {
+					typed.actions.push(TypedDeltaAction::Parent { at: t, record_id: 2, parent_record: Some(4), parent_path: "World.TargetPart".into() });
+					typed.actions.push(TypedDeltaAction::Clear { at: t, record_id: 3, class: ustr("ParticleEmitter") });
+					typed.actions.push(TypedDeltaAction::Set { at: t, target: TypedDeltaTarget::Clouds, property: ustr("Cover"), value: TypedDeltaValue::Float(0.4) });
+					rbxm_actions.push(serde_json::json!({"at": t, "parent": "World.TargetPart", "target": "World.Body.Tip"}));
+					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "clear": true, "target": "World.Body.Sparks"}));
+					rbxm_actions.push(serde_json::json!({"at": t, "set": {"Cover": 0.4}, "target": "Workspace.Terrain.Clouds"}));
+				}
+				if (8..=12).contains(&frame) {
+					let tcf = [5.0, 3.0 + (frame - 7) as f64 * 0.3, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+					let start = typed.motion_keys.len() as u32;
+					typed.motion_keys.push(TypedDeltaMotionKey { at: t, cframe: tcf });
+					typed.motion.push(TypedDeltaMotion { record_id: 4, physics_from: None, keys_start: start, keys_len: 1 });
+					rbxm_motion.push(serde_json::json!({"keys": [{"at": t, "cframe": tcf}], "target": "World.TargetPart"}));
+				}
+
+				// After the motion keys stop, a discrete write must leave the preceding burst in place.
+				if frame == 13 {
+					typed.actions.push(TypedDeltaAction::Emit { at: t, record_id: 3, class: ustr("ParticleEmitter"), emit: 1, cframe: None, part_size: None });
+					rbxm_actions.push(serde_json::json!({"at": t, "class": "ParticleEmitter", "emit": 1, "target": "World.Body.Sparks"}));
+				}
+				if frame == 14 {
+					let value = serde_json::json!([30.0, 3.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+					rbxm_actions.push(serde_json::json!({"at": t, "set": {"CFrame": value}, "target": "World.Body"}));
+					typed.actions.push(TypedDeltaAction::Set { at: t, target: TypedDeltaTarget::Record(1), property: ustr("CFrame"), value: TypedDeltaValue::Json(value) });
+				}
+
+				let parents: Vec<String> = rbxm_roots.iter().map(|(_, parent)| parent.clone()).collect();
+				let scene_bytes = (!rbxm_roots.is_empty()).then(|| model(rbxm_roots.into_iter().map(|(root, _)| root).collect()));
+				let playback_bytes = serde_json::to_vec(&serde_json::json!({"actions": rbxm_actions, "motion": rbxm_motion, "frames": [t]})).unwrap();
+				let camera_bytes = serde_json::to_vec(&serde_json::json!([{"at": t, "cframe": cam_cf, "fov": 70.0}])).unwrap();
+
+				rbxm_live
+					.push(LiveFrame { scene: scene_bytes.as_deref(), parents: &parents, refs: &rbxm_refs, playback: &playback_bytes, camera: &camera_bytes })
+					.unwrap();
+				typed_live.push_typed(typed).unwrap();
+
+				let a_cam = rbxm_live.camera();
+				let b_cam = typed_live.camera();
+				assert_eq!(format!("{a_cam:?}"), format!("{b_cam:?}"), "screen={screen} frame={frame}: camera mismatch");
+
+				let a_scene = rbxm_live.frame().unwrap();
+				let b_scene = typed_live.frame().unwrap();
+				if frame == 14 {
+					let sparks = &a_scene.particles[0];
+					assert_eq!(sparks.cframe.translation.x, 30.0);
+					let births = sparks.births.as_ref().unwrap();
+					let burst = births.iter().find(|birth| birth.stream >= 1 << 40).unwrap();
+					assert_eq!(burst.cframe.translation.x, 4.0);
+				}
+				assert_same_scene(a_scene, b_scene, format_args!("screen={screen} frame={frame}, rbxm / typed"));
+			}
+		}
+	}
+
+	/// A track whose last key lands on frame `k` leaves `between(..., 1.0)` for its raw last key on frame `k + 1`
+	/// even when it receives no new keys: tracked attachments (including those under moving parents) must
+	/// settle identically to a fresh `Resolved::apply_state`, and `fast=true` must match `fast=false` bit-for-bit
+	/// across both `BasePart` and `Attachment` movers.
+	#[test]
+	fn live_settles_part_and_attachment_tracks_when_keys_stop() {
+		let mut fast = Live::new().with_mode(super::Mode::Kept).with_history_fast(true);
+		let mut before = Live::new().with_mode(super::Mode::Kept).with_history_fast(false);
+		let mut att_check = Live::new().with_mode(super::Mode::Check).with_history_fast(true);
+		// Rounded 5-decimal rotation where `between(..., 1.0)` re-normalizes by ~1e-6 vs the raw key.
+		let rot_a = [-0.38766f32, 0.0, 0.9218, 0.0, 1.0, 0.0, -0.9218, 0.0, -0.38766];
+		let rot_b = [-0.29059f32, 0.15142, -0.94479, 0.46211, 0.88682, 0.0, 0.83786, -0.4366, -0.32767];
+		let cf = |x: f32, y: f32, z: f32, r: [f32; 9]| [x, y, z, r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8]];
+		let id_cf = CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity());
+
+		let cam = serde_json::to_vec(&serde_json::json!([{"at": 0.0, "cframe": [0.0, 5.0, 20.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+		let scene0 = model(vec![
+			InstanceBuilder::new("Folder").with_name("World").with_children([
+				InstanceBuilder::new("Part")
+					.with_name("Eyes")
+					.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+					.with_property("CFrame", id_cf),
+				InstanceBuilder::new("Part")
+					.with_name("Core")
+					.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+					.with_property("CFrame", id_cf)
+					.with_children([
+						InstanceBuilder::new("Attachment")
+							.with_name("Arc")
+							.with_property("CFrame", id_cf)
+							.with_children([
+								InstanceBuilder::new("ParticleEmitter")
+									.with_name("Spark")
+									.with_property("Rate", 20.0f32)
+									.with_property("Enabled", true)
+									.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.5, 0.8))
+									.with_property("Speed", rbx_dom_weak::types::NumberRange::new(2.0, 4.0)),
+							]),
+					]),
+			]),
+		]);
+		let pb0 = serde_json::to_vec(&serde_json::json!({
+			"frames": [0.0],
+			"motion": [
+				{"target": "World.Eyes", "keys": [{"at": 0.0, "cframe": cf(1.0, 2.0, 3.0, rot_a)}]},
+				{"target": "World.Core", "keys": [{"at": 0.0, "cframe": cf(0.0, 0.0, 0.0, rot_a)}]},
+				{"target": "World.Core.Arc", "keys": [{"at": 0.0, "cframe": cf(0.0, 1.0, 0.0, rot_b)}]},
+			]
+		}))
+		.unwrap();
+		let att_pb0 = serde_json::to_vec(&serde_json::json!({
+			"frames": [0.0],
+			"motion": [
+				{"target": "World.Core.Arc", "keys": [{"at": 0.0, "cframe": cf(0.0, 1.0, 0.0, rot_b)}]},
+			]
+		}))
+		.unwrap();
+		for live in [&mut fast, &mut before] {
+			live.push(LiveFrame { scene: Some(&scene0), parents: &[String::new()], refs: &[], playback: &pb0, camera: &cam }).unwrap();
+			let _ = live.frame().unwrap();
+		}
+		att_check.push(LiveFrame { scene: Some(&scene0), parents: &[String::new()], refs: &[], playback: &att_pb0, camera: &cam }).unwrap();
+		let _ = att_check.frame().unwrap();
+
+		for frame in 1..=8 {
+			let t = frame as f32 * 0.1;
+			let mut motion = Vec::new();
+			let mut att_motion = Vec::new();
+			if frame <= 2 {
+				motion.push(serde_json::json!({"target": "World.Eyes", "keys": [{"at": t, "cframe": cf(1.0, 2.0 - frame as f32 * 5.0, 3.0, rot_a)}]}));
+			}
+			if frame <= 4 {
+				motion.push(serde_json::json!({"target": "World.Core", "keys": [{"at": t, "cframe": cf(frame as f32 * 0.5, 0.0, 0.0, rot_a)}]}));
+			}
+			if frame <= 3 || frame == 6 {
+				let entry = serde_json::json!({"target": "World.Core.Arc", "keys": [{"at": t, "cframe": cf(frame as f32 * 0.5, 1.0 + frame as f32 * 0.25, 0.0, rot_b)}]});
+				motion.push(entry.clone());
+				att_motion.push(entry);
+			}
+			let pb = serde_json::to_vec(&serde_json::json!({"frames": [t], "motion": motion})).unwrap();
+			let att_pb = serde_json::to_vec(&serde_json::json!({"frames": [t], "motion": att_motion})).unwrap();
+			let cam_k = serde_json::to_vec(&serde_json::json!([{"at": t, "cframe": [0.0, 5.0, 20.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+			fast.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb, camera: &cam_k }).unwrap();
+			before.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb, camera: &cam_k }).unwrap();
+			att_check.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &att_pb, camera: &cam_k }).unwrap();
+			let a = fast.frame().unwrap();
+			let b = before.frame().unwrap();
+			assert_eq!(without_referents(&super::compared(a)), without_referents(&super::compared(b)), "frame {frame}: scene mismatch");
+			let _ = att_check.frame().unwrap();
+		}
+		assert_eq!(att_check.documents_differed, 0, "attachment document drifted after track stopped receiving keys");
+		assert_eq!(att_check.differed, 0, "attachment scene drifted after track stopped receiving keys");
+	}
+
+	#[test]
+	fn a_live_beam_keeps_its_scroll_when_held_after_forgetting_speed_edits() {
+		use glam::Vec3;
+		use serde_json::json;
+
+		let panels = |beam: &crate::scene::Beam| {
+			let mut vertices = Vec::new();
+			crate::render::beams::triangles(beam, Vec3::Z * 10.0, Vec3::Z, &mut vertices);
+			assert!(!vertices.is_empty());
+			vertices.into_iter().map(|vertex| (vertex.position, vertex.uvq)).collect::<Vec<_>>()
+		};
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = ray_stream(Live::new().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+			let mut whole = ray_stream(Live::new().with_mode(super::Mode::Anew));
+			// First draw at 1/8. The next take revises the first step from three cycles/s to two.
+			for (t, speed, phase) in [(0.25, 3.0, 0.375), (0.375, -0.5, 0.1875), (0.5, -0.5, 0.125), (0.625, 0.0, 0.125), (0.75, -2.0, 0.875)] {
+				let set = if t == 0.625 {
+					json!({"TextureSpeed": speed, "Width1": 3, "TextureLength": 2, "TextureMode": 1})
+				} else if t == 0.75 {
+					json!({"TextureSpeed": speed, "Width0": 2, "TextureLength": 3, "TextureMode": 0})
+				} else {
+					json!({"TextureSpeed": speed})
+				};
+				let mut actions = Vec::new();
+				if t == 0.375 {
+					actions.push(json!({"at": 0.25, "target": "World.Ray", "set": {"TextureSpeed": 2}}));
+				}
+				actions.push(json!({"at": t, "target": "World.Ray", "set": set}));
+				let playback = serde_json::to_vec(&json!({"frames": [t], "actions": actions})).unwrap();
+				let frame = LiveFrame { playback: &playback, camera: b"[]", ..Default::default() };
+				live.push(frame).unwrap();
+				whole.push(frame).unwrap();
+				whole.scans = None;
+				let fresh = &whole.frame().unwrap().beams[0];
+				let beam = &live.frame().unwrap().beams[0];
+				assert_eq!(beam.texture_speed, fresh.texture_speed);
+				assert_eq!(beam.texture_offset, fresh.texture_offset, "time {t}, single {single}, fast {fast}");
+				assert_eq!(beam.texture_offset, phase);
+				assert_eq!(panels(beam), panels(fresh));
+				if t == 0.5 {
+					assert_eq!(live.forget_before_all(0.45).states, 1);
+				}
+			}
+			// A missing endpoint starts the scroll again.
+			for stream in [&mut live, &mut whole] {
+				let hide = br#"{"frames":[0.875],"actions":[{"at":0.875,"target":"World.Ray","set":{"Attachment1":null}}]}"#;
+				stream.push(LiveFrame { playback: hide, ..Default::default() }).unwrap();
+				assert!(stream.frame().unwrap().beams.is_empty());
+				let show = br#"{"frames":[1],"actions":[{"at":1,"target":"World.Ray","set":{"Attachment1":"World.End","TextureSpeed":0}}]}"#;
+				stream.push(LiveFrame { playback: show, ..Default::default() }).unwrap();
+				assert_eq!(stream.frame().unwrap().beams[0].texture_offset, 0.0);
+			}
+			assert_eq!(live.remade(), 0);
+		}
+	}
+
+	#[test]
+	fn a_kept_beam_gains_and_switches_an_endpoint_on_a_reference_only_frame() {
+		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let world = InstanceBuilder::new("Folder").with_name("World").with_children([
+			end("Start", 0.0),
+			end("Left", -5.0),
+			end("Right", 8.0),
+			InstanceBuilder::new("Beam").with_name("Ray"),
+		]);
+		let bytes = model(vec![world]);
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			let start = [("World.Ray".to_string(), "Attachment0".to_string(), "World.Start".to_string())];
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &start, playback: br#"{"frames":[0.0]}"#, camera: b"[]" }).unwrap();
+			assert!(live.frame().unwrap().beams.is_empty());
+			for (frame, (target, x)) in [("Left", -5.0), ("Right", 8.0)].into_iter().enumerate() {
+				let refs = [("World.Ray".to_string(), "Attachment1".to_string(), format!("World.{target}"))];
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [at(frame as u32 + 1)]})).unwrap();
+				live.push(LiveFrame { refs: &refs, playback: &playback, camera: b"[]", ..Default::default() }).unwrap();
+				let scene = live.frame().unwrap();
+				assert_eq!(scene.beams.len(), 1);
+				assert_eq!(scene.beams[0].attachment1.translation.x, x);
+			}
+			assert_eq!(live.differed(), 0);
+			assert_eq!(live.documents_differed(), 0);
+			assert_eq!(live.remade(), 0);
+		}
+	}
+
+	/// A beam whose end is written before that end is in the scene: r-engine's stream sets it to none, and to the end in the take
+	/// that brings it. The beam is drawn from that frame on, in a scene that is kept and in one resolved anew, from written and typed
+	/// takes.
+	#[test]
+	fn a_beam_is_drawn_from_the_take_that_brings_its_late_end() {
+		use crate::scene::typed_delta::{TypedDeltaAction, TypedDeltaFrame, TypedDeltaInstance, TypedDeltaRef};
+		use rbx_dom_weak::types::Variant;
+		use rbx_dom_weak::ustr;
+
+		let place = |x: f32| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", place(x));
+		let world = model(vec![InstanceBuilder::new("Folder").with_name("World").with_children([end("Near", -5.0), end("Here", 3.0), InstanceBuilder::new("Beam").with_name("Ray")])]);
+		let late = model(vec![InstanceBuilder::new("Folder").with_name("Late").with_children([end("There", 8.0)])]);
+		let refs = [("Attachment0", "Here"), ("Attachment1", "Near")].map(|(property, name)| ("World.Ray".to_string(), property.to_string(), format!("World.{name}")));
+		let typed_instance = |record_id: u32, parent_record: Option<u32>, class: &str, path: &str, x: Option<f32>| TypedDeltaInstance {
+			record_id,
+			parent_record,
+			parent_folder: None,
+			create_folder: None,
+			class_name: class.into(),
+			name: path.rsplit('.').next().unwrap().into(),
+			path: path.into(),
+			properties: x.map(|x| (ustr("CFrame"), Variant::CFrame(place(x)))).into_iter().collect(),
+			inline_refs: Vec::new(),
+		};
+		let set = |frame: u32, target_record: Option<u32>| TypedDeltaAction::SetRef { at: at(frame), record_id: 3, property: ustr("Attachment0"), target_record };
+		let completed = |property: &str, target_record: u32| TypedDeltaRef { source_record: 3, property: ustr(property), target_record };
+
+		for mode in [super::Mode::Kept, super::Mode::Anew, super::Mode::Check] {
+			let (mut written, mut typed) = (Live::new().with_mode(mode), Live::new().with_mode(mode));
+			// Per frame: where the beam's first end is, None while it is not drawn
+			for (frame, drawn) in [Some(3.0), None, None, Some(8.0), Some(8.0)].into_iter().enumerate() {
+				let frame = frame as u32;
+				let mut take = LiveFrame { camera: b"[]", ..Default::default() };
+				let mut typed_take = TypedDeltaFrame { frame, time: at(frame), frames: vec![at(frame)], ..Default::default() };
+				let mut actions = Vec::new();
+				let parents = [String::new()];
+				match frame {
+					0 => {
+						take.scene = Some(&world);
+						take.parents = &parents;
+						take.refs = &refs;
+						typed_take.instances = vec![
+							typed_instance(0, None, "Folder", "World", None),
+							typed_instance(1, Some(0), "Attachment", "World.Near", Some(-5.0)),
+							typed_instance(2, Some(0), "Attachment", "World.Here", Some(3.0)),
+							typed_instance(3, Some(0), "Beam", "World.Ray", None),
+						];
+						typed_take.refs = vec![completed("Attachment0", 2), completed("Attachment1", 1)];
+					}
+					1 => {
+						actions.push(serde_json::json!({"at": at(frame), "set": {"Attachment0": null}, "target": "World.Ray"}));
+						typed_take.actions.push(set(frame, None));
+					}
+					3 => {
+						take.scene = Some(&late);
+						take.parents = &parents;
+						actions.push(serde_json::json!({"at": at(frame), "set": {"Attachment0": "Late.There"}, "target": "World.Ray"}));
+						typed_take.instances = vec![typed_instance(4, None, "Folder", "Late", None), typed_instance(5, Some(4), "Attachment", "Late.There", Some(8.0))];
+						typed_take.actions.push(set(frame, Some(5)));
+					}
+					_ => {}
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"actions": actions, "frames": [at(frame)]})).unwrap();
+				take.playback = &playback;
+				written.push(take).unwrap();
+				typed.push_typed(typed_take).unwrap();
+				for (form, live) in [("written", &mut written), ("typed", &mut typed)] {
+					let beams: Vec<f32> = live.frame().unwrap().beams.iter().map(|beam| beam.attachment0.translation.x).collect();
+					assert_eq!(beams, Vec::from_iter(drawn), "frame {frame}, {form} takes, {mode:?}");
+				}
+			}
+			assert_eq!((written.differed(), typed.differed()), (0, 0), "{mode:?}");
+		}
+	}
+
+	fn scrolling_ray(fast: bool) -> Live {
+		ray_stream(Live::new().with_mode(super::Mode::Kept).with_history_fast(fast))
+	}
+
+	/// A beam at 1 texture length a second, drawn first at 1/8 s: the stream begins there, so its texture has not moved yet.
+	fn ray_stream(live: Live) -> Live {
+		ray_stream_of(live, br#"{"frames":[0.125]}"#, 0.0)
+	}
+
+	fn ray_stream_of(mut live: Live, playback: &[u8], offset: f32) -> Live {
+		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let bytes = model(vec![InstanceBuilder::new("Folder").with_name("World").with_children([
+			end("Start", 0.0),
+			end("End", 8.0),
+			InstanceBuilder::new("Beam").with_name("Ray").with_property("TextureSpeed", 1.0f32)
+				.with_property("Texture", rbx_dom_weak::types::ContentId::from("rbxassetid://1")),
+		])]);
+		let refs = [("Attachment0", "Start"), ("Attachment1", "End")].map(|(property, name)| ("World.Ray".to_string(), property.to_string(), format!("World.{name}")));
+		live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &refs, playback, camera: b"[]" }).unwrap();
+		assert_eq!(live.frame().unwrap().beams[0].texture_offset, offset);
+		live
+	}
+
+	/// Roblox moves the texture from the moment the beam is made (simulator recordings, Roblox Studio 0.751: a speed set
+	/// after k steps finds it moved by k - 1 sixtieths of a second), so a stream's first step counts like any later one.
+	#[test]
+	fn a_beam_scrolls_from_the_first_frame_of_its_stream() {
+		for mode in [super::Mode::Kept, super::Mode::Anew] {
+			let mut live = ray_stream_of(Live::new().with_mode(mode), br#"{"frames":[0,0.125]}"#, 0.125);
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.25]}"#), Some(0.25));
+		}
+	}
+
+	/// A stream's Lighting as the same playback drawn at once has it, under either name of its time and for what the file
+	/// leaves out, with the moves before the window forgotten.
+	#[test]
+	fn a_live_time_of_day_is_the_one_drawn_at_once() {
+		let bytes = model(vec![InstanceBuilder::new("Lighting").with_property("TimeOfDay", "14:00:00")]);
+		let parents = [String::new()];
+		let actions = [
+			serde_json::json!({"at": 0.125, "target": "Lighting", "set": {"TimeOfDay": {"add": 2}, "Ambient": {"add": 0.25}}}),
+			serde_json::json!({"at": 0.25, "target": "Lighting", "set": {"TimeOfDay": "18:30:00"}}),
+			serde_json::json!({"at": 0.375, "target": "Lighting", "set": {"ClockTime": 7, "GlobalShadows": {"initial": true}}}),
+			serde_json::json!({"at": 0.5, "target": "Lighting", "set": {"TimeOfDay": "26:00:00"}}),
+			serde_json::json!({"at": 0.625, "target": "Lighting", "set": {"ClockTime": {"add": 1}}}),
+			serde_json::json!({"at": 0.75, "target": "Lighting", "set": {"ClockTime": 24}}),
+			serde_json::json!({"at": 0.875, "target": "Lighting", "set": {"ClockTime": {"initial": true}, "Ambient": {"initial": true}}}),
+		];
+		for mode in [super::Mode::Kept, super::Mode::Anew] {
+			let mut live = Live::new().without_screen().with_mode(mode);
+			for (i, time) in [14.0, 16.0, 18.5, 7.0, 2.0, 3.0, 0.0, 14.0].into_iter().enumerate() {
+				let at = i as f32 * 0.125;
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [at], "actions": actions.get(i.wrapping_sub(1)).into_iter().collect::<Vec<_>>()})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				let mut document = crate::scene::load::read_bytes(&bytes).unwrap();
+				let whole: crate::scene::Playback = serde_json::from_value(serde_json::json!({"frames": (0..=i).map(|i| i as f32 * 0.125).collect::<Vec<_>>(), "actions": &actions[..i]})).unwrap();
+				let undo = whole.resolve_at(&document, at).unwrap().apply_state(&mut document).unwrap();
+				let whole = crate::scene::extract::environment(&document).unwrap();
+				undo.restore(&mut document);
+				assert_eq!(whole.clock_time, time, "at {at}");
+				assert_eq!(live.frame().unwrap().environment, whole, "at {at}");
+				live.forget_before_all(at);
+			}
+			for (set, message) in [(r#"{"ClockTime":"noon"}"#, "ClockTime: \"noon\" is not a number"), (r#"{"TimeOfDay":true}"#, "TimeOfDay: true is not text")] {
+				let mut live = Live::new().without_screen().with_mode(mode);
+				live.push(LiveFrame { scene: Some(&bytes), parents: &parents, playback: br#"{"frames":[0]}"#, ..Default::default() }).unwrap();
+				live.frame().unwrap();
+				let playback = format!(r#"{{"frames":[0.02],"actions":[{{"at":0.02,"target":"Lighting","set":{set}}}]}}"#);
+				let error = live.push(LiveFrame { playback: playback.as_bytes(), ..Default::default() }).and_then(|_| live.frame().map(|_| ())).unwrap_err();
+				assert!(format!("{error:#}").ends_with(message), "{error:#}");
+			}
+		}
+	}
+
+	fn ray_phase(live: &mut Live, playback: &[u8]) -> Option<f32> {
+		live.push(LiveFrame { playback, ..Default::default() }).unwrap();
+		live.frame().unwrap().beams.first().map(|beam| beam.texture_offset)
+	}
+
+	fn captioned_arm() -> Vec<u8> {
+		let caption = InstanceBuilder::new("TextLabel").with_name("Caption").with_property("Text", "start");
+		let board = InstanceBuilder::new("SurfaceGui").with_name("Board").with_child(caption);
+		let dust = InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+			.with_property("Rate", 0.0f32)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(2.0, 2.0));
+		model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("Size", Vector3::new(4.0, 4.0, 1.0))
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_children([board, dust])])
+	}
+
+	fn check_caption(scene: &Scene, text: &str) {
+		let gui = scene.guis.iter().find(|gui| gui.path.ends_with("Board")).unwrap();
+		let dom = &gui.dom.as_ref().unwrap().dom;
+		let label = dom.descendants().find(|instance| instance.name == "Caption").unwrap();
+		assert_eq!(label.properties.get(&rbx_dom_weak::ustr("Text")), Some(&rbx_dom_weak::types::Variant::String(text.to_owned())));
+	}
+
+	#[test]
+	fn an_empty_grid_retimes_the_initial_emit_to_the_first_recorded_pose() {
+		let bytes = captioned_arm();
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+			let playback = br#"{"frames":[],"actions":[{"at":0,"target":"Arm.Dust","emit":1}]}"#;
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			live.push(LiveFrame::default()).unwrap();
+			assert_eq!(live.forget_before_all(1.0).actions, 0);
+			check_caption(live.frame().unwrap(), "start");
+			let playback = br#"{"frames":[0.25],"actions":[
+				{"at":0.25,"target":"Arm","set":{"CFrame":[4,0,0,1,0,0,0,1,0,0,0,1]}},
+				{"at":0.25,"target":"Arm.Board.Caption","set":{"Text":"first"}}
+			]}"#;
+			live.push(LiveFrame { playback, ..Default::default() }).unwrap();
+			assert_eq!(live.forget_before_all(0.25).actions, 0);
+			let frame = live.frame().unwrap();
+			check_caption(frame, "first");
+			let births = frame.particles[0].births.as_ref().unwrap();
+			assert_eq!(births.len(), 1);
+			assert_eq!((births[0].index, births[0].born, births[0].cframe.translation.x), (0, 0.25, 4.0));
+			check_caption(&before, "start");
+			assert_eq!(before.particles[0].births.as_ref().unwrap()[0].born, 0.0);
+		}
+	}
+
+	#[test]
+	fn a_drained_queue_keeps_burst_indices_across_a_later_caption_and_beam_revision() {
+		let bytes = captioned_arm();
+		let first = br#"{"frames":[0.25,0.375,0.5],"actions":[
+			{"at":0.25,"target":"Arm.Dust","emit":2},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.25},
+			{"at":0.375,"target":"Arm.Dust","emit":3},
+			{"at":0.375,"target":"Arm.Dust","clear":true},
+			{"at":0.375,"target":"Arm.Board.Caption","set":{"Text":"old"}},
+			{"at":0.375,"target":"Arm.Board.Caption","set":{"Text":"cleared"}},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":0}}
+		]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			for eager in [true, false] {
+				let mut live = ray_stream(Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+				let before = live.scene().unwrap();
+				check_caption(&before, "cleared");
+				assert_eq!(before.beams[0].texture_offset, 0.75);
+				assert!(before.particles[0].births.as_ref().unwrap().is_empty());
+				let dropped = if eager {
+					live.forget_before_all(0.5).actions
+				} else {
+					(0..super::FORGET_SWEEP).map(|_| live.forget_before(0.5).actions).sum()
+				};
+				assert_eq!(dropped, 6);
+				let next = br#"{"actions":[
+					{"at":0.625,"target":"Arm.Dust","emit":1},
+					{"at":0.625,"target":"Arm.Board.Caption","set":{"Text":"queued"}},
+					{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":3}}
+				]}"#;
+				assert_eq!(ray_phase(&mut live, next), Some(0.75));
+				check_caption(live.frame().unwrap(), "cleared");
+				let due = br#"{"frames":[0.625],"actions":[
+					{"at":0.625,"target":"Arm.Board.Caption","set":{"Text":"now"}},
+					{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":1}},
+					{"at":0.625,"target":"Arm","set":{"CFrame":[5,0,0,1,0,0,0,1,0,0,0,1]}}
+				]}"#;
+				live.push(LiveFrame { playback: due, ..Default::default() }).unwrap();
+				assert_eq!(live.forget_before_all(0.625).actions, 0);
+				let scene = live.frame().unwrap();
+				check_caption(scene, "now");
+				assert_eq!(scene.beams[0].texture_offset, 0.875);
+				let births = scene.particles[0].births.as_ref().unwrap();
+				assert_eq!(births.len(), 1);
+				assert_eq!((births[0].index, births[0].stream, births[0].cframe.translation.x), (2, (1 << 40) + (2 << 20), 5.0));
+				check_caption(&before, "cleared");
+			}
+		}
+	}
+
+	#[test]
+	fn an_old_burst_does_not_pin_an_unrelated_parts_poses() {
+		let bytes = captioned_arm();
+		let pad = model(vec![InstanceBuilder::new("Part").with_name("Pad")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))]);
+		let playback = br#"{"frames":[0,0.125,0.25,0.375,0.5],"actions":[
+			{"at":0,"target":"Arm.Dust","emit":1},
+			{"at":0.125,"target":"Pad","set":{"CFrame":[1,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.25,"target":"Pad","set":{"CFrame":[2,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.375,"target":"Pad","set":{"CFrame":[3,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		for fast in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], ..Default::default() }).unwrap();
+			live.push(LiveFrame { scene: Some(&pad), parents: &[String::new()], playback, ..Default::default() }).unwrap();
+			assert_eq!(live.frame().unwrap().particles[0].births.as_ref().unwrap().len(), 1);
+			let swept = live.forget_before_all(0.5);
+			assert_eq!((swept.actions, swept.states), (2, 2));
+			assert_eq!(live.playback.actions.len(), 2);
+			assert_eq!(live.forget_before_all(0.5).actions, 0);
+		}
+	}
+
+	/// A burst long gone no longer holds its part's sets, and the next one is numbered as if nothing was forgotten.
+	#[test]
+	fn a_burst_long_gone_lets_its_parts_sets_go() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(1.0, 1.0)))]);
+		let parents = [String::new()];
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=512 {
+				let time = i as f32 / 8.0;
+				let mut actions = vec![serde_json::json!({"at": time, "target": "Arm", "set": {"CFrame": [i, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})];
+				// the second burst comes a frame ahead, so its scene is resolved anew from the actions kept
+				if i == 0 || i == 479 {
+					actions.push(serde_json::json!({"at": if i == 0 { 0.0 } else { 60.0 }, "target": "Arm.Dust", "emit": 2}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				// (births long gone may stand elsewhere: nothing draws them)
+				let emitter = &live.frame().unwrap().particles[0];
+				seen.push(emitter.births.as_ref().unwrap().iter().filter(|birth| emitter.lived(birth) <= 20.0)
+					.map(|birth| (birth.index, birth.stream, birth.born, birth.cframe)).collect::<Vec<_>>());
+				live.forget_before_all(time - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		let (whole, _) = run(super::Mode::Anew, true);
+		assert!(whole[8].len() == 2 && whole[400].is_empty() && whole[500].len() == 2);
+		for fast in [true, false] {
+			let (seen, held) = run(super::Mode::Kept, fast);
+			assert!(seen == whole, "fast {fast}");
+			assert!(held.iter().all(|&held| held < 180) && held[470] < 20, "fast {fast}: {held:?}");
+		}
+	}
+
+	/// Out of view an effect gives nothing and its particles go on: back after a short time they are where they were, back after a long one
+	/// they are gone, with the sets that had its part there long forgotten and the scene resolved anew in between.
+	#[test]
+	fn an_effect_out_of_view_keeps_its_particles_without_its_parts_sets() {
+		let tip = InstanceBuilder::new("Attachment").with_name("Tip").with_child(InstanceBuilder::new("Fire").with_name("Flame"));
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity())).with_child(tip)]);
+		let parents = [String::new()];
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=500 {
+				let time = |i: i32| i as f32 / 8.0;
+				let moved = |frame: i32, x: f32| serde_json::json!({"at": time(frame), "target": "Arm", "set": {"CFrame": [x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}});
+				let mut actions = vec![moved(i, (i % 5) as f32 * 0.5)];
+				// (a move that comes a frame late: the scene is resolved anew from the actions kept)
+				if [21, 300, 482].contains(&i) {
+					actions.insert(0, moved(i - 1, 3.0));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				let x = if (16..20).contains(&i) || (40..480).contains(&i) { 4000.0 } else { 0.0 };
+				let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() }).unwrap();
+				seen.push(live.frame().unwrap().particles.iter().flat_map(|emitter| {
+					emitter.births.as_ref().unwrap().iter().map(|birth| (birth.at, birth.stream, birth.born, birth.cframe, birth.velocity, birth.size)).collect::<Vec<_>>()
+				}).collect::<Vec<_>>());
+				live.forget_before_all(time(i) - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		let (whole, _) = run(super::Mode::Anew, true);
+		let before = |i: usize, at: f32| whole[i].iter().filter(|birth| birth.0 < at).map(|birth| birth.3.translation.x.to_bits()).collect::<std::collections::HashSet<_>>().len();
+		assert!(before(21, 2.0) > 1 && before(481, 59.0) == 0, "{:?} {:?}", whole[21], whole[481]);
+		for fast in [true, false] {
+			let (seen, held) = run(super::Mode::Kept, fast);
+			for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+				assert_eq!(seen, whole, "fast {fast}, frame {i}");
+			}
+			assert!(!fast || held.iter().all(|&held| held < 180), "{held:?}");
+		}
+	}
+
+	/// Particles out of view keep what they were emitted with, whatever their emitter is set to in every frame since, and in a long time there
+	/// neither the sets nor what each draw reads pile up, the scene resolved anew in between.
+	#[test]
+	fn an_emitter_out_of_view_forgets_what_it_was_set_to_between_births() {
+		let dust = InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 8.0f32);
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_child(dust)]);
+		let parents = [String::new()];
+		let run = |mode: super::Mode| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(true);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=500 {
+				let time = |i: i32| i as f32 / 8.0;
+				let value = |frame: i32| (frame % 7) as f32 * 0.5;
+				let set = |frame: i32, value: f32| serde_json::json!({"at": time(frame), "target": "Arm.Dust", "set": {
+					"Lifetime": [6.0 + value, 9.0], "Speed": [value, 5.0], "Rotation": [value, value], "RotSpeed": [value, value], "SpreadAngle": [value, value],
+					"Shape": frame % 4, "ShapePartial": value * 0.25, "VelocityInheritance": value,
+				}});
+				let mut actions = vec![set(i, value(i))];
+				// (a set that comes a frame late: the scene is resolved anew from the actions kept)
+				if [50, 300, 482].contains(&i) {
+					actions.insert(0, set(i - 1, 3.25));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				let x = if (16..48).contains(&i) || (100..480).contains(&i) { 4000.0 } else { 0.0 };
+				let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() }).unwrap();
+				let emitter = &live.frame().unwrap().particles[0];
+				let births = emitter.births.as_ref().unwrap();
+				assert!(emitter.born_with.as_ref().is_none_or(|changes| changes.len() <= births.len() + 1), "frame {i}: {} for {} births", emitter.born_with.as_ref().unwrap().len(), births.len());
+				seen.push(births.iter().map(|birth| (birth.at, birth.stream, emitter.born_with(birth.at))).collect::<Vec<_>>());
+				live.forget_before_all(time(i) - 0.5);
+				held.push((live.playback.actions.len(), live.kept.as_ref().map_or(0, |(state, ..)| state.held()[1])));
+			}
+			(seen, held)
+		};
+		let (whole, _) = run(super::Mode::Anew);
+		let before = |i: usize, at: f32| whole[i].iter().filter(|birth| birth.0 < at).map(|birth| birth.2.speed.0.to_bits()).collect::<std::collections::HashSet<_>>().len();
+		assert!(before(50, 2.0) > 3 && before(482, 59.0) == 0, "{:?} {:?}", whole[50], whole[482]);
+		let (seen, held) = run(super::Mode::Kept);
+		for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+			assert_eq!(seen, whole, "frame {i}");
+		}
+		// (the longest life is 160 frames, and eight properties are set)
+		assert!(held.iter().all(|&(actions, states)| actions < 180 && states < 8 * 180), "{held:?}");
+	}
+
+	/// Emitters switched and given another TimeScale in every frame, out of view for most of them or in and out of it all the time, keep few of those
+	/// sets, whether they are drawn, were taken out of the world or never were in it: a ParticleEmitter, a Fire, a Smoke and a Sparkles. Their
+	/// particles are the whole recording's, bit for bit, the scene resolved anew in between too, and what they are told to emit out of the view
+	/// waits for their return.
+	#[test]
+	fn an_emitter_switched_in_every_frame_keeps_few_of_its_switches() {
+		let part = |name: &str, others: bool| {
+			let part = InstanceBuilder::new("Part").with_name(name).with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 20.0f32));
+			["Fire", "Smoke", "Sparkles"].into_iter().filter(|_| others).fold(part, |part, class| part.with_child(InstanceBuilder::new(class)))
+		};
+		let one = model(vec![InstanceBuilder::new("Model").with_name("World").with_child(part("Drawn", false))]);
+		let all = model(vec![InstanceBuilder::new("Model").with_name("World").with_children(["Drawn", "Parked", "Never"].map(|name| part(name, true)))]);
+		let parents = [String::new()];
+		let time = |i: i32| i as f32 * 0.11;
+		// by the emitter's own properties, or by actions that reach what is under each part
+		let set = |under: bool, frame: i32, scale: f32| {
+			let on = frame % 5 != 0;
+			if under {
+				["Drawn", "Parked", "Never"].map(|name| serde_json::json!({"at": time(frame), "target": format!("World.{name}"), "enabled": on, "timeScale": scale})).to_vec()
+			} else {
+				vec![serde_json::json!({"at": time(frame), "target": "World.Drawn.Dust", "set": {"Enabled": on, "TimeScale": scale}})]
+			}
+		};
+		// (in the view until frame 60 but for ten, and from 1150 on, and with `turns` in every other frame between 300 and 1140)
+		let run = |mode: super::Mode, under: bool, seen_from: bool, turns: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(true);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=1200 {
+				let mut actions = set(under, i, (i % 7) as f32 / 7.0 + 0.1);
+				// (a set that comes a frame late, and the scene resolved anew from the actions kept)
+				if [350, 351, 352, 900, 1162].contains(&i) {
+					actions.splice(0..0, set(under, i - 1, 0.77));
+				}
+				live.anew |= [56, 351, 700, 900, 1156, 1163, 1180].contains(&i);
+				if [30, 501, 1155].contains(&i) {
+					actions.push(serde_json::json!({"at": time(i), "target": "World.Drawn.Dust", "emit": 3}));
+				}
+				if under {
+					let moved = [(0, "Never", ""), (1170, "Never", "World"), (100, "Parked", ""), (1160, "Parked", "World")];
+					actions.extend(moved.iter().filter(|(at, ..)| *at == i).map(|(_, name, parent)| serde_json::json!({"at": time(i), "target": format!("World.{name}"), "parent": parent})));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				let away = (45..55).contains(&i) || (60..1150).contains(&i) && !(turns && (300..1140).contains(&i) && i % 2 == 0);
+				let x = if away { 4000.0 } else { 0.0 };
+				let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(if under { all.as_slice() } else { one.as_slice() }),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					camera: if seen_from { &camera } else { b"[]" },
+					..Default::default()
+				}).unwrap();
+				seen.push(live.frame().unwrap().particles.iter().map(|emitter| {
+					let births = emitter.births.as_ref().unwrap().iter().map(|birth| (birth.at, birth.stream, birth.index, birth.born.to_bits(), birth.spawned.to_bits())).collect::<Vec<_>>();
+					(births, emitter.clocks.0.to_bits(), emitter.clocks.1.to_bits())
+				}).collect::<Vec<_>>());
+				live.forget_before_all(time(i) - 0.6);
+				held.push((live.playback.actions.len(), live.kept.as_ref().map_or([0; 2], |(state, ..)| [state.held()[1], state.clock_events()])));
+			}
+			(seen, held, live.remade())
+		};
+		let mut wrong = Vec::new();
+		for (under, seen_from, turns) in [(false, true, false), (true, true, false), (true, true, true), (false, false, false), (true, false, false)] {
+			let (whole, ..) = run(super::Mode::Anew, under, seen_from, turns);
+			let case = format!("under {under}, seen from {seen_from}, turns {turns}");
+			let (soon, last) = (&whole[55][0].0, &whole[1150][0].0);
+			if soon.len() < 12 || soon[0].0 >= time(45) || seen_from && soon.iter().any(|birth| birth.0 >= time(45) && birth.0 < time(54)) {
+				wrong.push(format!("{case}, back soon: {soon:?}"));
+			}
+			// (what was told at frame 501)
+			let away = seen_from && !turns;
+			if last.len() < if away { 3 } else { 12 } || away && last.iter().any(|birth| birth.0 < time(1149) - 1e-3) {
+				wrong.push(format!("{case}: {last:?}"));
+			}
+			// (six systems a part)
+			let drawn = [50, 500, 1165, 1200].map(|i| whole[i].len());
+			let emitted = whole[1200].iter().map(|(births, ..)| births.len()).collect::<Vec<_>>();
+			if under && (drawn != [12, 6, 12, 18] || emitted.contains(&0)) {
+				wrong.push(format!("{case}: {drawn:?} emitters, with {emitted:?} particles"));
+			}
+			let (seen, held, remade) = run(super::Mode::Kept, under, seen_from, turns);
+			if let Some(i) = (0..whole.len()).find(|&i| seen[i] != whole[i]) {
+				wrong.push(format!("{case}, frame {i}: {:?}, not {:?}", seen[i], whole[i]));
+			}
+			let most = |of: fn(&(usize, [usize; 2])) -> usize| held.iter().map(of).max().unwrap();
+			let (actions, states, switches) = (most(|held| held.0), most(|held| held.1[0]), most(|held| held.1[1]));
+			if remade < 4 || actions >= 24 * if under { 3 } else { 1 } || states >= 24 * if under { 24 } else { 1 } || switches >= 600 {
+				wrong.push(format!("{case}: resolved anew {remade} times, {actions} actions, {states} states and {switches} switches held"));
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	/// An emitter behind the camera is in the view or out of it by the Size it has in each frame, however often it was set to something: one that
+	/// grows into it for a while shows what it emitted then, one that shrinks out of it keeps its particles until they are old, and so do the
+	/// flames of two Fires, whose sparks don't get that large. A Size that comes a frame late counts from its frame.
+	#[test]
+	fn an_emitter_is_seen_by_the_size_it_had_in_each_frame() {
+		let sequence = |value: f32| rbx_dom_weak::types::NumberSequence { keypoints: [0.0, 1.0].map(|time| rbx_dom_weak::types::NumberSequenceKeypoint::new(time, value, 0.0)).to_vec() };
+		let part = |name: &str, dust: f32, fire: f32| InstanceBuilder::new("Part").with_name(name)
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 48.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 20.0f32)
+				.with_property("Speed", rbx_dom_weak::types::NumberRange::new(1.0, 1.0))
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(15.0, 15.0))
+				.with_property("Size", sequence(dust)))
+			.with_child(InstanceBuilder::new("Fire").with_property("Size", fire));
+		let bytes = model(vec![part("Grows", 0.4, 2.0), part("Shrinks", 20.0, 30.0)]);
+		let parents = [String::new(), String::new()];
+		let time = |i: i32| i as f32 / 64.0;
+		let run = |mode: super::Mode, every: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(true);
+			(0..=700).map(|i| {
+				let size = |at: i32, target: &str, large: bool| {
+					let (dust, fire) = if large { (20.0, 30.0) } else { (0.4, 2.0) };
+					[("Dust", dust), ("Fire", fire)].map(|(name, size)| serde_json::json!({"at": time(at), "target": format!("{target}.{name}"), "set": {"Size": size}}))
+				};
+				let mut actions = Vec::new();
+				match i {
+					400 => actions.extend(size(400, "Grows", true).into_iter().chain(size(400, "Shrinks", false))),
+					// (what frame 464 sets)
+					465 => actions.extend(size(464, "Grows", false)),
+					_ => {}
+				}
+				if every {
+					actions.extend(["Grows", "Shrinks"].map(|target| serde_json::json!({"at": time(i), "target": target, "timeScale": if i % 2 == 0 { 1.0 } else { 0.75 }})));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					camera: if i == 0 { br#"[{"at":0,"cframe":[0,0,40,1,0,0,0,1,0,0,0,1],"fov":70}]"# } else { b"[]" },
+					..Default::default()
+				}).unwrap();
+				let seen = live.frame().unwrap().particles.iter().map(|emitter| {
+					let births = emitter.births.as_ref().unwrap().iter().map(|birth| (birth.at, birth.stream, birth.born.to_bits(), birth.spawned.to_bits()));
+					(emitter.path.clone(), births.collect::<Vec<_>>())
+				}).collect::<Vec<_>>();
+				live.forget_before_all(time(i) - 0.5);
+				seen
+			}).collect::<Vec<_>>()
+		};
+		let mut wrong = Vec::new();
+		for every in [false, true] {
+			let whole = run(super::Mode::Anew, every);
+			assert_eq!(whole[700].len(), 6);
+			for (index, (path, births)) in whole[700].iter().enumerate() {
+				// (a flame is gone by then, though the emitter stands out of the view: looked at right after it left)
+				let flame = path.ends_with("#flame");
+				let births = match path.contains("Grows") {
+					true if flame => &whole[466][index].1,
+					false if flame => &whole[402][index].1,
+					_ => births,
+				};
+				let (first, last) = births.first().zip(births.last()).map_or((f32::NAN, f32::NAN), |(first, last)| (first.0, last.0));
+				let right = if path.ends_with("#sparks") {
+					births.is_empty()
+				} else if path.contains("Grows") {
+					first >= time(400) && (flame || first < time(420)) && last <= time(464)
+				} else {
+					last <= time(400) && births.len() > if flame { 10 } else { 90 }
+				};
+				if !right {
+					wrong.push(format!("{path}, every {every}: {} from {first} to {last}", births.len()));
+				}
+			}
+			let seen = run(super::Mode::Kept, every);
+			if let Some(i) = (0..whole.len()).find(|&i| seen[i] != whole[i]) {
+				wrong.push(format!("every {every}, frame {i}: {:?}, not {:?}", seen[i], whole[i]));
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	#[test]
+	fn a_sweep_before_a_queued_emit_keeps_the_first_rate_pose() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 80.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(1.0, 1.0)))]);
+		let playback = br#"{"frames":[0,0.015625,0.03125,0.046875],"actions":[
+			{"at":0.015625,"target":"Arm","set":{"CFrame":[1,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.03125,"target":"Arm","set":{"CFrame":[2,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.0625,"target":"Arm.Dust","emit":1}
+		]}"#;
+		let births = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter().map(|b| (b.index, b.cframe.translation.x)).collect::<Vec<_>>();
+		for fast in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback, ..Default::default() }).unwrap();
+			assert_eq!(births(live.frame().unwrap()), [(0, 1.0), (1, 2.0), (2, 2.0)]);
+			let swept = live.forget_before_all(0.046875);
+			assert_eq!((swept.states, swept.actions), (0, 0));
+			live.push(LiveFrame { playback: br#"{"frames":[0.0625]}"#, ..Default::default() }).unwrap();
+			// Rate adds 1.25 per step. At exactly five it has crossed four whole counts.
+			assert_eq!(births(live.frame().unwrap()), [(3, 2.0), (0, 1.0), (1, 2.0), (2, 2.0), (4, 2.0)]);
+		}
+	}
+
+	/// Rate set every few frames, to 0 now and then, once a frame late, with what is behind the window forgotten: a live
+	/// scene has the births a playback of the whole recording has, and those of a Rate that never changed until it does.
+	#[test]
+	fn a_live_rate_counts_from_its_frame_on() {
+		let dust = |rate: f32| InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", rate)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4));
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_child(dust(50.0))]);
+		let births = |scene: &Scene| scene.particles[0].births.as_deref().map_or(vec![], |births| births.iter().map(|b| (b.index, b.stream, b.at, b.born)).collect::<Vec<_>>());
+		let parents = [String::new()];
+		let rate = |i: usize, rate: f64| serde_json::json!({"at": i as f64 / 64.0, "target": "Arm.Dust", "set": {"Rate": rate}});
+		let writes = [(20, 0.0), (31, 90.0), (32, 13.0), (50, 0.0), (90, 0.0), (95, 70.0), (110, 25.0)];
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			(0..=130usize).map(|i| {
+				// (what frame 110 sets arrives with frame 111)
+				let actions: Vec<_> = writes.iter().filter(|(at, _)| if *at == 110 { i == 111 } else { *at == i }).map(|&(at, value)| rate(at, value)).collect();
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f64 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					..Default::default()
+				}).unwrap();
+				let seen = births(live.frame().unwrap());
+				live.forget_before_all(i as f32 / 64.0);
+				assert_eq!(live.differed(), 0);
+				seen
+			}).collect::<Vec<_>>()
+		};
+		let mut document = load::read_bytes(&bytes).unwrap();
+		let playback = Playback {
+			frames: Some((0..=130).map(|i| i as f32 / 64.0).collect()),
+			actions: writes.iter().map(|&(at, value)| serde_json::from_value(rate(at, value)).unwrap()).collect(),
+			..Default::default()
+		};
+		let whole: Vec<_> = (0..=130).map(|i| births(&crate::scene::playback::drawn_scene(&playback.resolve_at(&document, i as f32 / 64.0).unwrap(), &mut document))).collect();
+		assert!(!whole[20].is_empty() && !whole[30].is_empty() && whole[89].is_empty() && !whole[130].is_empty());
+		for (name, mode, fast) in [("anew", super::Mode::Anew, true), ("both", super::Mode::Check, true), ("kept", super::Mode::Kept, true), ("kept", super::Mode::Kept, false)] {
+			for (i, (seen, whole)) in run(mode, fast).iter().zip(&whole).enumerate() {
+				// (the frame the late write is not there yet in goes by the Rate before it, which gives it the same births)
+				assert_eq!(seen, whole, "{name}, fast {fast}, frame {i}");
+			}
+		}
+	}
+
+	/// A live emitter of Rate 60, and `others` beside it, `takes` their actions by the frame they come with and `camera` the
+	/// viewer's keys, each frame's births held to those of the same recording resolved with nothing kept; after each, what is
+	/// behind `cut` is forgotten.
+	fn rate_as_resolved_anew(mode: super::Mode, fast: bool, count: usize, others: Vec<InstanceBuilder>, takes: impl Fn(usize) -> Vec<serde_json::Value>, camera: impl Fn(usize) -> Vec<serde_json::Value>, cut: impl Fn(usize) -> Option<f32>) -> Live {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 60.0f32).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4)))
+			.with_children(others)]);
+		let births = |scene: &Scene| scene.particles.iter().map(|emitter| emitter.births.as_deref().map_or(vec![], |births| births.iter().map(|b| (b.index, b.stream, b.at, b.born)).collect::<Vec<_>>())).collect::<Vec<_>>();
+		let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+		let mut whole = Live::new().without_screen().with_mode(super::Mode::Anew);
+		let parents = [String::new()];
+		for i in 0..count {
+			let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f64 / 64.0], "actions": takes(i)})).unwrap();
+			let camera = serde_json::to_vec(&camera(i)).unwrap();
+			let frame = LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() };
+			whole.push(frame).unwrap();
+			live.push(frame).unwrap();
+			whole.scans = None;
+			assert_eq!(births(live.frame().unwrap()), births(whole.frame().unwrap()), "{mode:?}, fast {fast}, frame {i}");
+			if let Some(cut) = cut(i) {
+				live.forget_before_all(cut);
+			}
+		}
+		assert_eq!(live.differed(), 0);
+		live
+	}
+
+	fn dust(i: usize, name: &str, value: impl Into<serde_json::Value>) -> serde_json::Value {
+		serde_json::json!({"at": i as f64 / 64.0, "target": "Arm.Dust", "set": {name: value.into()}})
+	}
+
+	const RATE_MODES: [(super::Mode, bool); 4] = [(super::Mode::Kept, true), (super::Mode::Kept, false), (super::Mode::Anew, true), (super::Mode::Check, true)];
+
+	/// A Rate that comes late for a frame already counted is counted there, also when the last one is as it was: where the kept
+	/// resolution takes it up, and where it is resolved anew (an action after it came before it).
+	#[test]
+	fn a_late_live_rate_counts_where_it_belongs() {
+		for (mode, fast) in RATE_MODES {
+			for after in [false, true] {
+				let takes = |i| match i {
+					8 if after => vec![dust(8, "Speed", 3)],
+					11 => vec![dust(5, "Rate", 0), dust(10, "Rate", 60)],
+					// (for the last frame drawn, whose Rate the next step counts)
+					21 => vec![dust(20, "Rate", 200)],
+					31 => vec![dust(25, "Rate", 0), dust(28, "Rate", 13), dust(30, "Rate", 200)],
+					_ => vec![],
+				};
+				let live = rate_as_resolved_anew(mode, fast, 60, vec![], takes, |_| vec![], |_| None);
+				if mode == super::Mode::Kept {
+					assert_eq!(live.remade(), u64::from(after));
+				}
+			}
+		}
+	}
+
+	/// Behind the window the emitter's scan stands for its Rates and switches: resolved anew once they are gone and with a scan
+	/// to count again after that, it has the births of the whole recording, also where a camera looked away for a while.
+	#[test]
+	fn a_forgotten_live_rate_stays_counted() {
+		let look = |i: usize, z: f64| vec![serde_json::json!({"at": i as f64 / 64.0, "cframe": [0, 0, z, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": 70})];
+		for fast in [true, false] {
+			for watched in [false, true] {
+				let takes = |i: usize| match i {
+					// a burst ahead of its frame: that one is resolved anew, from the actions kept
+					90 => vec![serde_json::json!({"at": 91.0 / 64.0, "target": "Arm.Dust", "emit": 2})],
+					100 => vec![dust(97, "Rate", 10), dust(99, "Rate", 50)],
+					40 | 44 => vec![serde_json::json!({"at": i as f64 / 64.0, "target": "Arm.Dust", "enabled": i == 44})],
+					_ if i % 7 == 3 && i < 80 => vec![dust(i, "Rate", (i * 37 % 200) as u64)],
+					_ => vec![],
+				};
+				let camera = |i: usize| match i {
+					0 | 50 if watched => look(i, 30.0),
+					30 if watched => look(i, -30.0),
+					_ => vec![],
+				};
+				let live = rate_as_resolved_anew(super::Mode::Kept, fast, 140, vec![], takes, camera, |i| (i > 20).then(|| (i - 20) as f32 / 64.0));
+				assert!(live.remade() > 0);
+				assert!(live.recording().1.actions.len() < 8, "{} actions kept", live.recording().1.actions.len());
+			}
+		}
+	}
+
+	/// An emitter saved with a TimeScale of NaN, whose Rate gives no births, and a Rate written on it: what is behind the window
+	/// is forgotten all the same.
+	#[test]
+	fn a_live_rate_without_a_clock_is_forgotten() {
+		for fast in [true, false] {
+			for watched in [false, true] {
+				let still = InstanceBuilder::new("ParticleEmitter").with_name("Still").with_property("TimeScale", f32::NAN);
+				let takes = |i: usize| {
+					let still = (i == 3).then(|| serde_json::json!({"at": 3.0 / 64.0, "target": "Arm.Still", "set": {"Rate": 90}}));
+					still.into_iter().chain([dust(i, "Rate", (40 + i % 50) as u64)]).collect()
+				};
+				let camera = |i: usize| if watched && i == 0 { vec![serde_json::json!({"at": 0, "cframe": [0, 0, 30, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": 70})] } else { vec![] };
+				let mut live = rate_as_resolved_anew(super::Mode::Kept, fast, 140, vec![still], takes, camera, |i| (i > 20).then(|| (i - 20) as f32 / 64.0));
+				let still = live.frame().unwrap().particles.iter().find(|emitter| emitter.path.ends_with("Still")).unwrap();
+				assert!(still.births.as_deref().is_none_or(|births| births.is_empty()));
+				assert!(live.recording().1.actions.len() < 60, "{} actions kept", live.recording().1.actions.len());
+			}
+		}
+	}
+
+	/// Once a TimeScale is forgotten the emitter's clock is worked out anew, and the scan kept for its forgotten Rates goes by
+	/// that one: a TimeScale that comes late has it counted from there, and the frame it is switched off in still counts its
+	/// Rate, as the last particle before the cut lives on.
+	#[test]
+	fn a_forgotten_live_rate_goes_by_the_clock_worked_out_anew() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 60.0f32).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4)))]);
+		let takes = |i: usize| match i {
+			2 => vec![dust(2, "TimeScale", 0.2)],
+			5 => vec![dust(5, "Rate", 120)],
+			30 => vec![dust(30, "TimeScale", 1)],
+			40 => vec![dust(40, "Rate", 0)],
+			52 => vec![dust(52, "Speed", 3)],
+			// (behind an action that came before it: resolved anew, from what is kept)
+			53 => vec![dust(51, "TimeScale", 0.9)],
+			54 => vec![dust(54, "Rate", 400)],
+			55 => vec![dust(55, "Enabled", false)],
+			_ => vec![],
+		};
+		// (a forgotten TimeScale moves the clock's zero, so the ages are compared)
+		let births = |scene: &Scene| {
+			let emitter = &scene.particles[0];
+			emitter.births.as_deref().map_or(vec![], |births| births.iter().map(|b| ((b.index, b.stream, b.at), emitter.age(b), emitter.lived(b))).collect::<Vec<_>>())
+		};
+		let parents = [String::new()];
+		for (fast, watched) in [(true, false), (true, true), (false, false), (false, true)] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			let mut whole = Live::new().without_screen().with_mode(super::Mode::Anew);
+			for i in 0..=80usize {
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f64 / 64.0], "actions": takes(i)})).unwrap();
+				let camera: &[u8] = if watched && i == 0 { br#"[{"at":0,"cframe":[0,0,30,1,0,0,0,1,0,0,0,1],"fov":70}]"# } else { b"[]" };
+				let frame = LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera, ..Default::default() };
+				whole.push(frame).unwrap();
+				live.push(frame).unwrap();
+				whole.scans = None;
+				let (seen, expected) = (births(live.frame().unwrap()), births(whole.frame().unwrap()));
+				let same = seen.len() == expected.len() && seen.iter().zip(&expected).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-4 && (a.2 - b.2).abs() < 1e-4);
+				assert!(same, "fast {fast}, watched {watched}, frame {i}: {seen:?}, not {expected:?}");
+				if i == 55 {
+					assert_eq!(expected.iter().filter(|birth| birth.0.2 == 55.0 / 64.0).count(), 6);
+				}
+				if i >= 10 {
+					live.forget_before_all((i - 10) as f32 / 64.0);
+				}
+			}
+			assert!(live.remade() > 0);
+			let kept = &live.recording().1.actions;
+			assert!(!kept.iter().any(|action| action.at < 0.1 && action.set.contains_key("TimeScale")), "the TimeScale of frame 2 is still there");
+		}
+	}
+
+	/// A Rate that comes late gives a particle's number to one of another frame: it is drawn with the Speed of that frame, not
+	/// with that of the particle drawn before.
+	#[test]
+	fn a_late_live_rate_draws_its_particles_anew() {
+		use crate::render::particles;
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 60.0f32).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4)))]);
+		let parents = [String::new()];
+		for (mode, fast) in RATE_MODES {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let mut drawn: Option<particles::CachedEmitterSlot> = None;
+			let mut before: Vec<(u64, f32)> = Vec::new();
+			for i in 0..=30usize {
+				let actions = match i {
+					10 => vec![dust(10, "Speed", 20)],
+					16 => vec![dust(4, "Rate", 0), dust(8, "Rate", 60)],
+					_ => vec![],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f64 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				let emitter = &live.frame().unwrap().particles[0];
+				let slot = drawn.get_or_insert_with(|| particles::CachedEmitterSlot::new(emitter));
+				let (seen, expected) = (slot.simulate_live(emitter), particles::simulate(emitter));
+				assert_eq!(seen.len(), expected.len(), "{mode:?}, fast {fast}, frame {i}");
+				for particle in &seen {
+					let want = expected.iter().find(|want| want.stream == particle.stream).unwrap();
+					let same = particle.position.distance(want.position) < 1e-4 && particle.velocity.distance(want.velocity) < 1e-3;
+					assert!(same, "{mode:?}, fast {fast}, frame {i}, particle {}: {}, not {}", particle.stream, particle.position, want.position);
+				}
+				let born: Vec<_> = emitter.births.as_deref().map_or(vec![], |births| births.iter().map(|birth| (birth.stream, birth.at)).collect());
+				if i == 16 {
+					// (one of before the new Speed has its number taken by one of after it)
+					let taken = |stream: u64, at: f32| at > 10.0 / 64.0 && before.iter().any(|&(number, frame)| number == stream && frame < 10.0 / 64.0);
+					assert!(born.iter().any(|&(stream, at)| taken(stream, at)), "{born:?} after {before:?}");
+				}
+				before = born;
+			}
+		}
+	}
+
+	/// With a camera, an emitter that leaves the world between two sweeps: the others' forgotten Rates are counted with their
+	/// own view, not with that of the emitter that stood in their place before.
+	#[test]
+	fn a_forgotten_live_rate_keeps_its_own_view_when_another_emitter_leaves() {
+		for fast in [true, false] {
+			let hand = |name: &str, emitter: &str| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name(emitter).with_property("Rate", 60.0f32).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4)));
+			let rate = |i: usize, target: &str, rate: usize| serde_json::json!({"at": i as f64 / 64.0, "target": target, "set": {"Rate": rate}});
+			let takes = |i: usize| match i {
+				45 => vec![serde_json::json!({"at": 45.0 / 64.0, "target": "Arm.Near", "parent": ""})],
+				90 => vec![rate(90, "Arm.Far.Grit", 80)],
+				// (behind an action that came before it: resolved anew)
+				91 => vec![rate(88, "Arm.Far.Grit", 30)],
+				_ if i % 7 == 3 && i < 80 => {
+					let near = (i < 45).then(|| rate(i, "Arm.Near.Sand", i * 31 % 200));
+					near.into_iter().chain([rate(i, "Arm.Far.Grit", i * 37 % 200)]).collect()
+				}
+				_ => vec![],
+			};
+			let camera = |i: usize| if i == 0 { vec![serde_json::json!({"at": 0, "cframe": [0, 0, 30, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": 70})] } else { vec![] };
+			let mut live = rate_as_resolved_anew(super::Mode::Kept, fast, 130, vec![hand("Near", "Sand"), hand("Far", "Grit")], takes, camera, |i| (i > 20).then(|| (i - 20) as f32 / 64.0));
+			assert!(live.remade() > 0);
+			assert_eq!(live.frame().unwrap().particles.len(), 2);
+		}
+	}
+
+	/// A script that sets another Rate in every frame, each a frame late: a step a frame, and what is kept stays bounded.
+	#[test]
+	fn a_live_rate_set_in_every_frame_stays_cheap() {
+		let takes = |i: usize| if i == 0 { vec![] } else { vec![dust(i - 1, "Rate", (40 + i % 50) as u64)] };
+		for fast in [true, false] {
+			for sweep in [false, true] {
+				let live = rate_as_resolved_anew(super::Mode::Kept, fast, 500, vec![], takes, |_| vec![], |i| (sweep && i > 40).then(|| (i - 40) as f32 / 64.0));
+				assert_eq!(live.remade(), 0);
+				assert!(live.emission_steps <= 1000, "{} steps", live.emission_steps);
+				if sweep {
+					let [_, states, events] = live.kept.as_ref().unwrap().0.held();
+					assert!(states < 60 && events < 60 && live.recording().1.actions.len() < 60, "{states} states, {events} events");
+				}
+			}
+		}
+	}
+
+	/// Acceleration, Drag, LockedToPart and Rate set again and again on an emitter whose part moves, at times in a frame that comes
+	/// late, with what is behind the window forgotten: a live scene's particles fly as those of a playback of the whole recording.
+	#[test]
+	fn live_particles_go_on_by_what_moves_them_now() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 80.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.4, 0.4)))]);
+		let seen = |scene: &Scene| {
+			let emitter = &scene.particles[0];
+			let flying: Vec<_> = crate::render::particles::simulate(emitter).iter().map(|particle| (particle.stream, particle.position, particle.velocity)).collect();
+			(emitter.flights.as_deref().map_or(0, |flights| flights.len()), flying)
+		};
+		let t = |i: usize| i as f64 / 64.0;
+		let set = |i: usize, name: &str, value: serde_json::Value| serde_json::json!({"at": t(i), "target": "Arm.Dust", "set": {name: value}});
+		let mut random = Random(4);
+		let mut all: Vec<(usize, serde_json::Value)> = Vec::new();
+		// (nothing changes for a while from frame 100 on)
+		for i in (0..=200usize).filter(|i| !(100..150).contains(i)) {
+			// (a write for the frame before)
+			let late = usize::from(i > 0 && random.chance(10));
+			if random.chance(12) {
+				all.push((i, set(i - late, "Acceleration", serde_json::json!([random.chance(50) as u8 * 40, 0, 25]))));
+			}
+			if random.chance(8) {
+				all.push((i, set(i - late, "Drag", serde_json::json!(random.next() % 4))));
+			}
+			if random.chance(12) {
+				all.push((i, set(i, "LockedToPart", serde_json::json!(random.chance(50)))));
+			}
+			if random.chance(12) {
+				all.push((i, set(i - late, "Rate", serde_json::json!(40 + random.next() % 80))));
+			}
+		}
+		let place = |i: usize| serde_json::json!({"at": t(i), "target": "Arm", "set": {"CFrame": [(i as f64 * 0.3).sin(), i as f64 * 0.1, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0]}});
+		let parents = [String::new()];
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			(0..=200usize).map(|i| {
+				let actions: Vec<_> = all.iter().filter(|(at, _)| *at == i).map(|(_, action)| action.clone()).chain([place(i)]).collect();
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [t(i)], "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					..Default::default()
+				}).unwrap();
+				let seen = seen(live.frame().unwrap());
+				live.forget_before_all(i as f32 / 64.0);
+				assert_eq!(live.differed(), 0);
+				seen
+			}).collect::<Vec<_>>()
+		};
+		let mut document = load::read_bytes(&bytes).unwrap();
+		let whole: Vec<_> = (0..=200usize).map(|i| {
+			// (what has come by then)
+			let playback = Playback {
+				frames: Some((0..=200).map(|i| i as f32 / 64.0).collect()),
+				actions: (0..=i).map(place).chain(all.iter().filter(|(at, _)| *at <= i).map(|(_, action)| action.clone())).map(|action| serde_json::from_value(action).unwrap()).collect(),
+				..Default::default()
+			};
+			seen(&crate::scene::playback::drawn_scene(&playback.resolve_at(&document, i as f32 / 64.0).unwrap(), &mut document))
+		}).collect();
+		assert!(whole.iter().filter(|(flights, _)| *flights > 0).count() > 100 && whole[149].0 == 0);
+		for (name, mode, fast) in [("anew", super::Mode::Anew, true), ("both", super::Mode::Check, true), ("kept", super::Mode::Kept, true), ("kept", super::Mode::Kept, false)] {
+			for (i, (seen, whole)) in run(mode, fast).iter().zip(&whole).enumerate() {
+				assert_eq!(seen, whole, "{name}, fast {fast}, frame {i}");
+			}
+		}
+	}
+
+	/// Sent out on one part, carried along by a second for a while and let go, the emitter back on the first: a live scene keeps
+	/// where the second was then, though nothing was born on it.
+	#[test]
+	fn a_live_flight_keeps_the_part_it_was_locked_to() {
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()));
+		let bytes = model(vec![
+			part("Arm").with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(5.0, 5.0))),
+			part("Cart"),
+		]);
+		let parents = [String::new(), String::new()];
+		let run = |mode: super::Mode, fast: bool, forget: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			(0..=90usize).map(|i| {
+				let at = i as f64 / 64.0;
+				let mut actions = vec![serde_json::json!({"at": at, "target": "Cart", "set": {"CFrame": [(i as f64 * 0.2).sin() * 5.0, i as f64 * 0.1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})];
+				match i {
+					3 => actions.push(serde_json::json!({"at": at, "target": "Arm.Dust", "emit": 3})),
+					10 => actions.push(serde_json::json!({"at": at, "target": "Arm.Dust", "parent": "Cart"})),
+					14 | 24 => actions.push(dust(i, "LockedToPart", i == 14)),
+					30 => actions.push(serde_json::json!({"at": at, "target": "Arm.Dust", "parent": "Arm"})),
+					_ => {}
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [at], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				let seen: Vec<_> = crate::render::particles::simulate(&live.frame().unwrap().particles[0]).iter().map(|particle| (particle.stream, particle.position, particle.velocity)).collect();
+				if forget {
+					live.forget_before_all(i as f32 / 64.0);
+				}
+				seen
+			}).collect::<Vec<_>>()
+		};
+		let whole = run(super::Mode::Anew, true, false);
+		assert!(whole[90].len() == 3 && whole[90].iter().all(|particle| particle.1.x.abs() > 0.5));
+		for (mode, fast) in [(super::Mode::Kept, true), (super::Mode::Kept, false), (super::Mode::Check, true)] {
+			for (i, (seen, whole)) in run(mode, fast, true).iter().zip(&whole).enumerate() {
+				assert_eq!(seen, whole, "{mode:?}, fast {fast}, frame {i}");
+			}
+		}
+	}
+
+	/// Out of view an emitter's particles still go along with their part while LockedToPart is on, and from when it is off they stay
+	/// behind: they have flown on (at a tenth of the time here) when the camera is back, with the sets that moved the part then long
+	/// forgotten and the scene resolved anew in between.
+	#[test]
+	fn a_flight_out_of_view_keeps_its_places_without_its_parts_sets() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32).with_property("LockedToPart", true)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(20.0, 20.0)))]);
+		let parents = [String::new()];
+		let time = |i: usize| i as f64 / 8.0;
+		let set = |i: usize, name: &str, value: serde_json::Value| serde_json::json!({"at": time(i), "target": "Arm.Dust", "set": {name: value}});
+		let moved = |i: usize, x: f64| serde_json::json!({"at": time(i), "target": "Arm", "set": {"CFrame": [x, i as f64 * 0.01, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1]}});
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=500usize {
+				let mut actions = vec![moved(i, (i % 5) as f64 * 0.5)];
+				match i {
+					8 | 10 => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "emit": 2})),
+					12 | 31 => actions.push(set(i, "LockedToPart", false.into())),
+					14 => actions.push(set(i, "Acceleration", serde_json::json!([0, 0, 9]))),
+					15 => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "timeScale": 0.1})),
+					22 => actions.push(set(i, "LockedToPart", true.into())),
+					// (a move that comes a frame late: the scene is resolved anew from the actions kept)
+					300 | 482 => actions.insert(0, moved(i - 1, 3.0)),
+					_ => {}
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				let x = if (16..480).contains(&i) { 4000.0 } else { 0.0 };
+				let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() }).unwrap();
+				let emitter = &live.frame().unwrap().particles[0];
+				seen.push(crate::render::particles::simulate(emitter).iter().map(|particle| (particle.stream, particle.age, particle.position, particle.velocity)).collect::<Vec<_>>());
+				live.forget_before_all(time(i) as f32 - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		let (whole, _) = run(super::Mode::Anew, true);
+		assert!(whole[482].len() == 4 && whole[482].iter().all(|particle| (6.0..7.0).contains(&particle.1)), "{:?}", whole[482]);
+		for fast in [true, false] {
+			let (seen, held) = run(super::Mode::Kept, fast);
+			for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+				assert_eq!(seen, whole, "fast {fast}, frame {i}");
+			}
+			assert!(!fast || held.iter().all(|&held| held < 180), "{held:?}");
+		}
+	}
+
+	/// An emitter on a part that moves in every frame, its Acceleration set in every frame and its LockedToPart now and then, with
+	/// four particles out as its clock stops at 2 s and goes on at 85 s: `still` with a TimeScale of 0 ("frozen"), or that with the
+	/// emitter in a Folder from 5 to 80 s ("gone"). Or it goes on at a tenth ("slow"), with a Drag set now and then, or so with the
+	/// camera away ("unseen"), or with the emitter in the Folder ("away") and its Acceleration set to the same again and again. Its
+	/// particles in the frames drawn (all, or a few resolved anew), and how many actions, states and events each frame held.
+	#[allow(clippy::type_complexity)]
+	fn long_still(still: &str, mode: super::Mode, fast: bool) -> (Vec<(usize, Vec<(u64, f32, glam::Vec3, glam::Vec3)>)>, Vec<usize>) {
+		let (away, slow) = (still == "away", ["slow", "away", "unseen"].contains(&still));
+		let life = if slow { 20.0 } else { 5.0 };
+		let bytes = model(vec![
+			InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32).with_property("LockedToPart", true)
+					.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(life, life))),
+			InstanceBuilder::new("Folder").with_name("Bin"),
+		]);
+		let parents = [String::new(), String::new()];
+		let time = |i: usize| i as f64 / 8.0;
+		let set = |i: usize, name: &str, value: serde_json::Value| serde_json::json!({"at": time(i), "target": "Arm.Dust", "set": {name: value}});
+		let moved = |i: usize, x: f64| serde_json::json!({"at": time(i), "target": "Arm", "set": {"CFrame": [x, i as f64 * 0.01, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1]}});
+		let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+		let (mut seen, mut held) = (Vec::new(), Vec::new());
+		for i in 0..=700usize {
+			let pull = if away && i >= 30 { [3.0, 0.0, 0.0] } else { [(i % 7) as f64 - 2.0, 0.0, (i % 4) as f64] };
+			let mut actions = vec![moved(i, (i % 5) as f64 * 0.5), set(i, "Acceleration", serde_json::json!(pull))];
+			match i {
+				8 | 10 => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "emit": 2})),
+				// (moves and a set that come a frame late: the first and the last have the scene resolved anew)
+				350 | 670 => actions.insert(0, moved(i - 1, 3.0)),
+				355 if !away => actions.insert(0, set(i - 1, "Acceleration", serde_json::json!([9, 9, 9]))),
+				100 | 300 | 500 | 655 if still == "slow" => actions.push(set(i, "Drag", (i as f64 / 1000.0).into())),
+				450 if away => actions.push(set(i, "Drag", 0.2.into())),
+				40 if still == "gone" || away => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "parent": "Bin"})),
+				640 if still == "gone" || away => actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "parent": "Arm"})),
+				_ => {}
+			}
+			if [12, 22, 31, 35, 660].contains(&i) || !away && [120, 230, 400, 410].contains(&i) {
+				actions.push(set(i, "LockedToPart", [22, 35, 230, 410].contains(&i).into()));
+			}
+			// (out of view it goes on by the TimeScale it comes back with)
+			let back = if still == "unseen" { 685 } else { 680 };
+			if i == 16 || i == back {
+				actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "timeScale": if i == back { 1.0 } else if slow { 0.1 } else { 0.0 }}));
+			}
+			let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+			let x = if still == "unseen" && (16..680).contains(&i) { 4000.0 } else { 0.0 };
+			let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+			live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() }).unwrap();
+			if mode != super::Mode::Anew || [15, 17, 39, 60, 180, 352, 500, 639, 641, 671, 679, 681, 690, 700].contains(&i) {
+				let particles = live.frame().unwrap().particles.first().map_or(Vec::new(), |emitter| crate::render::particles::simulate(emitter).iter().map(|particle| (particle.stream, particle.age, particle.position, particle.velocity)).collect());
+				seen.push((i, particles));
+			}
+			live.forget_before_all(time(i) as f32 - 0.5);
+			held.push(live.playback.actions.len() + live.kept.as_ref().map_or(0, |(state, ..)| state.held().iter().sum()));
+		}
+		assert_eq!(live.differed(), 0);
+		(seen, held)
+	}
+
+	/// [`long_still`]: what a live scene holds stays under a limit, and the particles go on from where the whole recording has them.
+	fn long_still_is_kept(still: &str) {
+		let (whole, _) = long_still(still, super::Mode::Anew, true);
+		assert!(whole.iter().rev().take(4).all(|(_, particles)| particles.len() == 4) && whole[13].1[0].1 > 3.0, "{whole:?}");
+		for fast in [true, false] {
+			let (seen, held) = long_still(still, super::Mode::Kept, fast);
+			for (i, whole) in &whole {
+				let seen = &seen[*i].1;
+				assert_eq!(seen.len(), whole.len(), "fast {fast}, frame {i}");
+				for (seen, whole) in seen.iter().zip(whole) {
+					assert!((seen.0, seen.1) == (whole.0, whole.1) && seen.2.distance(whole.2) < 2e-4 && seen.3.distance(whole.3) < 2e-4, "fast {fast}, frame {i}: {seen:?} and not {whole:?}");
+				}
+			}
+			// (20 seconds of the two sets, as an action, a state and an event each; without the fast forms every set stays, as ever)
+			assert!(!fast || held.iter().all(|&held| held < 1100), "{:?}", held.iter().step_by(50).collect::<Vec<_>>());
+		}
+	}
+
+	/// Out of view a flight takes no more room however long it lasts and however often what moves it changes.
+	#[test]
+	fn a_flight_out_of_view_takes_a_limited_room() {
+		long_still_is_kept("unseen");
+		long_still("unseen", super::Mode::Check, true);
+	}
+
+	/// The same at TimeScale 0.
+	#[test]
+	fn a_frozen_flight_takes_a_limited_room() {
+		long_still_is_kept("frozen");
+	}
+
+	/// The same at a TimeScale of 0.1, where a particle is out for longer than the longest life of the recording's time.
+	#[test]
+	fn a_slow_flight_takes_a_limited_room() {
+		long_still_is_kept("slow");
+	}
+
+	/// The same for an emitter that leaves the scene and comes back after longer than any particle lives.
+	#[test]
+	fn a_flight_goes_on_when_its_emitter_is_back() {
+		long_still_is_kept("gone");
+	}
+
+	/// The same with its clock running: a property whose sets from a moment are forgotten has what it had as the emitter left.
+	#[test]
+	fn a_slow_flight_goes_on_when_its_emitter_is_back() {
+		long_still_is_kept("away");
+	}
+
+	/// The particles of the first emitter drawn: which each is, its age, place and velocity.
+	fn flying(live: &mut Live) -> Vec<(u64, f32, glam::Vec3, glam::Vec3)> {
+		live.frame().unwrap().particles.first().map_or(Vec::new(), |emitter| crate::render::particles::simulate(emitter).iter().map(|particle| (particle.stream, particle.age, particle.position, particle.velocity)).collect())
+	}
+
+	fn fly_alike(case: &str, seen: &[(u64, f32, glam::Vec3, glam::Vec3)], whole: &[(u64, f32, glam::Vec3, glam::Vec3)]) {
+		assert_eq!(seen.len(), whole.len(), "{case}");
+		for (seen, whole) in seen.iter().zip(whole) {
+			assert!((seen.0, seen.1) == (whole.0, whole.1) && seen.2.distance(whole.2) < 2e-4 && seen.3.distance(whole.3) < 2e-4, "{case}: {seen:?} and not {whole:?}");
+		}
+	}
+
+	/// An emitter on a still part, and a Folder.
+	fn arm_and_bin(life: f32) -> Vec<u8> {
+		model(vec![
+			InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32)
+					.with_property("Speed", rbx_dom_weak::types::NumberRange::new(10.0, 10.0)).with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(life, life))),
+			InstanceBuilder::new("Folder").with_name("Bin"),
+		])
+	}
+
+	/// What moves a particle acts for as long as its emitter's clock ran by each, with hundreds of TimeScales between two changes and
+	/// all that is behind forgotten: drawn throughout, in a Folder for a while with changes meanwhile, and with the camera turned away
+	/// in every other frame.
+	#[test]
+	fn a_flight_goes_by_its_clock_however_often_that_changes() {
+		let bytes = arm_and_bin(20.0);
+		let parents = [String::new(), String::new()];
+		let time = |i: usize| i as f64 / 60.0;
+		let samples = [200, 251, 300, 400, 551, 553, 600, 640];
+		let run = |form: &str, mode: super::Mode, fast: bool| -> Vec<Vec<_>> {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			(0..=640usize).filter_map(|i| {
+				let dust = |what: serde_json::Value| {
+					let mut action = serde_json::json!({"at": time(i), "target": "Arm.Dust"});
+					action.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+					action
+				};
+				let mut actions = vec![dust(serde_json::json!({"timeScale": if i % 2 == 0 { 1.0 } else { 0.2 }}))];
+				match i {
+					60 => actions.push(dust(serde_json::json!({"emit": 2}))),
+					240 => actions.push(dust(serde_json::json!({"set": {"Acceleration": [0, 0, 6]}}))),
+					288 => actions.push(dust(serde_json::json!({"set": {"Acceleration": [5, 0, 0]}}))),
+					420 => actions.push(dust(serde_json::json!({"set": {"Drag": 0.25}}))),
+					252 if form == "away" => actions.push(dust(serde_json::json!({"parent": "Bin"}))),
+					552 if form == "away" => actions.push(dust(serde_json::json!({"parent": "Arm"}))),
+					_ => {}
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				let x = if form == "turns" && i % 2 == 1 { 4000.0 } else { 0.0 };
+				let camera = serde_json::to_vec(&serde_json::json!([{"at": time(i), "cframe": [x, 0.0, 40.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "fov": 70.0}])).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, camera: &camera, ..Default::default() }).unwrap();
+				let drawn = (mode != super::Mode::Anew || samples.contains(&i)).then(|| flying(&mut live));
+				live.forget_before_all(time(i) as f32 - 0.05);
+				drawn.filter(|_| samples.contains(&i))
+			}).collect()
+		};
+		let mut wrong = Vec::new();
+		for form in ["drawn", "away", "turns"] {
+			let whole = run(form, super::Mode::Anew, true);
+			assert_eq!(whole.iter().map(Vec::len).collect::<Vec<_>>(), if form == "away" { [2, 2, 0, 0, 0, 2, 2, 2] } else { [2; 8] }, "{form}");
+			for fast in [true, false] {
+				for ((seen, whole), i) in run(form, super::Mode::Kept, fast).iter().zip(&whole).zip(samples) {
+					let case = format!("{form}, fast {fast}, frame {i}");
+					if let Err(error) = std::panic::catch_unwind(|| fly_alike(&case, seen, whole)) {
+						wrong.push(error.downcast_ref::<String>().cloned().unwrap_or_default());
+					}
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	/// A frame from before the change up to which an emitter's flights are folded: its particles are where they were then, and where
+	/// they were going once the recording is there again.
+	#[test]
+	fn a_flight_goes_back_with_the_recording() {
+		let bytes = arm_and_bin(20.0);
+		let parents = [String::new(), String::new()];
+		let time = |i: usize| i as f64 / 8.0;
+		let run = |mode: super::Mode| -> Vec<Vec<_>> {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(true);
+			(0..=70usize).map(|i| {
+				let at = if i == 60 { time(30) + 0.03 } else { time(i) };
+				let mut actions = Vec::new();
+				if i < 58 {
+					actions.push(serde_json::json!({"at": at, "target": "Arm.Dust", "set": {"Acceleration": [(i % 7) as f64 - 2.0, 0, (i % 4) as f64]}}));
+				}
+				if [8, 20].contains(&i) {
+					actions.push(serde_json::json!({"at": at, "target": "Arm.Dust", "emit": 2}));
+				}
+				if [40, 48].contains(&i) {
+					actions.push(serde_json::json!({"at": at, "target": "Arm.Dust", "parent": if i == 40 { "Bin" } else { "Arm" }}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [at], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				flying(&mut live)
+			}).collect()
+		};
+		let (whole, seen) = (run(super::Mode::Anew), run(super::Mode::Kept));
+		assert_eq!([39, 45, 59, 60, 61, 70].map(|i| whole[i].len()), [4, 0, 4, 4, 4, 4]);
+		assert!((whole[60][0].1 - whole[30][0].1 - 0.03).abs() < 1e-4, "{:?} after {:?}", whole[60][0], whole[30][0]);
+		for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+			fly_alike(&format!("frame {i}"), seen, whole);
+		}
+	}
+
+	/// What a live scene keeps of an emitter that isn't drawn, it keeps for as long as its particles can be there again: one in a
+	/// Folder's stays, one out of the world's doesn't, whatever of it was kept.
+	#[test]
+	fn an_emitter_out_of_the_world_leaves_no_births_behind() {
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(5.0, 5.0)));
+		let names = ["Pulled", "Aged", "Moved", "Binned"];
+		let bytes = model(vec![InstanceBuilder::new("Model").with_name("World").with_children(names.map(part)), InstanceBuilder::new("Folder").with_name("Bin")]);
+		let parents = [String::new(), String::new()];
+		let time = |i: usize| i as f64 / 16.0;
+		let run = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			(0..=50usize).map(|i| {
+				let mut actions = Vec::new();
+				let mut act = |target: String, what: serde_json::Value| {
+					let mut action = serde_json::json!({"at": time(i), "target": target});
+					action.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+					actions.push(action);
+				};
+				for name in names {
+					let (part, dust) = (format!("World.{name}"), format!("World.{name}.Dust"));
+					if i < 12 {
+						match name {
+							"Aged" => act(dust.clone(), serde_json::json!({"set": {"Speed": [i, i]}})),
+							"Moved" => act(part.clone(), serde_json::json!({"set": {"CFrame": [i, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})),
+							_ => act(dust.clone(), serde_json::json!({"set": {"Acceleration": [i, 0, 0]}})),
+						}
+					}
+					if [4, 8, 40].contains(&i) {
+						act(dust.clone(), serde_json::json!({"emit": 2}));
+					}
+					match (i, name) {
+						(14, "Binned") => act(dust, serde_json::json!({"parent": "Bin"})),
+						(14, _) => act(part, serde_json::json!({"parent": ""})),
+						(30, "Pulled") => act(part, serde_json::json!({"parent": "World"})),
+						_ => {}
+					}
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				let births: Vec<_> = live.frame().unwrap().particles.iter().map(|emitter| emitter.births.as_ref().map_or(0, |births| births.len())).collect();
+				(births, live.kept.as_ref().map_or(0, |(state, ..)| state.parked()))
+			}).collect::<Vec<_>>()
+		};
+		let whole = run(super::Mode::Anew, true);
+		for fast in [true, false] {
+			let seen = run(super::Mode::Kept, fast);
+			for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+				assert_eq!(seen.0, whole.0, "fast {fast}, frame {i}");
+			}
+			let parked = seen.iter().map(|seen| seen.1).collect::<Vec<_>>();
+			// (nothing is set aside where each frame's history is worked out again)
+			assert_eq!([13, 16, 29, 50].map(|i| parked[i]), if fast { [0, 1, 1, 1] } else { [0; 4] }, "fast {fast}: {parked:?}");
+		}
+	}
+
+	/// The same for one that is back after a second, its clock running and what moves its particles changing all along: those out from
+	/// several frames, the last of them the one before its last change drawn, are where the whole recording has them in every frame
+	/// until they are gone, and so are those emitted after it is back. On a part that moves and turns all the time, and with all that
+	/// is behind forgotten on one that stands.
+	#[test]
+	fn a_flight_goes_on_when_its_emitter_is_back_at_once() {
+		let turned = Matrix3::new(Vector3::new(0.0, -1.0, 0.0), Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+		let bytes = model(vec![
+			InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), turned)).with_property("Velocity", Vector3::new(0.0, 0.0, 2.0))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32).with_property("LockedToPart", true).with_property("VelocityInheritance", 1.0f32)
+					.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(5.0, 5.0)).with_property("Speed", rbx_dom_weak::types::NumberRange::new(3.0, 3.0))),
+			InstanceBuilder::new("Folder").with_name("Bin"),
+		]);
+		let parents = [String::new(), String::new()];
+		let time = |i: usize| i as f64 / 16.0;
+		let run = |mode: super::Mode, fast: bool, moves: bool, forgets: bool| -> Vec<Vec<_>> {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let seen = (0..=140usize).map(|i| {
+				let set = |name: &str, value: serde_json::Value| serde_json::json!({"at": time(i), "target": "Arm.Dust", "set": {name: value}});
+				let mut actions = vec![set("Acceleration", serde_json::json!([(i % 7) as f64 - 2.0, 0, (i % 4) as f64]))];
+				if moves {
+					let (sin, cos) = (i as f64 * 0.1).sin_cos();
+					actions.push(serde_json::json!({"at": time(i), "target": "Arm", "set": {"CFrame": [(i % 5) as f64 * 0.5, i as f64 * 0.01, 0, cos, -sin, 0, sin, cos, 0, 0, 0, 1]}}));
+				}
+				if [4, 6, 9, 13, 18, 40].contains(&i) {
+					actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "emit": 2}));
+				}
+				if [11, 14, 19, 28, 60].contains(&i) {
+					actions.push(set("LockedToPart", [14, 28].contains(&i).into()));
+				}
+				if i == 20 || i == 36 {
+					actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "parent": if i == 20 { "Bin" } else { "Arm" }}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				let seen = live.frame().unwrap().particles.first().map_or(Vec::new(), |emitter| crate::render::particles::simulate(emitter).iter().map(|particle| (particle.stream, particle.age, particle.position, particle.velocity)).collect());
+				if forgets {
+					live.forget_before_all(time(i) as f32);
+				}
+				seen
+			}).collect();
+			assert_eq!(live.differed(), 0);
+			seen
+		};
+		for (moves, forgets) in [(true, false), (false, true)] {
+			let whole = run(super::Mode::Anew, true, moves, false);
+			assert_eq!([19, 20, 36, 45, 97, 110, 122].map(|i| whole[i].len()), [10, 0, 10, 12, 4, 2, 0]);
+			for (mode, fast) in [(super::Mode::Kept, true), (super::Mode::Kept, false), (super::Mode::Check, true)] {
+				for (i, (seen, whole)) in run(mode, fast, moves, forgets).iter().zip(&whole).enumerate() {
+					assert_eq!(seen.len(), whole.len(), "{mode:?}, fast {fast}, moves {moves}, frame {i}");
+					for (seen, whole) in seen.iter().zip(whole) {
+						assert!((seen.0, seen.1) == (whole.0, whole.1) && seen.2.distance(whole.2) < 2e-4 && seen.3.distance(whole.3) < 2e-4, "{mode:?}, fast {fast}, moves {moves}, frame {i}: {seen:?} and not {whole:?}");
+					}
+				}
+			}
+		}
+	}
+
+	/// The particles alive are born where the part was, whichever of the two moved it: with a move arriving a frame late,
+	/// and with the moves before the window forgotten.
+	#[test]
+	fn a_live_part_moved_by_position_bears_its_particles_as_one_moved_by_cframe() {
+		let at = |x: f32, z: f32| CFrame::new(Vector3::new(x, 0.0, z), Matrix3::identity());
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(0.0, 0.0))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", at(0.0, 2.0))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+					.with_property("Rate", 80.0f32)
+					.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.1, 0.1))))]);
+		let births = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter()
+			.map(|birth| (birth.index, birth.born, birth.cframe)).collect::<Vec<_>>();
+		let parents = [String::new()];
+		let run = |property: &str, mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			// a quarter turn about Y: the Tip, 2 studs along the part's Z, is 2 studs along X from it
+			let turned = |x: f32| serde_json::json!([x, 0, 0, 0, 0, 1, 0, 1, 0, -1, 0, 0]);
+			let moved = |i: usize, x: f32| {
+				let value = if property == "CFrame" { turned(x) } else { serde_json::json!([x, 0, 0]) };
+				serde_json::json!({"at": i as f32 / 64.0, "target": "Arm", "set": {property: value}})
+			};
+			let (mut seen, mut forgotten) = (Vec::new(), 0);
+			for i in 0..=40 {
+				let actions = match i {
+					0 => vec![serde_json::json!({"at": 0, "target": "Arm", "set": {"CFrame": turned(0.0)}})],
+					// the move of the frame before comes late, with one back to where the part is
+					12 => vec![moved(11, 50.0), moved(12, 10.0)],
+					11 => vec![],
+					// a burst ahead of its frame: that frame is resolved anew, from the actions kept
+					29 => vec![moved(29, 29.0), serde_json::json!({"at": 30.0 / 64.0, "target": "Arm.Tip.Dust", "emit": 1})],
+					_ => vec![moved(i, i as f32)],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					..Default::default()
+				}).unwrap();
+				seen.push(births(live.frame().unwrap()));
+				forgotten += live.forget_before_all(i as f32 / 64.0).actions;
+			}
+			assert_eq!(live.differed(), 0);
+			(seen, forgotten, live.remade())
+		};
+		let (whole, ..) = run("CFrame", super::Mode::Anew, true);
+		assert!(whole[12].iter().any(|(_, _, cframe)| cframe.translation.x == 52.0) && whole[40].len() > 4);
+		for property in ["CFrame", "Position"] {
+			assert_eq!(run(property, super::Mode::Anew, true).0, whole, "{property}, anew");
+			for fast in [true, false] {
+				assert_eq!(run(property, super::Mode::Check, fast).0, whole, "{property}, both, fast {fast}");
+				let (seen, forgotten, remade) = run(property, super::Mode::Kept, fast);
+				for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+					assert_eq!(seen, whole, "{property}, kept, fast {fast}, frame {i}");
+				}
+				assert!(forgotten > 25, "{property}: {forgotten} forgotten");
+				assert_eq!(remade, 2, "{property}");
+			}
+		}
+	}
+
+	/// A particle takes over the velocity the recording says its part had at its birth: the same whether the frame is drawn alone, in a
+	/// clip or live, and where the first velocity comes after particles that took none.
+	#[test]
+	fn a_live_particle_takes_over_the_velocity_its_part_is_said_to_have() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 80.0f32)
+				.with_property("VelocityInheritance", 1.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.2, 0.2)))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Hand").with_child(InstanceBuilder::new("ParticleEmitter").with_name("Spark")
+				.with_property("Rate", 80.0f32)
+				.with_property("VelocityInheritance", 1.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.2, 0.2))))]);
+		let births = |scene: &Scene| {
+			assert_eq!(scene.particles.len(), 2);
+			scene.particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter())
+				.map(|birth| (birth.index, birth.born, birth.cframe, birth.velocity, birth.spin)).collect::<Vec<_>>()
+		};
+		let actions = |i: usize| match i {
+			0 => ["Arm.Dust", "Arm.Hand.Spark"].map(|target| serde_json::json!({"at": 0, "target": target, "enabled": true})).to_vec(),
+			10..=20 | 30 => vec![serde_json::json!({"at": i as f32 / 64.0, "target": "Arm", "set": {"Velocity": [i, 0, 0], "RotVelocity": [0, 0, i as f32 / 4.0]}})],
+			_ => vec![],
+		};
+		let parents = [String::new()];
+		let live = |mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let mut forgotten = 0;
+			let seen: Vec<_> = (0..=40).map(|i| {
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions(i)})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					..Default::default()
+				}).unwrap();
+				let seen = births(live.frame().unwrap());
+				let forgot = live.forget_before_all(i as f32 / 64.0);
+				forgotten += forgot.states + forgot.actions;
+				seen
+			}).collect();
+			assert_eq!(live.differed(), 0);
+			// (the velocities no particle is left from go all the same)
+			assert_eq!(forgotten > 10, mode == super::Mode::Kept, "fast {fast}: {forgotten} forgotten");
+			seen
+		};
+		let written = serde_json::json!({"frames": (0..=40).map(|i| i as f32 / 64.0).collect::<Vec<_>>(), "actions": (0..=40).flat_map(actions).collect::<Vec<_>>()});
+		let playback: Playback = serde_json::from_value(written).unwrap();
+		let mut document = load::read_bytes(&bytes).unwrap();
+		let drawn = |document: &mut load::Document, resolved: &crate::scene::playback::Resolved<'_>| {
+			let undo = resolved.apply_state(document).unwrap();
+			let mut scene = crate::scene::extract::extract(document);
+			resolved.apply_history(document, &mut scene);
+			undo.restore(document);
+			births(&scene)
+		};
+		let alone: Vec<_> = (0..=40).map(|i| {
+			let resolved = playback.resolve_at(&document, i as f32 / 64.0).unwrap();
+			drawn(&mut document, &resolved)
+		}).collect();
+		let mut clip = playback.resolve_at(&document, 0.0).unwrap();
+		for (i, alone) in alone.iter().enumerate() {
+			let time = i as f32 / 64.0;
+			if !clip.at(time) {
+				clip = playback.resolve_at(&document, time).unwrap();
+			}
+			assert_eq!(&drawn(&mut document, &clip), alone, "in a clip, frame {i}");
+		}
+		// (those of the frames before the first took none; after it each has its own frame's)
+		let velocities: Vec<f32> = alone[14].iter().map(|birth| birth.3.x).collect();
+		assert!(velocities.contains(&0.0) && velocities.contains(&14.0) && velocities.contains(&11.0), "{velocities:?}");
+		let late: Vec<_> = alone[40].iter().filter(|birth| birth.1 >= 30.0 / 64.0).collect();
+		assert!(late.iter().all(|birth| birth.3.x == 30.0));
+		// (the part's turning counts for its own emitter, not for the Attachment's)
+		assert!([7.5, 0.0].iter().all(|spin| late.iter().any(|birth| birth.4.z == *spin)));
+		for mode in [super::Mode::Anew, super::Mode::Check, super::Mode::Kept] {
+			for fast in [true, false] {
+				for (i, (seen, alone)) in live(mode, fast).iter().zip(&alone).enumerate() {
+					assert_eq!(seen, alone, "live, fast {fast}, frame {i}");
+				}
+			}
+		}
+	}
+
+	/// Particles of an emitter whose clock stands still keep the velocity their part was said to have at their birth, with the sets
+	/// that said it long forgotten and the scene resolved anew in between: of a part that stands still and of one that sets move.
+	#[test]
+	fn a_particle_that_does_not_age_keeps_its_velocity_without_its_parts_sets() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 8.0f32).with_property("VelocityInheritance", 1.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(2.0, 2.0)))]);
+		let parents = [String::new()];
+		let run = |mode: super::Mode, fast: bool, moves: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=400 {
+				let time = |i: i32| i as f32 / 8.0;
+				let set = |frame: i32, speed: i32| {
+					let mut set = serde_json::json!({"Velocity": [speed, 0, 0], "RotVelocity": [0, 0, speed]});
+					if moves {
+						set["CFrame"] = serde_json::json!([frame % 5, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+					}
+					serde_json::json!({"at": time(frame), "target": "Arm", "set": set})
+				};
+				let mut actions = vec![set(i, 1 + i % 7)];
+				// (a set that comes a frame late: the scene is resolved anew from the actions kept)
+				if i == 300 {
+					actions.insert(0, set(i - 1, 9));
+				}
+				// the clock stands still from 2 s to 45 s
+				if i == 16 || i == 360 {
+					actions.push(serde_json::json!({"at": time(i), "target": "Arm.Dust", "timeScale": if i == 16 { 0.0 } else { 1.0 }}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time(i)], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(live.frame().unwrap().particles[0].births.as_ref().unwrap().iter().map(|birth| (birth.at, birth.stream, birth.cframe, birth.velocity, birth.spin)).collect::<Vec<_>>());
+				live.forget_before_all(time(i) - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		for moves in [false, true] {
+			let (whole, _) = run(super::Mode::Anew, true, moves);
+			let speeds: std::collections::HashSet<_> = whole[359].iter().map(|birth| birth.3.x.to_bits()).collect();
+			assert!(speeds.len() > 3 && whole[359].iter().all(|birth| birth.0 <= 2.0 && birth.3.x > 0.0 && birth.4.z == birth.3.x), "{:?}", whole[359]);
+			for fast in [true, false] {
+				let (seen, held) = run(super::Mode::Kept, fast, moves);
+				for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+					assert_eq!(seen, whole, "moves {moves}, fast {fast}, frame {i}");
+				}
+				assert!(!fast || held.iter().all(|&held| held < 180), "moves {moves}: {held:?}");
+			}
+		}
+	}
+
+	/// A part turned by its Orientation or Rotation a frame at a time bears the particles of its attachment where one turned
+	/// by its CFrame does, a turn that comes a frame late too; a BrickColor is its Color.
+	#[test]
+	fn a_live_part_turned_by_its_angles_bears_its_particles_as_one_turned_by_cframe() {
+		let at = |x: f32, z: f32| CFrame::new(Vector3::new(x, 0.0, z), Matrix3::identity());
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(3.0, 0.0))
+			.with_child(InstanceBuilder::new("Attachment").with_name("Tip").with_property("CFrame", at(0.0, 2.0))
+				.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+					.with_property("Rate", 80.0f32)
+					.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(0.1, 0.1))))]);
+		let parents = [String::new()];
+		let run = |property: &str, mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let turned = |i: usize| {
+				let angle = i as f64 * 4.0;
+				let (sin, cos) = angle.to_radians().sin_cos();
+				let value = if property == "CFrame" { serde_json::json!([3, 0, 0, cos, 0, sin, 0, 1, 0, -sin, 0, cos]) } else { serde_json::json!([0, angle, 0]) };
+				serde_json::json!({"at": i as f32 / 64.0, "target": "Arm", "set": {property: value}})
+			};
+			let (mut seen, mut colour) = (Vec::new(), None);
+			for i in 0..=40 {
+				let mut actions = match i {
+					11 => vec![],
+					// the turn of the frame before comes late
+					12 => vec![turned(11), turned(12)],
+					_ => vec![turned(i)],
+				};
+				if i == 20 {
+					actions.push(serde_json::json!({"at": i as f32 / 64.0, "target": "Arm", "set": {"BrickColor": 21}}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame {
+					scene: (i == 0).then_some(bytes.as_slice()),
+					parents: if i == 0 { &parents } else { &[] },
+					playback: &playback,
+					..Default::default()
+				}).unwrap();
+				let scene = live.frame().unwrap();
+				seen.push(scene.particles[0].births.as_ref().unwrap().iter().map(|birth| (birth.index, birth.cframe)).collect::<Vec<_>>());
+				colour = Some(scene.parts[0].color);
+				live.forget_before_all(i as f32 / 64.0);
+			}
+			assert_eq!(live.differed(), 0);
+			assert!((colour.unwrap() - glam::Vec3::new(196.0, 40.0, 28.0) / 255.0).abs().max_element() < 1e-3, "{property}: {colour:?}");
+			seen
+		};
+		let whole = run("CFrame", super::Mode::Anew, true);
+		assert!(whole[40].len() > 4 && whole[40].iter().any(|(_, cframe)| cframe.translation.x > 3.5), "{:?}", whole[40]);
+		for property in ["Orientation", "Rotation"] {
+			for (mode, fast) in [(super::Mode::Anew, true), (super::Mode::Check, true), (super::Mode::Check, false), (super::Mode::Kept, true), (super::Mode::Kept, false)] {
+				for (i, (seen, whole)) in run(property, mode, fast).iter().zip(&whole).enumerate() {
+					assert_eq!(seen.len(), whole.len(), "{property}, fast {fast}, frame {i}");
+					assert!(seen.iter().zip(whole).all(|(a, b)| a.0 == b.0 && a.1.abs_diff_eq(b.1, 1e-4)), "{property}, fast {fast}, frame {i}: {seen:?}, not {whole:?}");
+				}
+			}
+		}
+	}
+
+	/// A trail and the legacy effects on a part and an attachment set frame by frame: kept as resolved anew, with a move
+	/// arriving a frame late and the moves before the window forgotten.
+	#[test]
+	fn a_live_trail_and_fire_follow_what_is_set() {
+		let at = |x: f32, y: f32| CFrame::new(Vector3::new(x, y, 0.0), Matrix3::identity());
+		let end = |name: &str, y: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", at(0.0, y));
+		let world = |effects: bool| {
+			let (a, b) = (end("A", 1.0), end("B", -1.0));
+			let b = if effects { b.with_child(InstanceBuilder::new("Smoke")) } else { b };
+			let trail = InstanceBuilder::new("Trail").with_property("Attachment0", a.referent()).with_property("Attachment1", b.referent())
+				.with_property("Lifetime", 0.2f32).with_property("Enabled", true);
+			let arm = InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(0.0, 0.0)).with_children([a, b, trail]);
+			model(vec![if effects { arm.with_children([InstanceBuilder::new("Fire"), InstanceBuilder::new("Sparkles")]) } else { arm }])
+		};
+		let read = |scene: &Scene| {
+			let points = scene.trails[0].points.iter().map(|point| (point.time, point.position0, point.position1)).collect::<Vec<_>>();
+			let births = scene.particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter().map(|birth| (birth.index, birth.born, birth.cframe))).collect::<Vec<_>>();
+			(points, births)
+		};
+		let parents = [String::new()];
+		let run = |target: &str, effects: bool, mode: super::Mode, fast: bool| {
+			let bytes = world(effects);
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let moved = |i: usize, x: f32| serde_json::json!({"at": i as f32 / 64.0, "target": target, "set": {"Position": [x, 0, 0]}});
+			let (mut seen, mut forgotten) = (Vec::new(), 0);
+			for i in 0..=60 {
+				let actions = match i {
+					22 | 45 => vec![],
+					23 | 46 => vec![moved(i - 1, 90.0), moved(i, i as f32)],
+					_ => vec![moved(i, i as f32)],
+				};
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(read(live.frame().unwrap()));
+				forgotten += live.forget_before_all(i as f32 / 64.0 - 0.1).states;
+			}
+			assert_eq!(live.differed(), 0);
+			(seen, forgotten)
+		};
+		for (target, effects) in [("Arm", false), ("Arm.B", false), ("Arm", true), ("Arm.B", true)] {
+			let (whole, _) = run(target, effects, super::Mode::Anew, true);
+			let (points, births) = whole.last().unwrap();
+			assert!(points.len() > 10 && points[0].2.x + 8.0 < points[points.len() - 1].2.x, "{target}: {points:?}");
+			assert_eq!(births.iter().any(|(_, _, cframe)| cframe.translation.x < 40.0), effects, "{target}");
+			assert!([23, 46].iter().all(|&i| whole[i].0.iter().any(|point| point.2.x == 90.0)), "{target}: the late moves");
+			for fast in [true, false] {
+				assert!(run(target, effects, super::Mode::Check, fast).0 == whole, "{target}, both, fast {fast}");
+				let (seen, forgotten) = run(target, effects, super::Mode::Kept, fast);
+				for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+					assert_eq!(seen, whole, "{target}, kept, fast {fast}, frame {i}");
+				}
+				// (the particles live longer than this, and read where they were born)
+				assert!(effects || forgotten > 25, "{target}: {forgotten} forgotten");
+			}
+		}
+	}
+
+	/// A move that comes a frame late has a trail's points worked out again: its own switches, Clears and MinLength of that
+	/// while count there, and so does a part that carried an end of it only in between. While an attachment is out of the
+	/// world the trail takes no point.
+	#[test]
+	fn a_late_move_finds_a_live_trails_switches_and_parents() {
+		let at = |x: f32, y: f32| CFrame::new(Vector3::new(x, y, 0.0), Matrix3::identity());
+		let end = |name: &str, y: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", at(0.0, y));
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", at(0.0, 0.0));
+		let (a, b) = (end("A", 1.0), end("B", -1.0));
+		let trail = InstanceBuilder::new("Trail").with_property("Attachment0", a.referent()).with_property("Attachment1", b.referent())
+			.with_property("Lifetime", 0.5f32).with_property("Enabled", true);
+		let bytes = model(vec![InstanceBuilder::new("Folder").with_name("Set").with_children([part("Arm").with_children([a, b, trail]), part("Left"), part("Right")])]);
+		let parents = [String::new()];
+		let act = |frame: usize, target: &str, what: serde_json::Value| {
+			let mut action = serde_json::json!({"at": frame as f32 / 64.0, "target": target});
+			action.as_object_mut().unwrap().extend(what.as_object().unwrap().clone());
+			(frame, action)
+		};
+		let moves = |frame: usize, x: f32| {
+			["Set.Arm", "Set.Left", "Set.Right"].into_iter().enumerate()
+				.map(|(i, name)| act(frame, name, serde_json::json!({"set": {"Position": [x * (i + 1) as f32, 20 * i, 0]}})).1).collect::<Vec<_>>()
+		};
+		let read = |scene: &Scene| scene.trails.iter().flat_map(|trail| trail.points.iter().map(|point| (point.time, point.position0, point.position1, point.starts_strip))).collect::<Vec<_>>();
+		let run = |own: &[(usize, serde_json::Value)], mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut forgotten) = (Vec::new(), 0);
+			for i in 0..=60 {
+				let mut actions = match i {
+					44 => vec![],
+					45 => [moves(44, 90.0), moves(45, 45.0)].concat(),
+					_ => moves(i, i as f32),
+				};
+				actions.extend(own.iter().filter(|(frame, _)| *frame == i).map(|(_, action)| action.clone()));
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(read(live.frame().unwrap()));
+				forgotten += live.forget_before_all(i as f32 / 64.0 - 0.1).states;
+			}
+			assert_eq!(live.differed(), 0);
+			(seen, forgotten)
+		};
+		let (trail, tip) = ("Set.Arm.Trail", "Set.Arm.B");
+		let on = |on: bool| serde_json::json!({"enabled": on});
+		let min_length = |length: f32| serde_json::json!({"set": {"MinLength": length}});
+		let under = |parent: &str| serde_json::json!({"parent": parent});
+		let clear = || serde_json::json!({"clear": true});
+		let plain = run(&[], super::Mode::Anew, true).0;
+		for (name, own) in [
+			("off and on", vec![act(15, trail, on(false)), act(20, trail, on(true))]),
+			("cleared", vec![act(20, trail, clear())]),
+			("cleared and off", vec![act(20, trail, clear()), act(20, trail, on(false))]),
+			("a longer MinLength", vec![act(15, trail, min_length(3.0)), act(25, trail, min_length(0.0))]),
+			("a parent in between", vec![act(16, tip, under("Set.Left")), act(22, tip, under("Set.Right"))]),
+			("an attachment out of the world", vec![act(20, tip, under("")), act(30, tip, under("Set.Arm"))]),
+		] {
+			let whole = run(&own, super::Mode::Anew, true).0;
+			assert!(whole[45] != plain[45] && whole[14] == plain[14], "{name}");
+			if name.ends_with("world") {
+				assert!(whole[20..30].iter().all(Vec::is_empty), "{:?}", whole[25]);
+				let back: Vec<_> = whole[40].iter().map(|point| ((point.0 * 64.0).round(), point.3)).collect();
+				assert!(back.contains(&(19.0, false)) && back.contains(&(30.0, true)) && !back.iter().any(|point| (20.0..30.0).contains(&point.0)), "{back:?}");
+			}
+			for fast in [true, false] {
+				assert!(run(&own, super::Mode::Check, fast).0 == whole, "{name}, both, fast {fast}");
+				let (seen, forgotten) = run(&own, super::Mode::Kept, fast);
+				for (i, (seen, whole)) in seen.iter().zip(&whole).enumerate() {
+					assert_eq!(seen, whole, "{name}, kept, fast {fast}, frame {i}");
+				}
+				assert!(forgotten > 25, "{name}: {forgotten} forgotten");
+			}
+		}
+	}
+
+	/// A live effect's switch and TimeScale put back to the file's value, or added to, count for its particles as the plain values do.
+	#[test]
+	fn a_live_effect_s_switch_and_time_scale_are_put_back() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_child(InstanceBuilder::new("Fire").with_name("E").with_property("Enabled", true))]);
+		let parents = [String::new()];
+		let run = |sets: &[(usize, &str, serde_json::Value)], mode: super::Mode| {
+			let mut live = Live::new().without_screen().with_mode(mode);
+			let seen = (0..=60).map(|i| {
+				let actions: Vec<_> = sets.iter().filter(|(at, ..)| *at == i).map(|(_, name, value)| serde_json::json!({"at": i as f32 / 64.0, "target": "Arm.E", "set": {*name: value}})).collect();
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [i as f32 / 64.0], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				live.frame().unwrap().particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter().map(|birth| (birth.index, birth.born))).collect::<Vec<_>>()
+			}).collect::<Vec<_>>();
+			assert_eq!(live.differed(), 0);
+			seen
+		};
+		let back = || serde_json::json!({"initial": true});
+		for (relative, plain) in [
+			([(10, "Enabled", false.into()), (30, "Enabled", back())], [(10, "Enabled", false.into()), (30, "Enabled", true.into())]),
+			([(10, "TimeScale", 0.25.into()), (30, "TimeScale", back())], [(10, "TimeScale", 0.25.into()), (30, "TimeScale", 1.into())]),
+			([(10, "TimeScale", 0.25.into()), (30, "TimeScale", serde_json::json!({"add": 0.5}))], [(10, "TimeScale", 0.25.into()), (30, "TimeScale", 0.75.into())]),
+		] {
+			let expected = run(&plain, super::Mode::Anew);
+			assert_ne!(expected, run(&plain[..1], super::Mode::Anew), "{plain:?}");
+			for mode in [super::Mode::Anew, super::Mode::Kept, super::Mode::Check] {
+				assert!(run(&relative, mode) == expected, "{relative:?}");
+			}
+		}
+	}
+
+	/// An effect that joins a live scene takes the sets its class got before, those back to the file's value or added to it too.
+	#[test]
+	fn an_effect_that_joins_takes_the_switch_and_time_scale_put_back_before() {
+		let rack = model(vec![InstanceBuilder::new("Folder").with_name("Rack")]);
+		let fire = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_child(InstanceBuilder::new("Fire").with_name("E").with_property("Enabled", true))]);
+		let (top, under) = ([String::new()], ["Rack".to_string()]);
+		for (property, first, then, plain) in [
+			("Enabled", serde_json::json!(false), serde_json::json!({"initial": true}), serde_json::json!(true)),
+			("TimeScale", serde_json::json!(0.25), serde_json::json!({"add": 0.5}), serde_json::json!(0.75)),
+		] {
+			let run = |then: Option<&serde_json::Value>, mode: super::Mode| {
+				let mut live = Live::new().without_screen().with_mode(mode);
+				let seen: Vec<_> = (0..=60)
+					.map(|i| {
+						let at = i as f32 / 64.0;
+						let value = match i {
+							5 => Some(&first),
+							10 => then,
+							_ => None,
+						};
+						let actions: Vec<_> = value.iter().map(|value| serde_json::json!({"at": at, "target": "Rack", "class": "Fire", "set": {property: value}})).collect();
+						let playback = serde_json::to_vec(&serde_json::json!({"frames": [at], "actions": actions})).unwrap();
+						let (scene, parents): (Option<&[u8]>, &[String]) = match i {
+							0 => (Some(&rack), &top),
+							20 => (Some(&fire), &under),
+							_ => (None, &[]),
+						};
+						live.push(LiveFrame { scene, parents, playback: &playback, ..Default::default() }).unwrap();
+						live.frame().unwrap().particles.iter().flat_map(|emitter| emitter.births.as_ref().unwrap().iter().map(|birth| (birth.index, birth.born))).collect::<Vec<_>>()
+					})
+					.collect();
+				assert_eq!(live.differed(), 0);
+				seen
+			};
+			let expected = run(Some(&plain), super::Mode::Anew);
+			assert_ne!(expected, run(None, super::Mode::Anew), "{property}");
+			for mode in [super::Mode::Anew, super::Mode::Kept, super::Mode::Check] {
+				assert!(run(Some(&then), mode) == expected, "{property} {then}");
+			}
+		}
+	}
+
+	/// A trail whose oldest point stays (switched off, or standing still) reads its part back to the longest Lifetime and no
+	/// further: the actions kept stay few however long the part is set, and it draws on as resolved anew.
+	#[test]
+	fn a_live_trail_that_makes_no_new_points_keeps_few_sets() {
+		let at = |x: f32, y: f32| CFrame::new(Vector3::new(x, y, 0.0), Matrix3::identity());
+		let end = |name: &str, y: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", at(0.0, y));
+		let (a, b) = (end("A", 1.0), end("B", -1.0));
+		let trail = InstanceBuilder::new("Trail").with_name("Slash").with_property("Attachment0", a.referent()).with_property("Attachment1", b.referent())
+			.with_property("Lifetime", 1.0f32).with_property("Enabled", true);
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm").with_property("CFrame", at(0.0, 0.0)).with_children([a, b, trail])]);
+		let parents = [String::new()];
+		// 8 frames a second for 64 seconds: the trail stops after 2, and goes on for the last 4
+		let run = |off: bool, mode: super::Mode, fast: bool| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_history_fast(fast);
+			let (mut seen, mut held) = (Vec::new(), Vec::new());
+			for i in 0..=512 {
+				let time = i as f32 / 8.0;
+				let x = if !off && (16..480).contains(&i) { 16 } else { i };
+				let mut actions = vec![serde_json::json!({"at": time, "target": "Arm", "set": {"CFrame": [x, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}})];
+				if off && (i == 16 || i == 480) {
+					actions.push(serde_json::json!({"at": time, "target": "Arm.Slash", "enabled": i == 480}));
+				}
+				let playback = serde_json::to_vec(&serde_json::json!({"frames": [time], "actions": actions})).unwrap();
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: &playback, ..Default::default() }).unwrap();
+				seen.push(live.frame().unwrap().trails[0].points.iter().map(|point| (point.time, point.position0, point.position1)).collect::<Vec<_>>());
+				live.forget_before_all(time - 0.5);
+				held.push(live.playback.actions.len());
+			}
+			(seen, held)
+		};
+		for off in [true, false] {
+			let (whole, _) = run(off, super::Mode::Anew, true);
+			assert!(whole[8].len() > 4 && whole[40].is_empty() && whole[500].len() > 4, "off {off}");
+			for fast in [true, false] {
+				let (seen, held) = run(off, super::Mode::Kept, fast);
+				assert!(seen == whole, "off {off}, fast {fast}");
+				// (20 seconds of sets, and those before the window)
+				assert!(held.iter().all(|&held| held < 180) && held[479] <= held[240], "off {off}, fast {fast}: {held:?}");
+			}
+		}
+	}
+
+	/// A value that an old name doesn't have is left out of a live scene, which goes on.
+	#[test]
+	fn a_live_scene_goes_on_after_a_font_that_is_none() {
+		let bytes = model(vec![InstanceBuilder::new("TextLabel").with_name("Text").with_property("TextSize", 14.0f32)]);
+		for mode in [super::Mode::Kept, super::Mode::Anew, super::Mode::Check] {
+			let mut live = Live::new().without_screen().with_mode(mode);
+			for (i, set) in ["{}", r#"{"Font":999}"#, r#"{"Font":46}"#, r#"{"TextSize":30}"#].iter().enumerate() {
+				let playback = format!(r#"{{"frames":[{i}],"actions":[{{"at":{i},"target":"Text","set":{set}}}]}}"#);
+				let parents = [String::new()];
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: playback.as_bytes(), ..Default::default() }).unwrap();
+				let warned = live.frame().unwrap().warnings.iter().filter(|warning| warning.contains("Text.Font: 999 is not one of its values")).count();
+				assert_eq!(warned, usize::from(i > 0), "frame {i}");
+			}
+			assert_eq!(live.differed(), 0);
+		}
+	}
+
+	/// A live scene that forgets keeps what a recording resolved anew needs: the last value an old name took, not one it didn't, and
+	/// the insets a true of IgnoreGuiInset met, without the ones before.
+	#[test]
+	fn a_live_scene_that_forgets_keeps_what_an_old_name_took() {
+		use rbx_dom_weak::types::Enum;
+		// (TopbarSafeInsets, which a true leaves as they are)
+		let bytes = model(vec![
+			InstanceBuilder::new("ScreenGui").with_name("Gui").with_property("ScreenInsets", Enum::from_u32(3)),
+			InstanceBuilder::new("TextLabel").with_name("Text"),
+			InstanceBuilder::new("UICorner").with_name("Corner"),
+		]);
+		let builder_sans = serde_json::json!({"family": "rbxasset://fonts/families/BuilderSans.json", "weight": 400, "style": 0});
+		// (the target, its property, the sets of an old name, those held, the value at the end)
+		type Case<'a> = (&'a str, &'a str, &'a [&'a str], &'a [usize], serde_json::Value);
+		let cases: [Case; 6] = [
+			("Text", "FontFace", &[r#"{"Font":3}"#, r#"{"Font":46}"#, r#"{"Font":999}"#, r#"{"Font":{"add":1}}"#], &[1], builder_sans.clone()),
+			("Text", "FontFace", &[r#"{"Font":999}"#, r#"{"Font":3}"#, r#"{"Font":46}"#], &[2], builder_sans),
+			("Corner", "TopLeftRadius", &[r#"{"CornerRadius":[0,3]}"#, r#"{"CornerRadius":5}"#], &[0], serde_json::json!([0.0, 3])),
+			("Gui", "ScreenInsets", &[r#"{"IgnoreGuiInset":false}"#, r#"{"IgnoreGuiInset":true}"#], &[0, 1], 1.into()),
+			("Gui", "ScreenInsets", &[r#"{"IgnoreGuiInset":true}"#, r#"{"IgnoreGuiInset":false}"#, r#"{"IgnoreGuiInset":true}"#, r#"{"IgnoreGuiInset":true}"#], &[1, 3], 1.into()),
+			("Gui", "ScreenInsets", &[r#"{"IgnoreGuiInset":true}"#, r#"{"IgnoreGuiInset":false}"#], &[1], 2.into()),
+		];
+		for (target, property, sets, held, expected) in cases {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept);
+			let parents = [const { String::new() }; 3];
+			for i in 0..=sets.len() + 1 {
+				let set = i.checked_sub(1).and_then(|set| sets.get(set)).map(|set| format!(r#"{{"at":{i},"target":"{target}","set":{set}}}"#)).unwrap_or_default();
+				let playback = format!(r#"{{"frames":[{i}],"actions":[{set}]}}"#);
+				live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: playback.as_bytes(), ..Default::default() }).unwrap();
+				live.frame().unwrap();
+			}
+			let end = sets.len() as f32 + 1.0;
+			live.forget_before_all(end);
+			let (document, playback) = live.recording();
+			assert_eq!(playback.actions.iter().map(|action| action.at as usize - 1).collect::<Vec<_>>(), held, "{sets:?}");
+			let mut document = document.copy();
+			playback.resolve_at(&document, end).unwrap().apply_state(&mut document).unwrap();
+			let instance = document.dom.descendants().find(|instance| instance.name == target).unwrap();
+			assert_eq!(crate::scene::playback::authored(instance, property), Some(expected), "{sets:?}");
+		}
+	}
+
+	/// A set of an old name by class reaches an instance that joins later, a value that is none of its with its warning.
+	#[test]
+	fn an_old_name_set_by_class_reaches_an_instance_that_joins() {
+		let label = |name: &str| InstanceBuilder::new("TextLabel").with_name(name);
+		let (first, second) = (model(vec![InstanceBuilder::new("Folder").with_name("Rack").with_child(label("First"))]), model(vec![label("Second")]));
+		for mode in [super::Mode::Kept, super::Mode::Anew, super::Mode::Check] {
+			let mut live = Live::new().without_screen().with_mode(mode);
+			let set = |at: usize, font: u32| format!(r#"{{"at":{at},"target":"Rack","class":"TextLabel","set":{{"Font":{font}}}}}"#);
+			type Pushed<'a> = (Option<&'a [u8]>, &'a [String], String);
+			let frames: [Pushed; 4] = [(Some(&first), &[String::new()], String::new()), (None, &[], set(1, 46)), (None, &[], set(2, 999)), (Some(&second), &["Rack".to_string()], String::new())];
+			for (i, (scene, parents, action)) in frames.into_iter().enumerate() {
+				let playback = format!(r#"{{"frames":[{i}],"actions":[{action}]}}"#);
+				live.push(LiveFrame { scene, parents, playback: playback.as_bytes(), ..Default::default() }).unwrap();
+				let warned = live.frame().unwrap().warnings.iter().filter(|warning| warning.contains(".Font: 999 is not one of its values")).count();
+				assert_eq!(warned, [0, 0, 1, 2][i], "frame {i}");
+			}
+			assert_eq!(live.differed(), 0);
+			let (document, playback) = live.recording();
+			let mut document = document.copy();
+			playback.resolve_at(&document, 3.0).unwrap().apply_state(&mut document).unwrap();
+			let fonts: Vec<_> = document.dom.descendants().filter(|instance| instance.class == "TextLabel").map(|instance| crate::scene::playback::authored(instance, "FontFace").unwrap()["family"].clone()).collect();
+			assert_eq!(fonts, ["rbxasset://fonts/families/BuilderSans.json"; 2]);
+		}
+	}
+
+	/// The warning of a bad value stays one while frames bring only a new time, and in a scene that forgets it goes with the last
+	/// action that gives it.
+	#[test]
+	fn a_live_scenes_playback_warnings_stay_those_of_its_recording() {
+		let bytes = model(vec![InstanceBuilder::new("TextLabel").with_name("Text").with_property("TextSize", 14.0f32), InstanceBuilder::new("UICorner").with_name("Corner")]);
+		let push = |live: &mut Live, i: usize, actions: &str| {
+			let parents = [String::new(), String::new()];
+			let playback = format!(r#"{{"frames":[{}],"actions":[{actions}]}}"#, i as f32 * 0.02);
+			live.push(LiveFrame { scene: (i == 0).then_some(bytes.as_slice()), parents: if i == 0 { &parents } else { &[] }, playback: playback.as_bytes(), ..Default::default() }).unwrap();
+			live.frame().unwrap().warnings.clone()
+		};
+		let warned = |warnings: &[String]| warnings.iter().filter(|warning| warning.starts_with("playback: ")).count();
+		for mode in [super::Mode::Kept, super::Mode::Anew, super::Mode::Check] {
+			let mut live = Live::new().without_screen().with_mode(mode);
+			assert_eq!(warned(&push(&mut live, 0, "")), 0);
+			assert_eq!(warned(&push(&mut live, 1, r#"{"at":0.02,"target":"Text","set":{"Font":999}}"#)), 1);
+			for i in 2..6 {
+				assert_eq!(warned(&push(&mut live, i, "")), 1, "frame {i}");
+			}
+			assert_eq!(warned(&push(&mut live, 6, r#"{"at":0.12,"target":"Corner","set":{"CornerRadius":5}}"#)), 2);
+			assert_eq!(warned(&push(&mut live, 7, "")), 2);
+			assert_eq!(live.differed(), 0);
+		}
+		// a different one each frame, every fourth in an action that also holds something else
+		let mut live = Live::new().without_screen().with_mode(super::Mode::Kept);
+		push(&mut live, 0, "");
+		let mut most = 0;
+		for i in 1..60 {
+			let other = if i % 4 == 0 { format!(r#","TextSize":{i}"#) } else { String::new() };
+			let warnings = push(&mut live, i, &format!(r#"{{"at":{},"target":"Text","set":{{"Font":{}{other}}}}}"#, i as f32 * 0.02, 900 + i));
+			let (document, playback) = live.recording();
+			let mut anew = Scene::default();
+			playback.resolve_at(document, i as f32 * 0.02).unwrap().apply_history(document, &mut anew);
+			let kept: Vec<_> = warnings.into_iter().filter(|warning| warning.starts_with("playback: ")).collect();
+			assert_eq!(kept, anew.warnings, "frame {i}");
+			most = most.max(kept.len());
+			live.forget_before_all(i as f32 * 0.02 - 0.1);
+		}
+		assert!((2..12).contains(&most), "{most} warnings");
+	}
+
+	/// How a Position gets to the CFrame is not a form a live frame can write either.
+	#[test]
+	fn a_live_frame_cannot_write_a_place_into_another_property() {
+		let bytes = model(vec![InstanceBuilder::new("Part").with_name("Arm")]);
+		for (property, value) in [("Size", "[1,2,3]"), ("CFrame", "[3,1,0]"), ("Transparency", "0.5")] {
+			for mode in [super::Mode::Kept, super::Mode::Anew] {
+				let mut live = Live::new().without_screen().with_mode(mode);
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: br#"{"frames":[0]}"#, ..Default::default() }).unwrap();
+				live.frame().unwrap();
+				let written = format!(r#"{{"position":{value}}}"#);
+				let playback = format!(r#"{{"frames":[0.02],"actions":[{{"at":0.02,"target":"Arm","set":{{"{property}":{written}}}}}]}}"#);
+				let error = live.push(LiveFrame { playback: playback.as_bytes(), ..Default::default() }).and_then(|_| live.frame().map(|_| ())).unwrap_err();
+				assert!(format!("{error:#}").ends_with(&format!("cannot set {written}")), "{property}: {error:#}");
+			}
+		}
+	}
+
+	/// As scene::playback's an_emitter_brought_into_view_emits_with_what_it_has_then, one frame at a time.
+	#[test]
+	fn a_live_emitter_brought_into_view_emits_with_what_it_has_then() {
+		let range = |value: f32| rbx_dom_weak::types::NumberRange::new(value, value);
+		let at = |x: f32| CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity());
+		let jet = || {
+			InstanceBuilder::new("ParticleEmitter")
+				.with_name("Jet")
+				.with_property("Enabled", false)
+				.with_property("Rate", 20.0f32)
+				.with_property("Lifetime", range(4.0))
+				.with_property("Speed", range(5.0))
+				.with_property("Rotation", range(10.0))
+				.with_property("RotSpeed", range(5.0))
+		};
+		let part = |name: &str, x: f32| InstanceBuilder::new("Part").with_name(name).with_property("CFrame", at(x));
+		let names = ["Still", "Moved", "Board", "Stream"];
+		let bytes = model(vec![
+			part("Still", 0.0).with_child(jet()),
+			part("Moved", 10_000.0).with_child(jet()),
+			part("Board", 0.0).with_child(InstanceBuilder::new("Attachment").with_name("At").with_property("CFrame", at(10_000.0)).with_child(jet())),
+			part("Stream", 10_000.0).with_child(jet()),
+		]);
+		let mut actions = Vec::new();
+		for (mover, target, starts) in [("", "Still.Jet", r#""emit":1"#), ("Moved", "Moved.Jet", r#""emit":1"#), ("Board.At", "Board.At.Jet", r#""emit":1"#), ("Stream", "Stream.Jet", r#""enabled":true"#)] {
+			if !mover.is_empty() {
+				actions.push(format!(r#"{{"at":0.5,"target":"{mover}","set":{{"CFrame":[0,0,0,1,0,0,0,1,0,0,0,1]}}}}"#));
+			}
+			actions.push(format!(r#"{{"at":0.5,"target":"{target}","set":{{"Lifetime":[2,2],"Speed":[1,1],"Rotation":[70,70],"RotSpeed":[50,50]}}}}"#));
+			actions.push(format!(r#"{{"at":0.5,"target":"{target}",{starts}}}"#));
+		}
+		let actions = actions.join(",");
+		let roots = names.map(|_| String::new());
+		let mut wrong = Vec::new();
+		for fast in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			for step in 0..=20 {
+				let playback = format!(r#"{{"frames":[{}],"actions":[{}]}}"#, step as f32 * 0.0625, if step == 8 { actions.as_str() } else { "" });
+				let first = step == 0;
+				live.push(LiveFrame {
+					scene: first.then_some(&bytes[..]),
+					parents: if first { &roots } else { &[] },
+					playback: playback.as_bytes(),
+					camera: if first { br#"[{"at":0,"cframe":[0,0,30,1,0,0,0,1,0,0,0,1],"fov":70}]"# } else { b"" },
+					..Default::default()
+				})
+				.unwrap();
+				let scene = live.frame().unwrap();
+				for name in names {
+					let emitter = scene.particles.iter().find(|emitter| emitter.path.starts_with(name)).unwrap();
+					let particles = crate::render::particles::simulate(emitter);
+					assert!(step < 10 || !particles.is_empty(), "{name}, fast={fast}, step {step}: no particles");
+					for particle in particles {
+						let turned = 70.0 + 50.0 * (2.0 - particle.age);
+						if (particle.velocity.length() - 1.0).abs() > 1e-3 || (particle.rotation - turned).abs() > 0.1 {
+							wrong.push(format!("{name}, fast={fast}, step {step}: moves at {}, not 1; turned {}, not {turned}", particle.velocity.length(), particle.rotation));
+						}
+					}
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{wrong:#?}");
+	}
+
+	#[test]
+	fn an_unapplied_correction_excludes_its_whole_frame_from_the_beam_checkpoint() {
+		let bytes = captioned_arm();
+		let first = br#"{"frames":[0.25,0.375,0.5],"actions":[
+			{"at":0.25,"target":"World.Ray","textureOffset":0.125},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.875},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.5},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.25},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.375,"target":"Arm.Board.Caption","set":{"Text":"old"}},
+			{"at":0.375,"target":"Arm.Dust","emit":3},
+			{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":0}}
+		]}"#;
+		let revision = br#"{"frames":[0.625],"actions":[
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":1}},
+			{"at":0.375,"target":"Arm.Board.Caption","set":{"Text":"revised"}},
+			{"at":0.375,"target":"Arm.Dust","clear":true},
+			{"at":0.375,"target":"Arm.Dust","emit":1}
+		]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			for eager in [true, false] {
+				let mut live = ray_stream(Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+				let earlier = live.scene().unwrap();
+				assert_eq!(earlier.beams[0].texture_offset, 0.0);
+				live.push(LiveFrame { playback: revision, ..Default::default() }).unwrap();
+				// Four disposable offsets also meet the sliced sweep's admission threshold.
+				let dropped = if eager {
+					live.forget_before_all(0.5).actions
+				} else {
+					(0..super::FORGET_SWEEP).map(|_| live.forget_before(0.5).actions).sum()
+				};
+				assert_eq!(dropped, 4);
+				let scene = live.frame().unwrap();
+				assert_eq!(scene.beams[0].texture_offset, 0.875);
+				check_caption(scene, "revised");
+				let births = scene.particles[0].births.as_ref().unwrap();
+				assert_eq!(births.len(), 1);
+				assert_eq!((births[0].index, births[0].stream), (0, (1 << 40) + (1 << 20)));
+				check_caption(&earlier, "old");
+				assert_eq!(earlier.particles[0].births.as_ref().unwrap().len(), 3);
+			}
+		}
+	}
+
+	#[test]
+	fn queued_beam_steps_cross_a_rolling_sweep_then_resume_from_the_checkpoint() {
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = ray_stream(Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+			let first = br#"{"frames":[0.25,0.375,0.5],"actions":[
+				{"at":0.875,"target":"World.Ray","set":{"TextureSpeed":0}},
+				{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+				{"at":0.25,"target":"World.Ray","textureOffset":0.25},
+				{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":3}},
+				{"at":0.375,"target":"World.Ray","textureOffset":0.5},
+				{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":1}},
+				{"at":0.5,"target":"World.Ray","textureOffset":0.125},
+				{"at":0.75,"target":"World.Ray","set":{"TextureSpeed":2}},
+				{"at":0.79,"target":"World.Ray","set":{"TextureSpeed":3}},
+				{"at":0.9,"target":"World.Ray","textureOffset":0.25}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, first), Some(0.875));
+			let mut dropped = 0;
+			for i in 1..=super::FORGET_SWEEP {
+				let t = 0.5 + i as f32 / 1024.0;
+				let playback = serde_json::to_vec(&serde_json::json!({"frames":[t]})).unwrap();
+				live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+				dropped += live.forget_before(t - 0.03125).actions;
+				assert!(!live.is_still_since_draw());
+				assert_eq!(live.frame().unwrap().beams[0].texture_offset, (0.875 + (t - 0.5)) % 1.0);
+			}
+			assert_eq!(dropped, 5);
+			assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 1);
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.75]}"#), Some(0.140625));
+			assert_eq!(live.remade(), 1);
+			live.push(LiveFrame { playback: br#"{"frames":[0.8125,0.875]}"#, ..Default::default() }).unwrap();
+			live.forget_before_all(0.875);
+			// Rebuild on the off-grid speed. The checkpoint must still include the old offset.
+			assert_eq!(live.frame().unwrap().beams[0].texture_offset, 0.328125);
+			assert_eq!(live.remade(), 2);
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[1]}"#), Some(0.75));
+			assert_eq!(live.remade(), 3);
+		}
+	}
+
+	#[test]
+	fn delayed_bursts_and_clear_keep_recording_order_after_a_beam_cut() {
+		let arm = InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_child(InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+				.with_property("Rate", 0.0f32)
+				.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(2.0, 2.0)));
+		let bytes = model(vec![arm]);
+		let first = br#"{"frames":[0.25,0.375,0.5],"actions":[
+			{"at":0.25,"target":"Arm","set":{"CFrame":[1,0,0,1,0,0,0,1,0,0,0,1]}},
+			{"at":0.25,"target":"Arm.Dust","emit":1},
+			{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.25,"target":"World.Ray","textureOffset":0.5},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":1}},
+			{"at":0.375,"target":"Arm","set":{"CFrame":[2,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		let later = br#"{"actions":[
+			{"at":0.6,"target":"Arm.Dust","emit":1},
+			{"at":0.72,"target":"Arm.Dust","emit":3},
+			{"at":0.7,"target":"Arm.Dust","clear":true},
+			{"at":0.68,"target":"Arm.Dust","emit":1},
+			{"at":0.925,"target":"Arm.Dust","emit":1},
+			{"at":0.7,"target":"Arm","set":{"CFrame":[4,0,0,1,0,0,0,1,0,0,0,1]}}
+		]}"#;
+		let births = |scene: &Scene| scene.particles[0].births.as_ref().unwrap().iter().map(|b| (b.index, b.cframe.translation.x)).collect::<Vec<_>>();
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			for cut_first in [true, false] {
+				let mut live = ray_stream(Live::new().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+				let before = live.scene().unwrap();
+				assert_eq!(births(&before), [(0, 1.0)]);
+				if !cut_first {
+					live.push(LiveFrame { playback: later, ..Default::default() }).unwrap();
+				}
+				let swept = live.forget_before_all(0.5);
+				assert_eq!((swept.states, swept.actions), (1, 2));
+				assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 1);
+				if cut_first {
+					live.push(LiveFrame { playback: later, ..Default::default() }).unwrap();
+				}
+				assert_eq!(births(live.frame().unwrap()), [(0, 1.0)]);
+				assert_eq!(ray_phase(&mut live, br#"{"frames":[0.625]}"#), Some(0.875));
+				assert_eq!(births(live.frame().unwrap()), [(0, 1.0), (1, 2.0)]);
+				live.push(LiveFrame { playback: br#"{"frames":[0.75]}"#, ..Default::default() }).unwrap();
+				live.forget_before_all(0.75);
+				// The three calls share a frame. Clear cancels the first, despite its later raw time.
+				assert_eq!(births(live.frame().unwrap()), [(2, 4.0)]);
+				assert_eq!(live.frame().unwrap().beams[0].texture_offset, 0.0);
+				assert_eq!(ray_phase(&mut live, br#"{"frames":[0.875]}"#), Some(0.125));
+				// The old poses can now go. The cleared bursts still number the next one.
+				assert_eq!(live.forget_before_all(0.875).actions, 1);
+				assert_eq!(ray_phase(&mut live, br#"{"frames":[1]}"#), Some(0.25));
+				assert_eq!(births(live.frame().unwrap()), [(2, 4.0), (3, 4.0)]);
+				assert_eq!(births(&before), [(0, 1.0)]);
+			}
+		}
+	}
+
+	#[test]
+	fn a_swept_exit_still_clears_the_raw_calls_when_the_emitter_returns() {
+		let bytes = captioned_arm();
+		let first = br#"{"frames":[0,0.015625,0.03125,0.046875],"actions":[
+			{"at":0,"target":"Arm.Dust","emit":2},
+			{"at":0.015625,"target":"Arm.Dust","parent":""},
+			{"at":0.03125,"target":"Arm.Dust","parent":"Arm"}
+		]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			assert!(before.particles[0].births.as_ref().unwrap().is_empty());
+			assert!(live.forget_before_all(0.046875).actions > 0);
+			let queued = br#"{"actions":[{"at":0.0625,"target":"Arm.Dust","emit":1}]}"#;
+			live.push(LiveFrame { playback: queued, ..Default::default() }).unwrap();
+			assert!(live.frame().unwrap().particles[0].births.as_ref().unwrap().is_empty());
+			live.push(LiveFrame { playback: br#"{"frames":[0.0625]}"#, ..Default::default() }).unwrap();
+			let frame = live.frame().unwrap();
+			assert_eq!(frame.particles[0].seed, before.particles[0].seed);
+			let births = frame.particles[0].births.as_ref().unwrap();
+			assert_eq!(births.len(), 1);
+			assert_eq!((births[0].index, births[0].stream), (2, (1 << 40) + (1 << 20)));
+			assert!(before.particles[0].births.as_ref().unwrap().is_empty());
+		}
+	}
+
+	#[test]
+	fn a_new_path_after_a_sweep_counts_the_switches_before_the_last_clear() {
+		let part = |name: &str, x| InstanceBuilder::new("Part").with_name(name)
+			.with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let jet = InstanceBuilder::new("ParticleEmitter").with_name("Jet").with_property("Rate", 128.0f32)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(1.0, 1.0));
+		let dust = InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", 0.0f32);
+		let bytes = model(vec![part("Arm", 1.0).with_child(jet), part("Pad", 9.0).with_child(dust)]);
+		let first = br#"{"frames":[0,0.015625,0.03125,0.046875,0.0625],"actions":[
+			{"at":0,"target":"Pad.Dust","emit":1},
+			{"at":0,"target":"Arm.Jet","enabled":false},
+			{"at":0.015625,"target":"Arm.Jet","enabled":true},
+			{"at":0.03125,"target":"Arm.Jet","emit":2},
+			{"at":0.046875,"target":"Arm.Jet","clear":true}
+		]}"#;
+		let queued = br#"{"actions":[
+			{"at":0.078125,"target":"Arm.Jet","parent":"Pad"},
+			{"at":0.078125,"target":"Arm.Jet","emit":1}
+		]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new(), String::new()], playback: first, ..Default::default() }).unwrap();
+			let before = live.scene().unwrap();
+			let original = before.particles.iter().find(|e| e.path == "Arm.Jet").unwrap();
+			assert_eq!(original.births.as_ref().unwrap().front().unwrap().stream, 2);
+			assert!(live.forget_before_all(0.0625).actions > 0);
+			live.push(LiveFrame { playback: queued, ..Default::default() }).unwrap();
+			live.frame().unwrap();
+			live.push(LiveFrame { playback: br#"{"frames":[0.078125]}"#, ..Default::default() }).unwrap();
+			let frame = live.frame().unwrap();
+			let jet = frame.particles.iter().find(|e| e.path == "Pad.Jet").unwrap();
+			assert_eq!(jet.seed, original.seed);
+			let births = jet.births.as_ref().unwrap();
+			// Five Rate spawns and the cleared pair precede this frame's burst.
+			assert_eq!(births.iter().map(|b| (b.index, b.stream, b.cframe.translation.x)).collect::<Vec<_>>(), [
+				(7, (1 << 40) + (1 << 20), 9.0),
+				(3, 2, 1.0), (4, 3, 1.0), (5, 4, 1.0), (6, 5, 1.0),
+				(8, 6, 9.0), (9, 7, 9.0),
+			]);
+		}
+	}
+
+	/// A Fire's two systems go on from their own Rate counts where its new parent changes both their paths, as in a scene
+	/// that kept every action.
+	#[test]
+	fn a_fire_moved_after_a_sweep_goes_on_as_if_nothing_was_swept() {
+		let part = |name: &str, x| InstanceBuilder::new("Part").with_name(name)
+			.with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let bytes = model(vec![part("Arm", 1.0).with_child(InstanceBuilder::new("Fire").with_name("Flame")), part("Pad", 9.0)]);
+		let first = br#"{"frames":[0,0.25,0.5,0.75,1],"actions":[
+			{"at":0,"target":"Arm.Flame","enabled":false},
+			{"at":0.5,"target":"Arm.Flame","enabled":true}
+		]}"#;
+		let moved = br#"{"actions":[{"at":1.25,"target":"Arm.Flame","parent":"Pad"}]}"#;
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			let run = |sweep: bool| {
+				let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+				live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new(), String::new()], playback: first, ..Default::default() }).unwrap();
+				live.scene().unwrap();
+				if sweep {
+					assert!(live.forget_before_all(1.0).actions > 0);
+				}
+				live.push(LiveFrame { playback: moved, ..Default::default() }).unwrap();
+				live.frame().unwrap();
+				live.push(LiveFrame { playback: br#"{"frames":[1.25,1.5]}"#, ..Default::default() }).unwrap();
+				let systems = &live.frame().unwrap().particles;
+				systems.iter().map(|e| (e.path.clone(), e.births.as_ref().unwrap().iter().map(|b| (b.index, b.stream, b.born, b.cframe.translation.x)).collect::<Vec<_>>())).collect::<Vec<_>>()
+			};
+			let whole = run(false);
+			assert_eq!(whole.len(), 2);
+			assert!(whole.iter().all(|(path, births)| path.starts_with("Pad.Flame#") && !births.is_empty()), "{whole:?}");
+			assert_eq!(run(true), whole, "single={single}, fast={fast}");
+		}
+	}
+
+	#[test]
+	fn an_emitter_grafted_after_a_move_keeps_its_file_seed_through_a_sweep_and_rebuild() {
+		let root = model(vec![InstanceBuilder::new("Model").with_name("Fx")
+			.with_child(mover()).with_child(InstanceBuilder::new("Folder").with_name("Rack"))]);
+		let dust = |rate: f32| model(vec![InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Rate", rate)]);
+		let seeds = |scene: &Scene| {
+			let mut rows: Vec<_> = scene.particles.iter().map(|e| (e.rate as u32, e.seed)).collect();
+			rows.sort_unstable();
+			rows
+		};
+		let parents = ["Fx.Mover".to_string()];
+		let first = br#"{"frames":[0,0.01,0.02],"actions":[
+			{"at":0,"target":"Fx.Mover.Sparks","set":{"Name":"Old"}},
+			{"at":0.01,"target":"Fx.Mover.Sparks","set":{"Name":"Dust"}}
+		]}"#;
+		for single in [true, false] {
+			for fast in [true, false] {
+				let mut file = load::read_bytes(&root).unwrap();
+				let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast);
+				live.push(LiveFrame { scene: Some(&root), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+				let original = seeds(&crate::scene::extract::extract(&file));
+				assert_eq!(seeds(live.frame().unwrap()), original);
+				let moved = br#"{"frames":[0.03],"actions":[{"at":0.03,"target":"Fx.Mover","parent":"Fx.Rack"}]}"#;
+				live.push(LiveFrame { playback: moved, ..Default::default() }).unwrap();
+				assert_eq!(seeds(live.frame().unwrap()), original);
+				assert_eq!(live.forget_before_all(0.03).actions, 1);
+				// The first graft extends the resolution. A same-named sibling forces a rebuild.
+				for (rate, at, remade) in [(20.0, 0.04, 0), (40.0, 0.05, 1)] {
+					let bytes = dust(rate);
+					file.graft(load::read_bytes(&bytes).unwrap(), &parents).unwrap();
+					let expected = seeds(&crate::scene::extract::extract(&file));
+					let playback = serde_json::to_vec(&serde_json::json!({"frames":[at]})).unwrap();
+					live.push(LiveFrame { scene: Some(&bytes), parents: &parents, playback: &playback, ..Default::default() }).unwrap();
+					let frame = live.frame().unwrap();
+					assert!(frame.particles.iter().any(|e| e.path == "Fx.Rack.Mover.Dust"));
+					assert_eq!(seeds(frame), expected);
+					assert_eq!(live.remade(), remade);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn queued_class_sets_on_a_graft_share_the_next_frame_in_recording_order() {
+		let root = model(vec![InstanceBuilder::new("Folder").with_name("Rack")]);
+		let pad = model(vec![InstanceBuilder::new("Part").with_name("Pad")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))]);
+		let first = br#"{"frames":[0],"actions":[
+			{"at":0.055,"target":"Rack","class":"Part","set":{"Transparency":0.75}},
+			{"at":0.035,"target":"Rack","class":"Part","set":{"Transparency":0.25}},
+			{"at":0.08,"target":"Rack","class":"Part","set":{"Transparency":0.5}}
+		]}"#;
+		for single in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_single_doc(single);
+			live.push(LiveFrame { scene: Some(&root), parents: &[String::new()], playback: first, ..Default::default() }).unwrap();
+			assert!(live.frame().unwrap().parts.is_empty());
+			live.push(LiveFrame { scene: Some(&pad), parents: &["Rack".to_string()], playback: br#"{"frames":[0.02]}"#, ..Default::default() }).unwrap();
+			assert_eq!(live.frame().unwrap().parts[0].transparency, 0.0);
+			live.push(LiveFrame { playback: br#"{"frames":[0.06]}"#, ..Default::default() }).unwrap();
+			// The take has arrived but the grid used by the sweep still ends at 0.02.
+			assert_eq!(live.forget_before_all(0.06).actions, 0);
+			assert_eq!(live.frame().unwrap().parts[0].transparency, 0.25);
+			live.push(LiveFrame { playback: br#"{"frames":[0.08]}"#, ..Default::default() }).unwrap();
+			assert!(!live.is_still_since_draw());
+			assert_eq!(live.frame().unwrap().parts[0].transparency, 0.5);
+			assert_eq!(live.forget_before_all(0.08).actions, 1);
+		}
+	}
+
+	#[test]
+	fn a_typed_beam_keeps_the_latest_hold_after_a_late_correction_and_rebuild() {
+		use crate::scene::typed_delta::{TypedDeltaAction, TypedDeltaFrame, TypedDeltaInstance, TypedDeltaTarget, TypedDeltaValue};
+		use rbx_dom_weak::{types::Variant, ustr};
+
+		let set = |at, property: &str, value| TypedDeltaAction::Set {
+			at, target: TypedDeltaTarget::Record(3), property: ustr(property), value: TypedDeltaValue::Float(value),
+		};
+		let instance = |record_id, class: &str, name: &str| TypedDeltaInstance {
+			record_id, parent_record: (record_id != 0).then_some(0), parent_folder: None, create_folder: None,
+			class_name: class.into(), name: name.into(), path: if record_id == 0 { name.into() } else { format!("World.{name}") },
+			properties: Vec::new(), inline_refs: Vec::new(),
+		};
+		for fast in [true, false] {
+			let mut live = Live::new().without_screen().with_mode(super::Mode::Kept).with_history_fast(fast);
+			let mut end = instance(2, "Attachment", "End");
+			end.properties.push((ustr("CFrame"), Variant::CFrame(CFrame::new(Vector3::new(8.0, 0.0, 0.0), Matrix3::identity()))));
+			let mut ray = instance(3, "Beam", "Ray");
+			ray.properties.push((ustr("TextureSpeed"), Variant::Float32(1.0)));
+			ray.properties.push((ustr("Texture"), Variant::ContentId(rbx_dom_weak::types::ContentId::from("rbxassetid://1"))));
+			ray.inline_refs = vec![(ustr("Attachment0"), 1), (ustr("Attachment1"), 2)];
+			let mut frame = TypedDeltaFrame {
+				instances: vec![instance(0, "Folder", "World"), instance(1, "Attachment", "Start"), end, ray],
+				frames: vec![0.125], time: 0.125, ..Default::default()
+			};
+			live.push_typed_reuse(&mut frame).unwrap();
+			assert_eq!(live.frame().unwrap().beams[0].texture_offset, 0.0);
+			for (i, (time, actions, expected)) in [
+				(0.25, vec![set(0.25, "TextureSpeed", 3.0)], 0.375),
+				(0.25, vec![set(0.25, "TextureSpeed", 2.0)], 0.25),
+				(0.375, vec![], 0.5),
+				(0.5, vec![set(0.5, "TextureSpeed", 0.0)], 0.5),
+				(0.625, vec![set(0.375, "TextureSpeed", 1.0), set(0.625, "Width1", 2.0)], 0.375),
+				(0.75, vec![set(0.5, "Width0", 3.0)], 0.375),
+				(0.875, vec![], 0.375),
+			].into_iter().enumerate() {
+				let mut frame = TypedDeltaFrame { frame: i as u32 + 1, time, frames: vec![time], actions, ..Default::default() };
+				live.push_typed_reuse(&mut frame).unwrap();
+				let beam = &live.frame().unwrap().beams[0];
+				assert_eq!(beam.texture_offset, expected, "frame {i}, fast {fast}");
+				if time >= 0.5 {
+					assert_eq!(beam.texture_speed, 0.0);
+				}
+				if time == 0.625 {
+					assert_eq!(live.forget_before_all(0.55).actions, 3);
+				}
+				assert_eq!(live.remade(), u64::from(i >= 4) + u64::from(i >= 5));
+			}
+		}
+	}
+
+	#[test]
+	fn a_beam_checkpoint_follows_the_removed_actions_file_targets() {
+		let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let bytes = model(vec![InstanceBuilder::new("Folder").with_name("World").with_children([
+			end("Start", 0.0), end("End", 8.0),
+			InstanceBuilder::new("Folder").with_name("Holder").with_child(InstanceBuilder::new("Beam").with_name("Ray")
+				.with_property("TextureSpeed", 1.0f32).with_property("Texture", rbx_dom_weak::types::ContentId::from("rbxassetid://1"))),
+			InstanceBuilder::new("Beam").with_name("Idle"),
+			InstanceBuilder::new("PointLight").with_name("Lamp"),
+		])]);
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Kept).with_single_doc(single);
+			// its end is out of the world: not drawn, its scroll goes on
+			let playback = br#"{"frames":[0,0.125,0.25,0.375],"actions":[
+				{"at":0,"target":"World.End","parent":""},
+				{"at":0.125,"target":"World.Lamp","enabled":false},
+				{"at":0.25,"target":"World.Lamp","enabled":true}
+			]}"#;
+			let refs = [("Attachment0", "Start"), ("Attachment1", "End")].map(|(property, name)| ("World.Holder.Ray".to_string(), property.to_string(), format!("World.{name}")));
+			live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &refs, playback, ..Default::default() }).unwrap();
+			assert!(live.frame().unwrap().beams.is_empty());
+			assert_eq!(live.forget_before_all(0.3).actions, 1);
+			assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 0);
+			let park = br#"{"frames":[0.5,0.5625,0.625],"actions":[
+				{"at":0.5,"target":"World.Holder","class":"Beam","textureOffset":0.125},
+				{"at":0.625,"target":"World.Holder.Ray","parent":"World"}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, park), None);
+			assert_eq!(live.forget_before_all(0.55).actions, 1);
+			assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 1);
+			let show = br#"{"frames":[0.75],"actions":[
+				{"at":0.5625,"target":"World.Holder.Ray","set":{"Width0":2}},
+				{"at":0.75,"target":"World.End","parent":"World"}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, show), Some(0.125));
+			assert_eq!(live.remade(), 1);
+		}
+	}
+
+	#[test]
+	fn a_beam_skipped_by_a_sliced_cut_needs_no_checkpoint() {
+		let mut live = scrolling_ray(true);
+		let steps = br#"{"frames":[0.25,0.375,0.5,0.625],"actions":[
+			{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":1}},
+			{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":2}},
+			{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":0}}
+		]}"#;
+		assert_eq!(ray_phase(&mut live, steps), Some(0.625));
+		assert_eq!(live.forget_before(0.45).states, 0);
+		assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 0);
+		assert_eq!(live.forget_before(0.55).states, 2);
+		assert_eq!(live.kept.as_ref().unwrap().0.beam_prefix_count(), 1);
+	}
+
+	#[test]
+	fn a_beam_replays_the_waiting_step_after_a_take_ends_on_an_earlier_frame() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let rewind = br#"{"frames":[0.375,0.25],"actions":[{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}}]}"#;
+			assert_eq!(ray_phase(&mut live, rewind), Some(0.25));
+			let hold = br#"{"frames":[0.5],"actions":[{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":0}}]}"#;
+			assert_eq!(ray_phase(&mut live, hold), Some(0.5));
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.625]}"#), Some(0.5));
+			assert_eq!(live.remade(), 2);
+		}
+	}
+
+	#[test]
+	fn a_beam_revision_can_end_at_the_same_speed() {
+		// Anew takes scans from the preceding resolution even when frame times have not changed.
+		for mut live in [scrolling_ray(true), scrolling_ray(false), ray_stream(Live::new().with_mode(super::Mode::Anew))] {
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.25],"actions":[{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":3}}]}"#), Some(0.375));
+			let revised = ray_phase(&mut live, br#"{"frames":[0.375],"actions":[
+				{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+				{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":3}}
+			]}"#);
+			let held = ray_phase(&mut live, br#"{"frames":[0.5],"actions":[{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":0}}]}"#);
+			// Two eighth-second steps at 2 and 3 cycles/s. The hold contributes zero.
+			assert_eq!((revised, held), (Some(0.625), Some(0.625)));
+		}
+	}
+
+	#[test]
+	fn a_beam_width_edit_cannot_erase_trimmed_scroll() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let steps = br#"{"frames":[0.25,0.375,0.5],"actions":[
+				{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+				{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":-0.5}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, steps), Some(0.125));
+			live.forget_before_all(0.45);
+			let hold = br#"{"frames":[0.625],"actions":[
+				{"at":0.5,"target":"World.Ray","set":{"Width0":2}},
+				{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":0}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, hold), Some(0.125), "fast {fast}");
+		}
+	}
+
+	#[test]
+	fn a_beam_with_an_endpoint_out_of_the_world_keeps_the_texture_at_an_offset_through_trimming() {
+		for fast in [true, false] {
+			for trim in [false, true] {
+				let mut live = scrolling_ray(fast);
+				assert_eq!(ray_phase(&mut live, br#"{"frames":[0.1875]}"#), Some(0.0625));
+				let gap = br#"{"frames":[0.25,0.375,0.5],"actions":[
+					{"at":0.25,"target":"World.End","parent":""},
+					{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":0,"Texture":""}},
+					{"at":0.375,"target":"World.Ray","textureOffset":0.25},
+					{"at":0.5,"target":"World.Ray","set":{"TextureContent":"rbxassetid://2"}}
+				]}"#;
+				assert_eq!(ray_phase(&mut live, gap), None);
+				let next = br#"{"frames":[0.625]}"#;
+				assert_eq!(ray_phase(&mut live, next), None);
+				if trim {
+					live.forget_before_all(0.55);
+				}
+				let show = br#"{"frames":[0.75],"actions":[{"at":0.75,"target":"World.End","parent":"World"}]}"#;
+				assert_eq!(ray_phase(&mut live, show), Some(0.0625), "fast {fast}, trim {trim}");
+			}
+		}
+	}
+
+	#[test]
+	fn a_beam_offset_added_at_the_last_draw_replaces_its_phase() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.25]}"#), Some(0.125));
+			let revised = br#"{"frames":[0.375],"actions":[{"at":0.25,"target":"World.Ray","textureOffset":0.25}]}"#;
+			assert_eq!(ray_phase(&mut live, revised), Some(0.875), "fast {fast}");
+		}
+	}
+
+	#[test]
+	fn a_beam_replays_only_the_retained_steps_after_a_speed_correction() {
+		for fast in [true, false] {
+			for rebuild in [true, false] {
+				let mut live = scrolling_ray(fast);
+				let steps = br#"{"frames":[0.25,0.375,0.5],"actions":[
+					{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+					{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":-0.5}},
+					{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":3}}
+				]}"#;
+				assert_eq!(ray_phase(&mut live, steps), Some(0.5625));
+				if rebuild {
+					// An unrelated later edit forces the correction below through resume.
+					let width = br#"{"frames":[0.625],"actions":[{"at":0.625,"target":"World.Ray","set":{"Width0":2}}]}"#;
+					assert_eq!(ray_phase(&mut live, width), Some(0.9375));
+					assert_eq!(live.forget_before_all(0.45).actions, 1);
+				} else {
+					// One sliced sweep cuts the speed channel before the actions are cut.
+					assert_eq!(live.forget_before(0.45).states, 1);
+				}
+				let fix = br#"{"frames":[0.75],"actions":[
+					{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":1}},
+					{"at":0.75,"target":"World.Ray","set":{"TextureSpeed":0}}
+				]}"#;
+				// The longer recording has one extra eighth at the corrected speed.
+				assert_eq!(ray_phase(&mut live, fix), Some(if rebuild { 0.4375 } else { 0.3125 }));
+				assert_eq!(live.remade(), u64::from(rebuild));
+			}
+		}
+	}
+
+	#[test]
+	fn a_parked_beam_integrates_speed_changes_across_successive_cuts() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let leave = br#"{"frames":[0.25,0.375,0.5],"actions":[
+				{"at":0.25,"target":"World.End","parent":""},
+				{"at":0.25,"target":"World.Ray","set":{"TextureSpeed":2}},
+				{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":-0.5}},
+				{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":3}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, leave), None);
+			assert_eq!(live.forget_before_all(0.45).states, 1);
+			let revise = br#"{"frames":[0.625,0.75],"actions":[
+				{"at":0.5,"target":"World.Ray","set":{"TextureSpeed":1}},
+				{"at":0.625,"target":"World.Ray","set":{"TextureSpeed":-2}},
+				{"at":0.75,"target":"World.Ray","set":{"TextureSpeed":0}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, revise), None);
+			assert_eq!(live.forget_before_all(0.7).states, 2);
+			let show = br#"{"frames":[0.875],"actions":[{"at":0.875,"target":"World.End","parent":"World"}]}"#;
+			// (2 - 0.5 + 1 - 2) / 8, held until its end is back in the world.
+			assert_eq!(ray_phase(&mut live, show), Some(0.0625));
+		}
+	}
+
+	/// Another attachment, or a clear, starts the scroll again in its own frame, whether it comes with that frame or late,
+	/// and still does once what came before is forgotten and the resolution made anew.
+	#[test]
+	fn a_live_beam_starts_its_scroll_again_with_another_endpoint_or_a_clear() {
+		let swapped = |at: f32| serde_json::json!({"at": at, "target": "World.Ray", "set": {"Attachment0": "World.End", "Attachment1": "World.Start"}});
+		let back = |at: f32| serde_json::json!({"at": at, "target": "World.Ray", "set": {"Attachment0": "World.Start", "Attachment1": "World.End"}});
+		let clear = |at: f32| serde_json::json!({"at": at, "target": "World", "class": "Beam", "clear": true});
+		// (either kind first, so that forgetting one alone shows)
+		let ends = vec![
+			(0.25, vec![], 0.125),
+			(0.375, vec![swapped(0.375)], 0.0),
+			(0.5, vec![back(0.5)], 0.0),
+			(0.625, vec![], 0.125),
+			(0.75, vec![], 0.25),
+			(0.875, vec![clear(0.75)], 0.125),
+			(1.0, vec![clear(0.95)], 0.0),
+			(1.125, vec![], 0.125),
+			(1.25, vec![swapped(1.125)], 0.125),
+			(1.375, vec![swapped(1.375)], 0.25),
+			(1.5, vec![back(1.5)], 0.0),
+			(1.625, vec![], 0.125),
+		];
+		let clears = vec![
+			(0.25, vec![clear(0.25)], 0.0),
+			(0.375, vec![], 0.125),
+			(0.5, vec![], 0.25),
+			(0.625, vec![clear(0.625)], 0.0),
+			(0.75, vec![], 0.125),
+		];
+		// (speeds from before the last start are forgotten with the scroll they gave)
+		let speed = |at: f32, to: f32| serde_json::json!({"at": at, "target": "World.Ray", "set": {"TextureSpeed": to}});
+		let speeds = vec![
+			(0.25, vec![swapped(0.25)], 0.0),
+			(0.375, vec![speed(0.375, 2.0)], 0.25),
+			(0.5, vec![speed(0.5, 1.0)], 0.375),
+			(0.625, vec![], 0.5),
+			(0.75, vec![speed(0.75, 0.0)], 0.5),
+			(0.875, vec![], 0.5),
+		];
+		// none for two takes, in which it is not drawn (NaN), and an offset set meanwhile
+		let none = vec![
+			(0.25, vec![], 0.125),
+			(0.375, vec![serde_json::json!({"at": 0.375, "target": "World.Ray", "set": {"Attachment0": null}})], f32::NAN),
+			(0.5, vec![serde_json::json!({"at": 0.5, "target": "World.Ray", "textureOffset": 0.25})], f32::NAN),
+			(0.625, vec![back(0.625)], 0.0),
+			(0.75, vec![], 0.125),
+		];
+		// switched off, and an offset set meanwhile: it waits, unless the scroll starts again before the beam is on
+		let switch = |at: f32, on: bool| serde_json::json!({"at": at, "target": "World.Ray", "enabled": on});
+		let put = |at: f32| serde_json::json!({"at": at, "target": "World.Ray", "textureOffset": 0.25});
+		let off = vec![
+			(0.25, vec![switch(0.25, false)], f32::NAN),
+			(0.375, vec![put(0.375)], f32::NAN),
+			(0.5, vec![], f32::NAN),
+			(0.625, vec![switch(0.625, true)], 0.75),
+			(0.75, vec![], 0.875),
+			(0.875, vec![switch(0.875, false), put(0.875)], f32::NAN),
+			(1.0, vec![switch(1.0, true)], 0.0),
+			(1.125, vec![switch(1.125, false)], f32::NAN),
+			(1.25, vec![put(1.25)], f32::NAN),
+			(1.375, vec![swapped(1.375)], f32::NAN),
+			(1.5, vec![switch(1.5, true)], 0.0),
+			(1.625, vec![switch(1.625, false)], f32::NAN),
+			(1.75, vec![put(1.75)], f32::NAN),
+			(1.875, vec![switch(1.875, true), clear(1.875)], 0.75),
+			(2.0, vec![switch(2.0, false)], f32::NAN),
+			(2.125, vec![put(2.125)], f32::NAN),
+			(2.25, vec![serde_json::json!({"at": 2.25, "target": "World.Ray", "set": {"Width0": 2}})], f32::NAN),
+			(2.375, vec![], f32::NAN),
+			(2.5, vec![switch(2.5, true)], 0.0),
+			(2.625, vec![], 0.125),
+		];
+		for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+			for takes in [&ends, &clears, &speeds, &none, &off] {
+				// after which take all before its frame is forgotten, and whether the next is resolved anew
+				for (cut, anew) in (0..=takes.len()).flat_map(|cut| [(cut, false), (cut, true)]) {
+					let mut live = ray_stream(Live::new().with_mode(super::Mode::Kept).with_single_doc(single).with_history_fast(fast));
+					let mut whole = ray_stream(Live::new().with_mode(super::Mode::Anew));
+					for (index, &(t, ref actions, phase)) in takes.iter().enumerate() {
+						let playback = serde_json::to_vec(&serde_json::json!({"frames": [t], "actions": actions})).unwrap();
+						whole.scans = None;
+						let label = format!("time {t} of {}, single {single}, fast {fast}, cut {cut}, anew {anew}", takes.len());
+						let drawn = (!phase.is_nan()).then_some(phase);
+						assert_eq!(ray_phase(&mut whole, &playback), drawn, "whole: {label}");
+						assert_eq!(ray_phase(&mut live, &playback), drawn, "{label}");
+						if index == cut {
+							live.forget_before_all(t);
+							live.anew = anew;
+						}
+					}
+				}
+			}
+		}
+	}
+
+	/// An attachment the file names only after the playback's first set of it changes what the frames before that set had.
+	#[test]
+	fn a_live_beams_scroll_follows_an_attachment_the_file_names_late() {
+		let named = |end: &str| vec![("World.Ray".to_string(), "Attachment1".to_string(), format!("World.{end}"))];
+		// (what the file has first, the scroll as the End is set at 1/4, and at 3/8 once the file has the End too; the stream begins at 1/8)
+		for (first, before, after) in [(None, 0.0, 0.25), (Some("Other"), 0.0, 0.25), (Some("End"), 0.125, 0.25)] {
+			for (single, fast) in [(true, true), (true, false), (false, true), (false, false)] {
+				for late in [false, true] {
+					let [kept, whole] = [super::Mode::Kept, super::Mode::Anew].map(|mode| {
+						let end = |name: &str, x: f32| InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+						let bytes = model(vec![InstanceBuilder::new("Folder").with_name("World").with_children([
+							end("Start", 0.0),
+							end("End", 8.0),
+							end("Other", 8.0),
+							InstanceBuilder::new("Beam").with_name("Ray").with_property("TextureSpeed", 1.0f32)
+								.with_property("Texture", rbx_dom_weak::types::ContentId::from("rbxassetid://1")),
+						])]);
+						let mut refs = vec![("World.Ray".to_string(), "Attachment0".to_string(), "World.Start".to_string())];
+						refs.extend(first.into_iter().flat_map(named));
+						let mut live = Live::new().with_mode(mode).with_single_doc(single).with_history_fast(fast);
+						live.push(LiveFrame { scene: Some(&bytes), parents: &[String::new()], refs: &refs, playback: br#"{"frames":[0.125]}"#, camera: b"[]" }).unwrap();
+						live.frame().unwrap();
+						let mut phases = vec![ray_phase(&mut live, br#"{"frames":[0.25],"actions":[{"at":0.25,"target":"World.Ray","set":{"Attachment1":"World.End"}}]}"#)];
+						if late {
+							phases.push(ray_phase(&mut live, br#"{"frames":[0.375]}"#));
+						}
+						let next: &[u8] = if late { br#"{"frames":[0.5]}"# } else { br#"{"frames":[0.375]}"# };
+						live.push(LiveFrame { refs: &named("End"), playback: next, ..Default::default() }).unwrap();
+						phases.push(live.frame().unwrap().beams.first().map(|beam| beam.texture_offset));
+						phases
+					});
+					let label = format!("{first:?} first, single {single}, fast {fast}, late {late}");
+					let step = if late { 0.125 } else { 0.0 };
+					assert_eq!(whole.first(), Some(&Some(before)), "{label}");
+					assert_eq!(whole.last(), Some(&Some(after + step)), "{label}");
+					assert_eq!(kept, whole, "{label}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn a_beam_offset_survives_action_only_trimming_and_resume() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let set = br#"{"frames":[0.25,0.375,0.5],"actions":[
+				{"at":0.25,"target":"World.Ray","textureOffset":0.5},
+				{"at":0.5,"target":"World.Ray","set":{"Width1":2}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, set), Some(0.75));
+			let gone = live.forget_before_all(0.35);
+			assert_eq!((gone.states, gone.actions), (0, 1));
+			let fix = br#"{"frames":[0.625],"actions":[{"at":0.375,"target":"World.Ray","set":{"TextureSpeed":0}}]}"#;
+			assert_eq!(ray_phase(&mut live, fix), Some(0.5));
+			assert_eq!(live.remade(), 1);
+		}
+	}
+
+	/// A clear in the newest frame starts the scroll there, also once a cut later than that frame has forgotten what it can.
+	#[test]
+	fn a_beams_clear_in_the_newest_frame_survives_a_later_cut() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let clear = br#"{"frames":[0.25,0.375],"actions":[{"at":0.375,"target":"World.Ray","clear":true}]}"#;
+			assert_eq!(ray_phase(&mut live, clear), Some(0.0));
+			assert_eq!(live.forget_before_all(1.0).actions, 0);
+			live.anew = true;
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.5]}"#), Some(0.125), "fast {fast}");
+			assert_eq!(live.remade(), 1);
+			// once there is a newer one, its checkpoint has it
+			assert_eq!(live.forget_before_all(0.45).actions, 1);
+			live.anew = true;
+			assert_eq!(ray_phase(&mut live, br#"{"frames":[0.625]}"#), Some(0.25), "fast {fast}");
+		}
+	}
+
+	#[test]
+	fn a_beam_texture_correction_can_cancel_a_scanned_offset() {
+		for fast in [true, false] {
+			let mut live = scrolling_ray(fast);
+			let set = br#"{"frames":[0.25],"actions":[{"at":0.25,"target":"World.Ray","textureOffset":0.25}]}"#;
+			assert_eq!(ray_phase(&mut live, set), Some(0.75));
+			let fix = br#"{"frames":[0.375],"actions":[
+				{"at":0.25,"target":"World.Ray","set":{"Texture":""}},
+				{"at":0.375,"target":"World.Ray","set":{"TextureContent":"rbxassetid://2"}}
+			]}"#;
+			assert_eq!(ray_phase(&mut live, fix), Some(0.25));
+		}
+	}
+
+	#[test]
+	fn a_beam_offset_waiting_for_a_retained_frame_survives_resume() {
+		let mut live = scrolling_ray(true);
+		let set = br#"{"frames":[0.25,0.5],"actions":[
+			{"at":0.3,"target":"World.Ray","textureOffset":0.25},
+			{"at":0.5,"target":"World.Ray","set":{"Width0":2}}
+		]}"#;
+		assert_eq!(ray_phase(&mut live, set), Some(0.75));
+		assert_eq!(live.forget_before_all(0.4).actions, 0);
+		live.anew = true;
+		assert_eq!(ray_phase(&mut live, br#"{"frames":[0.625]}"#), Some(0.875));
+		assert_eq!(live.remade(), 1);
+	}
+
+	/// Single-document overlay mode (`R_OBJECT_LIVE_SINGLE_DOC`) must produce bit-identical
+	/// documents and scenes to `Mode::Anew` across grafts, reparents, child-order updates,
+	/// property overrides, pure-motion frames, and `anew` rebuilds.
+	#[test]
+	fn single_doc_overlay_matches_anew_across_reparents_grafts_and_motion() {
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			let cf = |x: f64| serde_json::json!([x, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
+			let box_a = InstanceBuilder::new("Folder")
+				.with_name("BoxA")
+				.with_children([
+					InstanceBuilder::new("Part")
+						.with_name("First")
+						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+						.with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity())),
+					InstanceBuilder::new("Part")
+						.with_name("Second")
+						.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+						.with_property("CFrame", CFrame::new(Vector3::new(4.0, 1.0, 0.0), Matrix3::identity())),
+				]);
+			let box_b = InstanceBuilder::new("Folder").with_name("BoxB").with_child(
+				InstanceBuilder::new("Part")
+					.with_name("MovedIn")
+					.with_property("Size", Vector3::new(1.0, 1.0, 1.0))
+					.with_property("CFrame", CFrame::new(Vector3::new(-4.0, 1.0, 0.0), Matrix3::identity())),
+			);
+			let scene0 = model(vec![box_a, box_b]);
+			let pb0 = serde_json::to_vec(&serde_json::json!({
+				"frames": [0.0],
+				"actions": [
+					{"at": 0.0, "target": "BoxA.First", "set": {"Transparency": 0.25}},
+					{"at": 0.0, "target": "BoxB.MovedIn", "parent": "BoxA"},
+					{"at": 0.0, "target": "BoxA.First", "parent": ""},
+				],
+				"motion": [
+					{"target": "BoxA.Second", "keys": [{"at": 0.0, "cframe": cf(4.0)}]}
+				]
+			}))
+			.unwrap();
+			live.push(LiveFrame { scene: Some(&scene0), parents: &[String::new(), String::new()], refs: &[], playback: &pb0, camera: b"[]" }).unwrap();
+			let _ = live.frame().unwrap();
+
+			// Pure-motion frame (zero file-state swap in single-doc mode).
+			let pb1 = serde_json::to_vec(&serde_json::json!({
+				"frames": [0.1],
+				"motion": [{"target": "BoxA.Second", "keys": [{"at": 0.1, "cframe": cf(6.0)}]}]
+			}))
+			.unwrap();
+			live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb1, camera: b"[]" }).unwrap();
+			let _ = live.frame().unwrap();
+
+			// Graft a new child under BoxA while BoxA has both a detached file child and a moved-in child.
+			let grafted = model(vec![
+				InstanceBuilder::new("Part")
+					.with_name("Third")
+					.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+					.with_property("CFrame", CFrame::new(Vector3::new(8.0, 1.0, 0.0), Matrix3::identity())),
+			]);
+			let pb2 = serde_json::to_vec(&serde_json::json!({
+				"frames": [0.2],
+				"actions": [
+					{"at": 0.2, "target": "BoxA.First", "parent": "BoxA"},
+					{"at": 0.2, "target": "BoxA.Second", "set": {"Transparency": 0.5}},
+				],
+				"motion": [{"target": "BoxA.Second", "keys": [{"at": 0.2, "cframe": cf(8.0)}]}]
+			}))
+			.unwrap();
+			live.push(LiveFrame { scene: Some(&grafted), parents: &["BoxA".to_string()], refs: &[], playback: &pb2, camera: b"[]" }).unwrap();
+			let _ = live.frame().unwrap();
+
+			// Trigger an `anew` rebuild via a Lighting action.
+			let pb3 = serde_json::to_vec(&serde_json::json!({
+				"frames": [0.3],
+				"actions": [{"at": 0.3, "target": "Lighting", "set": {"Brightness": 3.0}}]
+			}))
+			.unwrap();
+			live.push(LiveFrame { scene: None, parents: &[], refs: &[], playback: &pb3, camera: b"[]" }).unwrap();
+			let _ = live.frame().unwrap();
+
+			assert_eq!(live.documents_differed(), 0, "single={single}: document differed from anew");
+			assert_eq!(live.differed(), 0, "single={single}: scene differed from anew");
+		}
+	}
+
+	/// Stripping reflection-default properties from non-GUI visual instances (`strip_default_properties`)
+	/// must produce an identical extracted `Scene` while dropping redundant default `Variant`s.
+	#[test]
+	fn strip_default_properties_preserves_extracted_scene_identically() {
+		use rbx_dom_weak::types::{Color3, Enum};
+
+		let make_dom = || {
+			rbx_dom_weak::WeakDom::new(
+				InstanceBuilder::new("DataModel").with_child(
+					InstanceBuilder::new("Part")
+						.with_name("Block")
+						.with_property("Size", Vector3::new(4.0, 2.0, 4.0))
+						.with_property("CFrame", CFrame::new(Vector3::new(0.0, 1.0, 0.0), Matrix3::identity()))
+						.with_property("Transparency", 0.0f32)
+						.with_property("Reflectance", 0.0f32)
+						.with_property("CastShadow", true)
+						.with_property("Anchored", false)
+						.with_property("Material", Enum::from_u32(256))
+						.with_property("Color", Color3::new(0.5, 0.25, 0.75))
+						.with_child(
+							InstanceBuilder::new("PointLight")
+								.with_name("Lamp")
+								.with_property("Enabled", true)
+								.with_property("Shadows", false)
+								.with_property("Brightness", 1.0f32)
+								.with_property("Range", 8.0f32),
+						),
+				),
+			)
+		};
+		let mut kept_props = make_dom();
+		let mut stripped_dom = make_dom();
+		let mut stack = vec![stripped_dom.root_ref()];
+		let mut before_count = 0usize;
+		let mut after_count = 0usize;
+		while let Some(r) = stack.pop() {
+			if let Some(inst) = stripped_dom.get_by_ref(r) {
+				stack.extend_from_slice(inst.children());
+			}
+			if let Some(inst) = stripped_dom.get_by_ref_mut(r) {
+				super::super::load::normalize_typed_instance(inst);
+				before_count += inst.properties.len();
+				super::super::typed_delta::strip_default_properties(inst);
+				after_count += inst.properties.len();
+			}
+		}
+		let mut kept_stack = vec![kept_props.root_ref()];
+		while let Some(r) = kept_stack.pop() {
+			if let Some(inst) = kept_props.get_by_ref(r) {
+				kept_stack.extend_from_slice(inst.children());
+			}
+			if let Some(inst) = kept_props.get_by_ref_mut(r) {
+				super::super::load::normalize_typed_instance(inst);
+			}
+		}
+		assert!(after_count < before_count, "expected default properties to be stripped ({before_count} -> {after_count})");
+
+		let doc_kept = super::super::load::Document::new(kept_props);
+		let doc_stripped = super::super::load::Document::new(stripped_dom);
+		let scene_kept = super::super::extract::extract(&doc_kept);
+		let scene_stripped = super::super::extract::extract(&doc_stripped);
+		assert_eq!(without_referents(&super::compared(&scene_kept)), without_referents(&super::compared(&scene_stripped)));
+	}

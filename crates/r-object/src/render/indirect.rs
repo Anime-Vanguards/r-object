@@ -5,7 +5,6 @@
 //! capabilities (`Gpu::supports_gpu_driven()`) plus environment kill switches:
 //! - `R_OBJECT_GPU_DRIVEN=0`: disables GPU-driven indirect culling and bindless drawing.
 //! - `R_OBJECT_GPU_OCCLUDE=0`: disables GPU 256xH effect occlusion (falls back to AVX2 SIMD CPU).
-//! - `R_OBJECT_GPU_PARTICLES=0`: disables fast precomputed particle/beam paths (falls back to legacy CPU).
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -21,8 +20,6 @@ use super::gpu::Gpu;
 use super::megabuffer::{BindlessTable, GeometryMegabuffer, MeshSlice};
 use super::pipelines::Maker;
 use super::profile::Profile;
-#[cfg(test)]
-use super::reuse::Lease;
 use super::{DrawItem, Prepared};
 use crate::cost::cull::BUFFER_WIDTH;
 use crate::scene::{Geometry, Part, Scene};
@@ -76,28 +73,6 @@ pub fn gpu_occlude_enabled() -> bool {
 	*ON.get_or_init(|| !std::env::var("R_OBJECT_GPU_OCCLUDE").is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("off")))
 }
 
-/// A host's [`super::keep_replaced_draws`].
-static KEEP_REPLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Keeps (or not) the cached draws and occluders of the ids parts had before they were prepared again ([`super::keep_replaced_draws`]).
-pub(super) fn set_keep_replaced(keep: bool) {
-	KEEP_REPLACED.store(keep, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Whether a part prepared again (a new prepared id, as each frame a part moves gives it) forgets its old id's
-/// cached draws and occluder, which nothing looks up again. Kill switch: `R_OBJECT_KEEP_REPLACED_DRAWS=1` (or a host's
-/// [`super::keep_replaced_draws`]) keeps them, as before: the caches then grow by every moving part's draws each frame.
-fn forget_replaced_ids() -> bool {
-	static KEEP: OnceLock<bool> = OnceLock::new();
-	!(*KEEP.get_or_init(|| std::env::var("R_OBJECT_KEEP_REPLACED_DRAWS").is_ok_and(|v| v == "1")) || KEEP_REPLACED.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// Kill switch: `R_OBJECT_GPU_PARTICLES=0` disables GPU particle & beam expansion.
-pub fn gpu_particles_enabled() -> bool {
-	static ON: OnceLock<bool> = OnceLock::new();
-	*ON.get_or_init(|| !std::env::var("R_OBJECT_GPU_PARTICLES").is_ok_and(|v| v == "0" || v.eq_ignore_ascii_case("off")))
-}
-
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 pub struct CullUniforms {
@@ -117,6 +92,27 @@ pub struct GpuDrawMeta {
 	pub mesh_args: [u32; 4],
 	pub caster_args: [u32; 4],
 	pub flags_buckets: [u32; 4],
+}
+
+// Both a culled draw and a visible fallback have zero indirect indices. Bit 5 makes a
+// change in fallback membership invalidate the side lists. The shader reads bits 0–3.
+#[doc(hidden)]
+pub const VIEW_FALLBACK: u32 = 1 << 5;
+
+impl GpuDrawMeta {
+	/// For an unchanged part the full-detail caster anchors the mesh's index offset.
+	#[doc(hidden)]
+	pub fn matches_view(&self, indices: &Range<u32>, runs: bool, caster_start: u32) -> bool {
+		let count = if runs { 0 } else { indices.end.saturating_sub(indices.start) };
+		if self.mesh_args[0] != count {
+			return false;
+		}
+		if count == 0 {
+			return self.flags_buckets[1] & VIEW_FALLBACK == 0;
+		}
+		self.caster_args[0] != 0
+			&& self.mesh_args[1].wrapping_sub(indices.start) == self.caster_args[1].wrapping_sub(caster_start)
+	}
 }
 
 #[repr(C)]
@@ -434,7 +430,6 @@ pub struct SideLists {
 	pub opaque_decal_draws: Vec<u32>,
 	pub glass_draws: Vec<u32>,
 	pub forcefield_draws: Vec<u32>,
-	pub non_occluding_opaque: Vec<u32>,
 	pub fallback_opaque: Vec<u32>,
 	pub fallback_coverage: Vec<u32>,
 	pub fallback_depth_cutout: Vec<u32>,
@@ -457,9 +452,8 @@ pub struct SideLists {
 /// re-lock `BindlessTable` or `GeometryMegabuffer` for unchanged parts.
 #[derive(Clone, Copy)]
 struct CachedDraw {
+	/// (its material ids: `flags_buckets[2]` the main table's, `[3]` the cutout table's)
 	meta: GpuDrawMeta,
-	mat_id: u32,
-	cutout_mat_id: u32,
 	indices_start: u32,
 	indices_end: u32,
 	caster_indices_start: u32,
@@ -470,20 +464,48 @@ struct CachedDraw {
 /// built transiently for one-off renders).
 #[derive(Default)]
 pub struct IndirectScene {
-	inner: Mutex<IndirectSceneInner>,
+	#[doc(hidden)]
+	pub inner: Mutex<IndirectSceneInner>,
+}
+
+/// Only shared preparations have a reusable address. Temporary view copies can be allocated
+/// at the same address for different selections of ranges.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum UploadedDraws {
+	#[default]
+	Incomplete,
+	Shared(usize),
+	View,
+}
+
+impl UploadedDraws {
+	/// Until all writes have been issued an early return must force a full upload next time.
+	#[doc(hidden)]
+	pub fn begin_update(&mut self) -> bool {
+		std::mem::take(self) != Self::Incomplete
+	}
+
+	#[doc(hidden)]
+	pub fn check_ranges(self, next: Self) -> bool {
+		self == Self::View || next == Self::View
+	}
 }
 
 #[derive(Default)]
-struct IndirectSceneInner {
-	last_prepared_ptr: usize,
-	last_casters_ptr: usize,
+#[doc(hidden)]
+pub struct IndirectSceneInner {
+	uploaded: UploadedDraws,
 	last_levels_version: u64,
-	part_ids: Vec<u64>,
+	#[doc(hidden)]
+	pub part_ids: Vec<u64>,
 	/// `[start, end)` draw range per part index (monotone within a shape).
 	part_draw_ranges: Vec<(u32, u32)>,
 	coverage: bool,
-	draw_meta: Vec<GpuDrawMeta>,
-	instance_materials: Vec<u32>,
+	#[doc(hidden)]
+	pub draw_meta: Vec<GpuDrawMeta>,
+	#[doc(hidden)]
+	pub instance_materials: Vec<u32>,
 	cutout_instance_materials: Vec<u32>,
 	/// Cached per-(part_id, sub_draw_index) records (monotone part IDs: zero ABA).
 	draw_cache: HashMap<(u64, u16), CachedDraw, FastHash>,
@@ -498,14 +520,14 @@ struct IndirectSceneInner {
 	draw_counts_buf: Option<wgpu::Buffer>,
 	indirect_args_buf: Option<wgpu::Buffer>,
 	indirect_cap: usize,
-	side_lists: Arc<SideLists>,
+	#[doc(hidden)]
+	pub side_lists: Arc<SideLists>,
 
 	// Cached GPU cull uniform buffer + bind group (zero per-frame allocations).
 	cull_u_buf: Option<wgpu::Buffer>,
 	cull_bg: Option<(wgpu::Buffer, wgpu::Buffer, wgpu::BindGroup)>,
 
 	// Persistent GPU occluder & hardware 256xH Depth32Float occlusion resources (keyed by monotone PreparedPart::id).
-	last_occ_prepared_ptr: usize,
 	occ_part_ids: Vec<u64>,
 	occ_cache: HashMap<u64, GpuOccluder, FastHash>,
 	occ_data: Vec<GpuOccluder>,
@@ -553,6 +575,25 @@ struct IndirectSceneInner {
 	frame_u_buf: Option<wgpu::Buffer>,
 }
 
+impl IndirectSceneInner {
+	/// Its buffers and side lists for a frame of `draw_count` draws, once [`IndirectScene::sync`] has made them.
+	fn synced(&self, draw_count: usize) -> SyncedIndirect {
+		SyncedIndirect {
+			draw_count: draw_count as u32,
+			bucket_stride: self.indirect_cap as u32,
+			draws_buf: self.draws_buf.as_ref().unwrap().clone(),
+			instance_materials_buf: self.instance_materials_buf.as_ref().unwrap().clone(),
+			cutout_instance_materials_buf: self.cutout_instance_materials_buf.as_ref().unwrap().clone(),
+			vis_masks_buf: self.vis_masks_buf.as_ref().unwrap().clone(),
+			wg_counts_buf: self.wg_counts_buf.as_ref().unwrap().clone(),
+			wg_offsets_buf: self.wg_offsets_buf.as_ref().unwrap().clone(),
+			draw_counts_buf: self.draw_counts_buf.as_ref().unwrap().clone(),
+			indirect_args_buf: self.indirect_args_buf.as_ref().unwrap().clone(),
+			side: self.side_lists.clone(),
+		}
+	}
+}
+
 /// Snapshot of persistent GPU buffers for one frame's GPU-driven rendering.
 pub struct SyncedIndirect {
 	pub draw_count: u32,
@@ -598,14 +639,23 @@ fn upload_ranges<T: Pod>(gpu: &Gpu, buf: &wgpu::Buffer, slice: &[T], ranges: &[R
 	}
 }
 
+/// Writes `bytes` into the uniform buffer kept in `slot`, made the first time.
+fn write_kept_uniform(gpu: &Gpu, slot: &mut Option<wgpu::Buffer>, label: &str, bytes: &[u8]) -> wgpu::Buffer {
+	let buf = slot.get_or_insert_with(|| {
+		gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: bytes.len() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+	});
+	gpu.write_buffer(buf, 0, bytes);
+	buf.clone()
+}
+
 impl IndirectScene {
 	pub fn new() -> Self {
 		Self::default()
 	}
 
 	/// The cached draw records and occluders it holds (tests).
-	#[cfg(test)]
-	pub(super) fn cache_lens(&self) -> (usize, usize) {
+	#[doc(hidden)]
+	pub fn cache_lens(&self) -> (usize, usize) {
 		let st = self.inner.lock();
 		(st.draw_cache.len(), st.occ_cache.len())
 	}
@@ -678,47 +728,17 @@ impl IndirectScene {
 
 	/// Writes `bytes` into a persistent frame uniform buffer on `IndirectScene`.
 	pub fn write_frame_uniform(&self, gpu: &Gpu, bytes: &[u8]) -> wgpu::Buffer {
-		let mut st = self.inner.lock();
-		let buf = st.frame_u_buf.get_or_insert_with(|| {
-			gpu.device.create_buffer(&wgpu::BufferDescriptor {
-				label: Some("frame"),
-				size: bytes.len() as u64,
-				usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-				mapped_at_creation: false,
-			})
-		});
-		gpu.write_buffer(buf, 0, bytes);
-		buf.clone()
+		write_kept_uniform(gpu, &mut self.inner.lock().frame_u_buf, "frame", bytes)
 	}
 
 	/// Writes a cascade's sun depth frame uniform into its persistent slot buffer.
 	pub fn write_sun_frame_uniform(&self, gpu: &Gpu, cascade: usize, bytes: &[u8]) -> wgpu::Buffer {
-		let mut st = self.inner.lock();
-		let buf = st.sun_frame_bufs[cascade].get_or_insert_with(|| {
-			gpu.device.create_buffer(&wgpu::BufferDescriptor {
-				label: Some("sun depth frame"),
-				size: bytes.len() as u64,
-				usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-				mapped_at_creation: false,
-			})
-		});
-		gpu.write_buffer(buf, 0, bytes);
-		buf.clone()
+		write_kept_uniform(gpu, &mut self.inner.lock().sun_frame_bufs[cascade], "sun depth frame", bytes)
 	}
 
 	/// Writes a cascade's sun blur uniform into its persistent slot buffer.
 	pub fn write_sun_blur_uniform(&self, gpu: &Gpu, cascade: usize, bytes: &[u8]) -> wgpu::Buffer {
-		let mut st = self.inner.lock();
-		let buf = st.sun_blur_bufs[cascade].get_or_insert_with(|| {
-			gpu.device.create_buffer(&wgpu::BufferDescriptor {
-				label: Some("sun blur"),
-				size: bytes.len() as u64,
-				usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-				mapped_at_creation: false,
-			})
-		});
-		gpu.write_buffer(buf, 0, bytes);
-		buf.clone()
+		write_kept_uniform(gpu, &mut self.inner.lock().sun_blur_bufs[cascade], "sun blur", bytes)
 	}
 
 	/// Records the GPU frustum culling & compaction compute pass using persistent cached uniform buffer & bind group.
@@ -733,16 +753,7 @@ impl IndirectScene {
 	) {
 		let bg = {
 			let mut st = self.inner.lock();
-			let u_buf = st.cull_u_buf.get_or_insert_with(|| {
-				gpu.device.create_buffer(&wgpu::BufferDescriptor {
-					label: Some("cull uniforms"),
-					size: std::mem::size_of::<CullUniforms>() as u64,
-					usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-					mapped_at_creation: false,
-				})
-			});
-			gpu.write_buffer(u_buf, 0, bytemuck::bytes_of(uniforms));
-			let u_buf = u_buf.clone();
+			let u_buf = write_kept_uniform(gpu, &mut st.cull_u_buf, "cull uniforms", bytemuck::bytes_of(uniforms));
 			let hit = st
 				.cull_bg
 				.as_ref()
@@ -818,16 +829,7 @@ impl IndirectScene {
 		};
 		let (vis_buf, depth_view, bg0, bg_cull, bg_test, gate_bundle) = {
 			let mut st = self.inner.lock();
-			let u_buf = st.occ_u_buf.get_or_insert_with(|| {
-				gpu.device.create_buffer(&wgpu::BufferDescriptor {
-					label: Some("occlude uniforms"),
-					size: std::mem::size_of::<OccludeUniforms>() as u64,
-					usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-					mapped_at_creation: false,
-				})
-			});
-			gpu.write_buffer(u_buf, 0, bytemuck::bytes_of(&uniforms));
-			let u_buf = u_buf.clone();
+			let u_buf = write_kept_uniform(gpu, &mut st.occ_u_buf, "occlude uniforms", bytemuck::bytes_of(&uniforms));
 
 			let boxes_need = effect_boxes.len().max(1);
 			if st.occ_boxes_buf.is_none() || boxes_need > st.occ_boxes_cap {
@@ -1077,8 +1079,7 @@ impl IndirectScene {
 			return None;
 		}
 		let inst_count = prepared.instance_count.max(1);
-		let draws_ptr = draws.as_ptr() as usize;
-		let casters_ptr = casters.as_ptr() as usize;
+		let next = if prepared.casters.is_some() { UploadedDraws::View } else { UploadedDraws::Shared(draws.as_ptr() as usize) };
 		let levels_ver = super::resources::levels_version();
 
 		let mut st = self.inner.lock();
@@ -1091,8 +1092,6 @@ impl IndirectScene {
 		}
 		if maps_changed || st.coverage != coverage {
 			st.draw_cache.clear();
-			st.last_prepared_ptr = 0;
-			st.last_casters_ptr = 0;
 		}
 
 		// A fresh layout sorts by X. Even with the same counts, a moving part can
@@ -1105,36 +1104,26 @@ impl IndirectScene {
 				(start..end).contains(&(slot as u32))
 			});
 
-		// Reuse an identical preparation (e.g. `reused=true` still scene).
-		if !maps_changed
+		// Also compare ranges on the first frame back at full detail.
+		let check_lods = st.uploaded.check_ranges(next);
+		if !check_lods
+			&& !maps_changed
 			&& st.coverage == coverage
-			&& st.last_prepared_ptr == draws_ptr
-			&& st.last_casters_ptr == casters_ptr
+			&& st.uploaded == next
 			&& same_layout
 			&& st.part_ids.len() == prepared.parts.len()
 			&& st.draws_buf.is_some()
 			&& st.indirect_args_buf.is_some()
 			&& st.part_ids.iter().zip(&prepared.parts).all(|(&id, p)| id == p.id)
 		{
-			return Some(SyncedIndirect {
-				draw_count: draw_count as u32,
-				bucket_stride: st.indirect_cap as u32,
-				draws_buf: st.draws_buf.as_ref().unwrap().clone(),
-				instance_materials_buf: st.instance_materials_buf.as_ref().unwrap().clone(),
-				cutout_instance_materials_buf: st.cutout_instance_materials_buf.as_ref().unwrap().clone(),
-				vis_masks_buf: st.vis_masks_buf.as_ref().unwrap().clone(),
-				wg_counts_buf: st.wg_counts_buf.as_ref().unwrap().clone(),
-				wg_offsets_buf: st.wg_offsets_buf.as_ref().unwrap().clone(),
-				draw_counts_buf: st.draw_counts_buf.as_ref().unwrap().clone(),
-				indirect_args_buf: st.indirect_args_buf.as_ref().unwrap().clone(),
-				side: st.side_lists.clone(),
-			});
+			return Some(st.synced(draw_count));
 		}
 
 		let build_fresh = |draw: &DrawItem, caster: &DrawItem| -> Option<CachedDraw> {
 			let slice = megabuffer.get(&draw.mesh);
 			let (index_count, first_index, base_vertex) = match slice {
-				Some(s) if draw.runs.is_none() => s.draw_args(&draw.indices),
+				// (the opaque buckets draw with `fs_opaque`; opaque water, with an entry of its own, goes with the fallbacks)
+				Some(s) if draw.runs.is_none() && (draw.transparent || !draw.water) => s.draw_args(&draw.indices),
 				_ => (0, 0, 0),
 			};
 			let (caster_index_count, caster_first_index, caster_base_vertex) = match slice {
@@ -1170,10 +1159,22 @@ impl IndirectScene {
 			let (center, _) = draw.drawn_bounds.sphere();
 			let extent = draw.drawn_bounds.corners()[7] - center;
 			let bounded = u32::from(draw.bounded());
-			// bit 4, a decal casting the sun's shadow as a fallback caster (`build_side_lists`; cull_indirect.wgsl reads
-			// bits 0-3 alone): a change in it rebuilds the side lists as a change in the others does
-			let decal_caster = caster.decal && caster.casts_shadow;
-			let cull_flags = bounded | (u32::from(casts_shadow) << 1) | (u32::from(shadow_cutout) << 2) | (ds << 3) | (u32::from(decal_caster) << 4);
+			// Bit 4 tracks sun casters outside the shader's buckets. A posed mesh can
+			// start or stop casting without changing either of its zero indirect counts.
+			let fallback_caster = caster.casts_shadow && !casts_shadow;
+			let fallback = if index_count == 0 && !draw.decal && !draw.indices.is_empty() { VIEW_FALLBACK } else { 0 };
+			// A changed part can move between CPU passes with identical indirect
+			// counts and buckets. Keep build_side_lists' other inputs above bit 5.
+			let side_flags = (u32::from(draw.transparent) << 6)
+				| (u32::from(draw.decal) << 7)
+				| (u32::from(draw.glass) << 8)
+				| (u32::from(draw.forcefield) << 9)
+				| (u32::from(draw.write_depth) << 10)
+				| (u32::from(draw.highlight_only) << 11)
+				| (u32::from(draw.occludes) << 12)
+				| (u32::from(caster.shadow_cutout) << 13)
+				| (u32::from(caster.indices.is_empty()) << 14);
+			let cull_flags = bounded | (u32::from(casts_shadow) << 1) | (u32::from(shadow_cutout) << 2) | (ds << 3) | (u32::from(fallback_caster) << 4) | fallback | side_flags;
 			let meta = GpuDrawMeta {
 				drawn_center_bound_r: [center.x, center.y, center.z, draw.bound.1],
 				drawn_extent_pad: [extent.x, extent.y, extent.z, 0.0],
@@ -1184,8 +1185,6 @@ impl IndirectScene {
 			};
 			Some(CachedDraw {
 				meta,
-				mat_id,
-				cutout_mat_id,
 				indices_start: draw.indices.start,
 				indices_end: draw.indices.end,
 				caster_indices_start: caster.indices.start,
@@ -1193,7 +1192,11 @@ impl IndirectScene {
 			})
 		};
 
-		let fast_same_shape = st.coverage == coverage
+		// Material registration can fail after earlier slots have changed on the CPU but before
+		// their upload. On retry rewrite all active slots, including zero material IDs.
+		let complete = st.uploaded.begin_update();
+		let fast_same_shape = complete
+			&& st.coverage == coverage
 			&& st.part_ids.len() == prepared.parts.len()
 			&& same_layout
 			&& st.instance_materials.len() == inst_count
@@ -1201,25 +1204,33 @@ impl IndirectScene {
 			&& st.instance_materials_buf.is_some()
 			&& st.cutout_instance_materials_buf.is_some();
 
-		if fast_same_shape {
-			let mut changed_list: Vec<usize> = Vec::new();
-			let forget = forget_replaced_ids();
+		// A cell crossing can exchange draw ranges without changing the part count.
+		// Forget superseded records while the previous ranges are still available.
+		let mut changed_list = Vec::new();
+		if st.part_ids.len() == prepared.parts.len() {
 			for (i, part) in prepared.parts.iter().enumerate() {
 				if st.part_ids[i] != part.id {
 					// (a part prepared again has a new id and never its old one: the old id's draws are looked up no more)
 					let old = st.part_ids[i];
-					if forget && old != 0 {
+					if old != 0 {
 						let (start, end) = st.part_draw_ranges[i];
 						for sub in 0..end.saturating_sub(start) {
 							st.draw_cache.remove(&(old, sub as u16));
 						}
 					}
 					st.part_ids[i] = part.id;
-					changed_list.push(i);
+					if fast_same_shape {
+						changed_list.push(i);
+					}
 				}
 			}
-			let has_lod_swap = prepared.casters.is_some();
-			if !changed_list.is_empty() || has_lod_swap {
+		} else {
+			st.part_ids.clear();
+			st.part_ids.extend(prepared.parts.iter().map(|p| p.id));
+		}
+
+		if fast_same_shape {
+			if !changed_list.is_empty() || check_lods {
 				let mut dirty_draws = std::mem::take(&mut st.dirty_ranges);
 				dirty_draws.clear();
 				let mut dirty_insts: Vec<Range<usize>> = Vec::new();
@@ -1260,8 +1271,7 @@ impl IndirectScene {
 				};
 				let cur_caster_bounds = st.side_lists.caster_bounds;
 
-				if !has_lod_swap {
-					// Pure O(changed): visit ONLY draws belonging to changed parts!
+				if !check_lods {
 					for &p_idx in &changed_list {
 						let (d_start, d_end) = st.part_draw_ranges[p_idx];
 						let part_id = prepared.parts[p_idx].id;
@@ -1288,12 +1298,12 @@ impl IndirectScene {
 							}
 							let inst = draw.instance as usize;
 							if inst < st.instance_materials.len() {
-								if st.instance_materials[inst] != fresh.mat_id {
-									st.instance_materials[inst] = fresh.mat_id;
+								if st.instance_materials[inst] != fresh.meta.flags_buckets[2] {
+									st.instance_materials[inst] = fresh.meta.flags_buckets[2];
 									push_dirty(&mut dirty_insts, inst);
 								}
-								if st.cutout_instance_materials[inst] != fresh.cutout_mat_id {
-									st.cutout_instance_materials[inst] = fresh.cutout_mat_id;
+								if st.cutout_instance_materials[inst] != fresh.meta.flags_buckets[3] {
+									st.cutout_instance_materials[inst] = fresh.meta.flags_buckets[3];
 									push_dirty(&mut dirty_cutout_insts, inst);
 								}
 							}
@@ -1318,15 +1328,8 @@ impl IndirectScene {
 							sub_idx = 0;
 						}
 						let part_changed = !changed_mask.is_empty() && changed_mask.get(p_idx).copied().unwrap_or(true);
-						if !part_changed {
-							let expected_count = if draw.runs.is_none() { draw.indices.end.saturating_sub(draw.indices.start) } else { 0 };
-							let prev_meta = st.draw_meta[d_idx];
-							if prev_meta.mesh_args[0] == expected_count
-								&& (expected_count == 0
-									|| prev_meta.mesh_args[1].wrapping_sub(draw.indices.start) == prev_meta.caster_args[1].wrapping_sub(caster.indices.start))
-							{
-								continue;
-							}
+						if !part_changed && st.draw_meta[d_idx].matches_view(&draw.indices, draw.runs.is_some(), caster.indices.start) {
+							continue;
 						}
 						let part_id = prepared.parts.get(p_idx).map_or(0, |p| p.id);
 						let entry = match st.draw_cache.get(&(part_id, sub_idx)).copied() {
@@ -1364,12 +1367,12 @@ impl IndirectScene {
 						}
 						let inst = draw.instance as usize;
 						if inst < st.instance_materials.len() {
-							if st.instance_materials[inst] != entry.mat_id {
-								st.instance_materials[inst] = entry.mat_id;
+							if st.instance_materials[inst] != entry.meta.flags_buckets[2] {
+								st.instance_materials[inst] = entry.meta.flags_buckets[2];
 								push_dirty(&mut dirty_insts, inst);
 							}
-							if st.cutout_instance_materials[inst] != entry.cutout_mat_id {
-								st.cutout_instance_materials[inst] = entry.cutout_mat_id;
+							if st.cutout_instance_materials[inst] != entry.meta.flags_buckets[3] {
+								st.cutout_instance_materials[inst] = entry.meta.flags_buckets[3];
 								push_dirty(&mut dirty_cutout_insts, inst);
 							}
 						}
@@ -1396,12 +1399,13 @@ impl IndirectScene {
 			// Layout or counts changed: reuse `st.draw_cache` in-place (zero HashMap reallocation!)
 			// for the ~98% of parts whose ID didn't change, and rebuild `part_draw_ranges`.
 			st.coverage = coverage;
-			st.part_ids.clear();
-			st.part_ids.extend(prepared.parts.iter().map(|p| p.id));
 			st.part_draw_ranges.clear();
 			st.part_draw_ranges.resize(prepared.parts.len(), (0, 0));
 
 			let prev_len = st.draw_meta.len();
+			// A slot exposed again by resize is zero on the CPU but can still hold an
+			// older material on the GPU. Zero itself is a valid bindless material.
+			let prev_instances = st.instance_materials.len();
 			let can_diff_draws = st.draws_buf.is_some() && draw_count <= st.draws_cap;
 			let can_diff_insts = st.instance_materials_buf.is_some()
 				&& st.cutout_instance_materials_buf.is_some()
@@ -1435,14 +1439,14 @@ impl IndirectScene {
 					}
 				}
 				let part_id = prepared.parts.get(p_idx).map_or(0, |p| p.id);
-				let mut entry = if let Some(mut cached) = st.draw_cache.get(&(part_id, sub_idx)).copied()
+				let entry = if let Some(mut cached) = st.draw_cache.get(&(part_id, sub_idx)).copied()
 					&& part_id != 0
 					&& cached.indices_start == draw.indices.start
 					&& cached.indices_end == draw.indices.end
 					&& cached.caster_indices_start == caster.indices.start
 					&& cached.caster_indices_end == caster.indices.end
 				{
-					// Even if the part shifted instance index, update instance IDs in-place with 0 locks!
+					// (the part may have moved to another instance index)
 					cached.meta.mesh_args[3] = draw.instance;
 					cached.meta.caster_args[3] = caster.instance;
 					cached
@@ -1453,10 +1457,7 @@ impl IndirectScene {
 					}
 					fresh
 				};
-				entry.meta.mesh_args[3] = draw.instance;
-				entry.meta.caster_args[3] = caster.instance;
-
-				if !can_diff_draws || d_idx >= prev_len || st.draw_meta[d_idx] != entry.meta {
+				if !complete || !can_diff_draws || d_idx >= prev_len || st.draw_meta[d_idx] != entry.meta {
 					st.draw_meta[d_idx] = entry.meta;
 					if can_diff_draws {
 						push_dirty(&mut dirty_draws, d_idx);
@@ -1464,14 +1465,14 @@ impl IndirectScene {
 				}
 				let inst = draw.instance as usize;
 				if inst < inst_count {
-					if !can_diff_insts || st.instance_materials[inst] != entry.mat_id {
-						st.instance_materials[inst] = entry.mat_id;
+					if !complete || !can_diff_insts || inst >= prev_instances || st.instance_materials[inst] != entry.meta.flags_buckets[2] {
+						st.instance_materials[inst] = entry.meta.flags_buckets[2];
 						if can_diff_insts {
 							push_dirty(&mut dirty_insts, inst);
 						}
 					}
-					if !can_diff_insts || st.cutout_instance_materials[inst] != entry.cutout_mat_id {
-						st.cutout_instance_materials[inst] = entry.cutout_mat_id;
+					if !complete || !can_diff_insts || inst >= prev_instances || st.cutout_instance_materials[inst] != entry.meta.flags_buckets[3] {
+						st.cutout_instance_materials[inst] = entry.meta.flags_buckets[3];
 						if can_diff_insts {
 							push_dirty(&mut dirty_cutout_insts, inst);
 						}
@@ -1560,30 +1561,20 @@ impl IndirectScene {
 			st.indirect_cap = stride;
 		}
 
-		st.last_prepared_ptr = draws_ptr;
-		st.last_casters_ptr = casters_ptr;
+		st.uploaded = next;
 
-		Some(SyncedIndirect {
-			draw_count: draw_count as u32,
-			bucket_stride: st.indirect_cap as u32,
-			draws_buf: st.draws_buf.as_ref().unwrap().clone(),
-			instance_materials_buf: st.instance_materials_buf.as_ref().unwrap().clone(),
-			cutout_instance_materials_buf: st.cutout_instance_materials_buf.as_ref().unwrap().clone(),
-			vis_masks_buf: st.vis_masks_buf.as_ref().unwrap().clone(),
-			wg_counts_buf: st.wg_counts_buf.as_ref().unwrap().clone(),
-			wg_offsets_buf: st.wg_offsets_buf.as_ref().unwrap().clone(),
-			draw_counts_buf: st.draw_counts_buf.as_ref().unwrap().clone(),
-			indirect_args_buf: st.indirect_args_buf.as_ref().unwrap().clone(),
-			side: st.side_lists.clone(),
-		})
+		Some(st.synced(draw_count))
 	}
 
-	fn build_side_lists(draw_meta: &[GpuDrawMeta], draws: &[DrawItem], casters: &[DrawItem], coverage: bool) -> SideLists {
+	#[doc(hidden)]
+	pub fn build_side_lists(draw_meta: &[GpuDrawMeta], draws: &[DrawItem], casters: &[DrawItem], coverage: bool) -> SideLists {
 		let mut side = SideLists::default();
 		for (i, (draw, caster)) in draws.iter().zip(casters).enumerate() {
 			let idx = i as u32;
 			let in_mega = draw_meta[i].mesh_args[0] > 0;
-			let caster_in_mega = draw_meta[i].caster_args[0] > 0;
+			// Match the shader's sun gate. Even a decal with a full index range draws
+			// through draw_decal_shadows, never through an indirect sun bucket.
+			let caster_in_mega = draw_meta[i].flags_buckets[1] & 2 != 0;
 			if draw.glass {
 				side.glass_draws.push(idx);
 			}
@@ -1598,9 +1589,6 @@ impl IndirectScene {
 				}
 			} else if !draw.transparent {
 				side.has_opaque_or_coverage = true;
-				if !draw.occludes {
-					side.non_occluding_opaque.push(idx);
-				}
 				if in_mega {
 					let ds = draw.double_sided as usize;
 					side.has_opaque[ds] = true;
@@ -1683,19 +1671,15 @@ impl IndirectScene {
 		let empty_occ = GpuOccluder::zeroed();
 
 		let same_shape = has_ids && st.occ_part_ids.len() == part_count && st.occ_data.len() == part_count && st.occ_buf.is_some();
-		let prepared_ptr = prepared.draws.as_ptr() as usize;
-		if same_shape && st.last_occ_prepared_ptr == prepared_ptr && st.occ_part_ids.iter().zip(&prepared.parts).all(|(&id, p)| id == p.id) {
-			// Exact same prepared scene: zero scan, zero upload.
-		} else if same_shape {
+		if same_shape {
 			let mut dirty = std::mem::take(&mut st.dirty_ranges);
 			dirty.clear();
-			let forget = forget_replaced_ids();
 			for i in 0..part_count {
 				let pid = prepared.parts[i].id;
 				if st.occ_part_ids[i] != pid {
 					// (the old id is looked up no more: [`IndirectScene::sync`]'s draws)
 					let old = st.occ_part_ids[i];
-					if forget && old != 0 {
+					if old != 0 {
 						st.occ_cache.remove(&old);
 					}
 					st.occ_part_ids[i] = pid;
@@ -1797,7 +1781,6 @@ impl IndirectScene {
 			}
 			st.dirty_ranges = dirty;
 		}
-		st.last_occ_prepared_ptr = prepared_ptr;
 
 		let count = st.occ_data.len() as u32;
 		if count == 0 {
@@ -1820,7 +1803,7 @@ impl IndirectScene {
 		megabuffer: &GeometryMegabuffer,
 		(cube_ic, cube_fi, cube_bv): (u32, u32, i32),
 	) -> Option<GpuOccluder> {
-		if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.skeleton.is_some() || part.body_part.is_some() || crate::scene::adornments::is_piece(part) {
+		if part.transparency > 0.0 || cutout || part.material == crate::cost::FORCEFIELD || part.blends_opaque || part.skeleton.is_some() || part.body_part.is_some() || crate::scene::adornments::is_piece(part) {
 			return None;
 		}
 		let (model, ic, fi, bv, positions) = match &part.geometry {
@@ -1884,535 +1867,3 @@ pub struct GatedEffectsGpu {
 	pub cap_indirect: Option<wgpu::Buffer>,
 }
 
-/// Records the exact-parity GPU 256xH effect occlusion compute pass AND (when `gates` is non-empty)
-/// immediately writes `DrawIndirectArgs` for `z_offset > 0` particles/beams + their `target_cap` quads
-/// inside the SAME ComputePass (zero CPU readback, zero extra passes).
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub fn encode_effect_occlusion_and_gate(
-	device: &wgpu::Device,
-	encoder: &mut wgpu::CommandEncoder,
-	lease: &Lease,
-	pipelines: &OccludePipelines,
-	mega_vb: &wgpu::Buffer,
-	mega_ib: &wgpu::Buffer,
-	occs: &SyncedOccluders,
-	camera: &Camera,
-	aspect: f32,
-	effect_boxes: &[EffectBox],
-	farthest_depth: f32,
-	gates: &[EffectGateIn],
-	cap_verts: &[[f32; 2]],
-	cap_count: u32,
-	profile: &Profile,
-) -> (wgpu::Buffer, Option<GatedEffectsGpu>) {
-	let width = BUFFER_WIDTH;
-	let height = ((BUFFER_WIDTH as f32 / aspect.max(0.01)).round() as u32).clamp(16, 4096);
-	let (view, proj, planes) = occlude_frustum_planes(camera, aspect);
-	let view_mat = Mat4::from(view);
-	let forward = -Vec3::from(camera.world.matrix3.z_axis);
-	let near = camera.near.max(0.01);
-	let uniforms = OccludeUniforms {
-		cull_proj: proj.to_cols_array_2d(),
-		view_row0: view_mat.row(0).to_array(),
-		view_row1: view_mat.row(1).to_array(),
-		view_row2: view_mat.row(2).to_array(),
-		planes,
-		eye_near: [camera.eye.x, camera.eye.y, camera.eye.z, near],
-		forward_far: [forward.x, forward.y, forward.z, farthest_depth],
-		dims_counts: [width, height, occs.count, effect_boxes.len() as u32],
-		extra_counts: [gates.len() as u32, 0, 0, 0],
-	};
-	let u_buf = lease.buffer("occlude uniforms", wgpu::BufferUsages::UNIFORM, bytemuck::bytes_of(&uniforms));
-	let boxes_buf = lease.buffer("occlude effect boxes", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(effect_boxes));
-	let vis_buf = lease.empty_buffer("occlude effect visible", wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, (effect_boxes.len().max(1) * 4) as u64);
-
-	let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-		label: Some("gpu occlude depth"),
-		size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-		mip_level_count: 1,
-		sample_count: 1,
-		dimension: wgpu::TextureDimension::D2,
-		format: wgpu::TextureFormat::Depth32Float,
-		usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-		view_formats: &[],
-	});
-	let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
-	let bg0 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-		label: Some("effect occlude group0"),
-		layout: &pipelines.group0_layout,
-		entries: &[
-			wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-			wgpu::BindGroupEntry { binding: 1, resource: occs.occ_buf.as_entire_binding() },
-			wgpu::BindGroupEntry { binding: 2, resource: boxes_buf.as_entire_binding() },
-		],
-	});
-	let bg_cull = device.create_bind_group(&wgpu::BindGroupDescriptor {
-		label: Some("effect occlude cull group1"),
-		layout: &pipelines.cull_layout,
-		entries: &[
-			wgpu::BindGroupEntry { binding: 0, resource: occs.draw_count_buf.as_entire_binding() },
-			wgpu::BindGroupEntry { binding: 1, resource: occs.draw_indirect_buf.as_entire_binding() },
-			wgpu::BindGroupEntry { binding: 2, resource: occs.meta_buf.as_entire_binding() },
-		],
-	});
-	let bg_test = device.create_bind_group(&wgpu::BindGroupDescriptor {
-		label: Some("effect occlude test group1"),
-		layout: &pipelines.test_layout,
-		entries: &[
-			wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_view) },
-			wgpu::BindGroupEntry { binding: 4, resource: vis_buf.as_entire_binding() },
-		],
-	});
-
-	let gate_bundle = if !gates.is_empty() {
-		let gate_in_buf = lease.buffer("effect gate in", wgpu::BufferUsages::STORAGE, bytemuck::cast_slice(gates));
-		let draw_indirect = lease.empty_buffer("effect draw indirect", wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT, gates.len() as u64 * GATE_STRIDE);
-		let cap_n = cap_count.max(1) as u64;
-		let cap_indirect = lease.empty_buffer("effect cap indirect", wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT, cap_n * INDIRECT_NON_INDEXED_STRIDE);
-		let cap_vb = if cap_count > 0 && !cap_verts.is_empty() {
-			Some(lease.buffer("effect cap vb", wgpu::BufferUsages::VERTEX, bytemuck::cast_slice(cap_verts)))
-		} else {
-			None
-		};
-		let bg_gate = device.create_bind_group(&wgpu::BindGroupDescriptor {
-			label: Some("effect occlude gate group1"),
-			layout: &pipelines.gate_layout,
-			entries: &[
-				wgpu::BindGroupEntry { binding: 6, resource: gate_in_buf.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 7, resource: vis_buf.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 8, resource: draw_indirect.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 9, resource: cap_indirect.as_entire_binding() },
-			],
-		});
-		Some((bg_gate, GatedEffectsGpu { draw_indirect, cap_vb, cap_indirect: (cap_count > 0).then_some(cap_indirect) }))
-	} else {
-		None
-	};
-
-	{
-		let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-			label: Some("effect occlude cull"),
-			timestamp_writes: profile.compute_pass("effect occlude"),
-		});
-		pass.set_bind_group(0, &bg0, &[]);
-		pass.set_bind_group(1, &bg_cull, &[]);
-		pass.set_pipeline(&pipelines.cs_init);
-		pass.dispatch_workgroups(1, 1, 1);
-		pass.set_pipeline(&pipelines.cs_mark_effects);
-		pass.dispatch_workgroups((effect_boxes.len() as u32).div_ceil(64), 1, 1);
-		pass.set_pipeline(&pipelines.cs_cull);
-		pass.dispatch_workgroups(occs.count.div_ceil(64), 1, 1);
-	}
-	{
-		let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-			label: Some("effect occlude depth"),
-			color_attachments: &[],
-			depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-				view: &depth_view,
-				depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
-				stencil_ops: None,
-			}),
-			timestamp_writes: profile.pass("effect occlude"),
-			occlusion_query_set: None,
-		});
-		pass.set_pipeline(&pipelines.depth_render);
-		pass.set_bind_group(0, &bg0, &[]);
-		pass.set_vertex_buffer(0, mega_vb.slice(..));
-		pass.set_index_buffer(mega_ib.slice(..), wgpu::IndexFormat::Uint32);
-		pass.multi_draw_indexed_indirect_count(&occs.draw_indirect_buf, 0, &occs.draw_count_buf, 0, occs.count);
-	}
-	{
-		let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-			label: Some("effect occlude test"),
-			timestamp_writes: profile.compute_pass("effect occlude"),
-		});
-		pass.set_bind_group(0, &bg0, &[]);
-		pass.set_bind_group(1, &bg_test, &[]);
-		pass.set_pipeline(&pipelines.cs_test);
-		let n_eff = effect_boxes.len() as u32;
-		if n_eff > 0 {
-			let gx = n_eff.min(65_535);
-			pass.dispatch_workgroups(gx, n_eff.div_ceil(gx), 1);
-		}
-		if let Some((bg_gate, _)) = &gate_bundle {
-			pass.set_bind_group(1, bg_gate, &[]);
-			pass.set_pipeline(&pipelines.cs_gate);
-			pass.dispatch_workgroups((gates.len() as u32).div_ceil(64), 1, 1);
-		}
-	}
-
-	(vis_buf, gate_bundle.map(|(_, g)| g))
-}
-
-/// Standalone occlusion pass returning only the `effect_visible` buffer (for parity tests).
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub fn encode_effect_occlusion(
-	device: &wgpu::Device,
-	encoder: &mut wgpu::CommandEncoder,
-	lease: &Lease,
-	pipelines: &OccludePipelines,
-	mega_vb: &wgpu::Buffer,
-	mega_ib: &wgpu::Buffer,
-	occs: &SyncedOccluders,
-	camera: &Camera,
-	aspect: f32,
-	effect_boxes: &[EffectBox],
-	farthest_depth: f32,
-	profile: &Profile,
-) -> wgpu::Buffer {
-	encode_effect_occlusion_and_gate(device, encoder, lease, pipelines, mega_vb, mega_ib, occs, camera, aspect, effect_boxes, farthest_depth, &[], &[], 0, profile).0
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::render::culling::{Bounds, Frustum};
-	use wgpu::util::DeviceExt;
-
-	fn read_buffer_u32(gpu: &Gpu, src: &wgpu::Buffer, count: usize) -> Vec<u32> {
-		let size = (count * 4) as u64;
-		let dst = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-			label: Some("test readback"),
-			size,
-			usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-			mapped_at_creation: false,
-		});
-		let mut enc = gpu.device.create_command_encoder(&Default::default());
-		enc.copy_buffer_to_buffer(src, 0, &dst, 0, size);
-		let sub = gpu.submit([enc.finish()]);
-		let (tx, rx) = std::sync::mpsc::channel();
-		dst.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-			let _ = tx.send(r);
-		});
-		gpu.wait_mapped(sub, &rx).expect("wait").expect("map");
-		let view = dst.slice(..).get_mapped_range();
-		let out: Vec<u32> = bytemuck::cast_slice(&view).to_vec();
-		drop(view);
-		dst.unmap();
-		out
-	}
-
-	/// Verifies `cull_indirect.wgsl` produces identical visible draw lists and exact deterministic
-	/// draw order as CPU `Frustum::intersects` and sun-cascade culling across 1,000 randomized draws.
-	#[test]
-	fn gpu_frustum_and_sun_cull_matches_cpu_bit_for_bit() {
-		let gpu = super::super::test_gpu();
-		if !gpu.supports_gpu_driven() {
-			return;
-		}
-		let maker = Maker::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.pipelines_made);
-		let indirect = IndirectPipelines::new(maker);
-		let cull_pl = indirect.cull();
-
-		let eye = Vec3::new(15.0, 12.0, 40.0);
-		let world = Affine3A::look_at_rh(eye, Vec3::new(0.0, 4.0, 0.0), Vec3::Y).inverse();
-		let camera = Camera { eye, world, fov: 70.0, near: 0.1, pull: 0.0 };
-		let view_proj = camera.view_projection(16.0 / 9.0);
-		let cpu_frustum = Frustum::new(view_proj);
-		let sun_dir = Vec3::new(0.4, 0.85, 0.34).normalize();
-		let sun_proj = Mat4::orthographic_rh(-60.0, 60.0, -60.0, 60.0, 0.0, 300.0) * Mat4::look_at_rh(sun_dir * 120.0, Vec3::ZERO, Vec3::Y);
-		let sun_frustum = Frustum::new(sun_proj);
-		let sun_sphere = (Vec3::ZERO, 60.0f32);
-
-		let mut seed = 0xA5A5_1234_5678_9ABCu64;
-		let mut next = || {
-			seed ^= seed << 13;
-			seed ^= seed >> 7;
-			seed ^= seed << 17;
-			((seed >> 40) as f32) / ((1u64 << 24) as f32)
-		};
-
-		let draw_count = 1000usize;
-		let stride = draw_count.next_power_of_two();
-		let mut metas = Vec::with_capacity(draw_count);
-		let mut cpu_opaque_single = Vec::new();
-		let mut cpu_sun0_single = Vec::new();
-		for i in 0..draw_count {
-			let pos = Vec3::new(next() * 200.0 - 100.0, next() * 60.0 - 10.0, next() * 200.0 - 100.0);
-			let half = Vec3::splat(next() * 4.0 + 0.5);
-			let bounds = Bounds::new((-half, half), Affine3A::from_translation(pos));
-			let (center, radius) = bounds.sphere();
-			let extent = bounds.corners()[7] - center;
-			let ds = (i % 5 == 0) as u32;
-			let view_buckets = (1u32 << (BUCKET_OPAQUE_SINGLE as u32 + ds)) | (1u32 << (BUCKET_AO_SINGLE as u32 + ds));
-			let cull_flags = 1u32 | (1u32 << 1) | (ds << 3);
-			metas.push(GpuDrawMeta {
-				drawn_center_bound_r: [center.x, center.y, center.z, radius],
-				drawn_extent_pad: [extent.x, extent.y, extent.z, 0.0],
-				bound_center_pad: [center.x, center.y, center.z, 0.0],
-				mesh_args: [36, i as u32 * 36, 0, i as u32],
-				caster_args: [36, i as u32 * 36, 0, i as u32],
-				flags_buckets: [view_buckets, cull_flags, 0, 0],
-			});
-			if ds == 0 {
-				if cpu_frustum.intersects(bounds) {
-					cpu_opaque_single.push(i as u32);
-				}
-				let r2 = radius * 2.0;
-				let offset = center - sun_sphere.0;
-				let along = offset.dot(sun_dir);
-				if along >= -(sun_sphere.1 + r2)
-					&& (offset - sun_dir * along).length() <= sun_sphere.1 * std::f32::consts::SQRT_2 + r2
-					&& sun_frustum.intersects(bounds)
-				{
-					cpu_sun0_single.push(i as u32);
-				}
-			}
-		}
-
-		let mut flat_sun_planes = [[0.0f32; 4]; 24];
-		flat_sun_planes[0..6].copy_from_slice(&frustum_planes(sun_proj));
-		let uniforms = CullUniforms {
-			view_planes: frustum_planes(view_proj),
-			sun_planes: flat_sun_planes,
-			sun_spheres: [[sun_sphere.0.x, sun_sphere.0.y, sun_sphere.0.z, sun_sphere.1], [0.0; 4], [0.0; 4], [0.0; 4]],
-			sun_dir_mask: [sun_dir.x, sun_dir.y, sun_dir.z, f32::from_bits(1u32)],
-			counts: [draw_count as u32, draw_count.div_ceil(256) as u32, stride as u32, 1u32],
-		};
-
-		let draws_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-			label: Some("test draws"),
-			contents: bytemuck::cast_slice(&metas),
-			usage: wgpu::BufferUsages::STORAGE,
-		});
-		let u_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-			label: Some("test cull uniforms"),
-			contents: bytemuck::bytes_of(&uniforms),
-			usage: wgpu::BufferUsages::UNIFORM,
-		});
-		let num_wgs = stride.div_ceil(256);
-		let vis_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (stride * 4) as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-		let wgc_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (NUM_BUCKETS * num_wgs * 4) as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-		let wgo_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (NUM_BUCKETS * num_wgs * 4) as u64, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
-		let cnt_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (NUM_BUCKETS * 4) as u64, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-		let arg_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (NUM_BUCKETS * stride) as u64 * INDIRECT_INDEXED_STRIDE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC, mapped_at_creation: false });
-
-		let bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-			label: None,
-			layout: &cull_pl.layout,
-			entries: &[
-				wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 1, resource: draws_buf.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 2, resource: vis_buf.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 3, resource: wgc_buf.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 4, resource: wgo_buf.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 5, resource: cnt_buf.as_entire_binding() },
-				wgpu::BindGroupEntry { binding: 6, resource: arg_buf.as_entire_binding() },
-			],
-		});
-		let mut enc = gpu.device.create_command_encoder(&Default::default());
-		{
-			let mut pass = enc.begin_compute_pass(&Default::default());
-			pass.set_bind_group(0, &bg, &[]);
-			pass.set_pipeline(&cull_pl.cull);
-			pass.dispatch_workgroups(draw_count.div_ceil(256) as u32, 1, 1);
-			pass.set_pipeline(&cull_pl.scan);
-			pass.dispatch_workgroups(NUM_BUCKETS as u32, 1, 1);
-			pass.set_pipeline(&cull_pl.scatter);
-			pass.dispatch_workgroups(draw_count.div_ceil(256) as u32, 1, 1);
-		}
-		let sub = gpu.submit([enc.finish()]);
-		gpu.wait_for(sub).expect("gpu cull");
-
-		let counts = read_buffer_u32(&gpu, &cnt_buf, NUM_BUCKETS);
-		let args = read_buffer_u32(&gpu, &arg_buf, NUM_BUCKETS * stride * 5);
-		let read_bucket = |b: usize| -> Vec<u32> {
-			let n = counts[b] as usize;
-			(0..n).map(|k| args[(b * stride + k) * 5 + 4]).collect()
-		};
-		let gpu_opaque = read_bucket(BUCKET_OPAQUE_SINGLE);
-		let gpu_sun0 = read_bucket(bucket_sun_depth(0, false));
-		assert_eq!(gpu_opaque, cpu_opaque_single, "opaque single-sided mismatch");
-		assert_eq!(gpu_sun0, cpu_sun0_single, "sun cascade 0 mismatch");
-		assert!(!gpu_opaque.is_empty() && gpu_opaque.len() < draw_count, "expected partial cull, got {}", gpu_opaque.len());
-	}
-
-	/// Verifies the exact-parity tile-parallel GPU compute rasterizer (`effect_occlude.wgsl`) matches
-	/// CPU `cost::cull::Culler` on wall seams (4:3 center diagonal), gaps, and grazing edges.
-	#[test]
-	fn gpu_effect_occlusion_matches_cpu_culler_on_walls_and_gaps() {
-		let gpu = super::super::test_gpu();
-		if !gpu.supports_gpu_driven() {
-			return;
-		}
-		let maker = Maker::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.pipelines_made);
-		let indirect = IndirectPipelines::new(maker);
-		let occ_pl = indirect.occlude();
-		let mega = GeometryMegabuffer::new();
-		let (mega_vb, mega_ib, cube) = mega.buffers(&gpu);
-		let (cube_ic, cube_fi, cube_bv) = cube.draw_args(&(0..cube.index_count));
-
-		let camera = Camera { eye: Vec3::ZERO, world: Affine3A::IDENTITY, fov: 70.0, near: 0.1, pull: 0.0 };
-		let aspect = 4.0 / 3.0;
-		let walls = [
-			(Affine3A::from_translation(Vec3::new(-102.0, 0.0, -20.0)), Vec3::new(200.0, 400.0, 1.0)),
-			(Affine3A::from_translation(Vec3::new(102.0, 0.0, -20.0)), Vec3::new(200.0, 400.0, 1.0)),
-			// Centered wall inside frustum spanning the exact 4:3 pixel-center diagonal seam
-			(Affine3A::from_translation(Vec3::new(0.0, 6.0, -20.0)), Vec3::new(6.0, 6.0, 1.0)),
-		];
-		let mut cpu_culler = crate::cost::cull::Culler::new(&camera, aspect);
-		let mut gpu_occs = Vec::new();
-		for (cf, size) in &walls {
-			cpu_culler.occlude_as(&crate::cost::cull::block_triangles(cf, *size), 0);
-			let (bmin, bmax) = crate::cost::cull::world_box(cf, *size);
-			let inv = Mat4::from(cf.inverse());
-			let half = *size * 0.5;
-			let model = Mat4::from(*cf * Affine3A::from_scale(*size));
-			gpu_occs.push(GpuOccluder {
-				model: model.to_cols_array_2d(),
-				inv_row0: inv.row(0).to_array(),
-				inv_row1: inv.row(1).to_array(),
-				inv_row2: inv.row(2).to_array(),
-				box_min_hx: [bmin.x, bmin.y, bmin.z, half.x],
-				box_max_hy: [bmax.x, bmax.y, bmax.z, half.y],
-				mesh_pos: [cube_ic, cube_fi, cube_bv as u32, 0],
-				half_z_pad: [half.z, 0.0, 0.0, 0.0],
-			});
-		}
-
-		let probes = [
-			(Vec3::new(-1.0, -1.0, -42.0), Vec3::new(1.0, 1.0, -40.0)),      // in gap -> visible
-			(Vec3::new(-60.0, -1.0, -42.0), Vec3::new(-58.0, 1.0, -40.0)),   // behind left wall -> hidden
-			(Vec3::new(58.0, -1.0, -42.0), Vec3::new(60.0, 1.0, -40.0)),     // behind right wall -> hidden
-			(Vec3::new(-60.0, -1.0, -12.0), Vec3::new(-58.0, 1.0, -10.0)),   // in front of wall -> visible
-			(Vec3::new(-0.1, 8.9, -31.0), Vec3::new(0.1, 9.1, -30.0)),       // directly behind 4:3 diagonal seam -> hidden
-		];
-		let effect_boxes: Vec<EffectBox> = probes.iter().map(|&(mn, mx)| EffectBox { box_min: [mn.x, mn.y, mn.z, 0.0], box_max: [mx.x, mx.y, mx.z, 0.0] }).collect();
-		let occs = SyncedOccluders {
-			occ_buf: gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::cast_slice(&gpu_occs), usage: wgpu::BufferUsages::STORAGE }),
-			draw_indirect_buf: gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 64 * INDIRECT_INDEXED_STRIDE, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT, mapped_at_creation: false }),
-			draw_count_buf: gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 4, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT, mapped_at_creation: false }),
-			meta_buf: gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 32, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false }),
-			count: gpu_occs.len() as u32,
-		};
-		let reuse = super::super::reuse::Reuse::for_adapter(gpu.adapter_info.device_type);
-		let lease = reuse.lease(&gpu);
-		let profile = Profile::new(&gpu);
-		let mut enc = gpu.device.create_command_encoder(&Default::default());
-		let vis_buf = encode_effect_occlusion(&gpu.device, &mut enc, &lease, occ_pl, &mega_vb, &mega_ib, &occs, &camera, aspect, &effect_boxes, 100.0, &profile);
-		let sub = gpu.submit([enc.finish()]);
-		gpu.wait_for(sub).expect("gpu occ");
-		let gpu_vis = read_buffer_u32(&gpu, &vis_buf, probes.len());
-		let cpu_vis: Vec<u32> = probes.iter().map(|&b| u32::from(cpu_culler.visible(b))).collect();
-		assert_eq!(gpu_vis, cpu_vis, "gpu vs cpu effect visibility mismatch");
-		assert_eq!(gpu_vis, vec![1, 0, 0, 1, 0]);
-	}
-
-	/// On replay the cached first frame leaves the new clip without a layout to patch.
-	/// Sorting the second frame by X swaps the draws, even though only the ball moved.
-	#[test]
-	fn a_ball_crossing_a_block_keeps_its_mesh_on_replay() {
-		use crate::render::{CameraSpec, ClipKept, Renderer, ViewRequest};
-		use crate::scene::build::{ModelBuilder, PartSpec};
-
-		let state = std::env::temp_dir().join(format!("r-object-crossing-test-{}", std::process::id()));
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
-		let scenes = [-3.0, 3.0].map(|x| {
-			let mut model = ModelBuilder::new("Crossing");
-			model.part(&PartSpec {
-				name: "Ball".into(),
-				shape: Some(0),
-				size: Vec3::splat(2.0),
-				cframe: Affine3A::from_translation(Vec3::X * x),
-				..Default::default()
-			});
-			model.part(&PartSpec { name: "Block".into(), size: Vec3::new(3.0, 1.0, 1.0), ..Default::default() });
-			crate::scene::extract::extract(&model.into_document())
-		});
-		let views = [ViewRequest { width: 192, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -9.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() }];
-		let play = || {
-			let clip = ClipKept::new();
-			scenes.each_ref().map(|scene| renderer.render_kept(scene, &views, &clip).unwrap().0.pop().unwrap().rgba)
-		};
-		let first = play();
-		let repeat = play();
-		assert!(first[0] != first[1], "the ball must move");
-		assert!(first[0] == repeat[0], "starting frame differs");
-		assert!(first[1] == repeat[1], "the ball changed shape on replay");
-		let alone = renderer.render(&scenes[1], &views).unwrap().0.pop().unwrap().rgba;
-		assert!(repeat[1] == alone, "crossing differs from a standalone frame");
-		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// Two invisible panels carry a front decal each, at x = -6 and +6, before a wall. On one frame the right
-	/// decal goes to Transparency 1 and the left one from 1 to 0.5: the parts, draws and instances add up as
-	/// before, but the left decal now sorts ahead of the wall and moves the wall's draw a slot along. The
-	/// wall's old record must not stay in the left decal's slot (a solid box in the decal's place).
-	#[test]
-	fn a_decal_appearing_as_another_disappears_keeps_its_own_draw() {
-		use crate::render::resources::TextureUse;
-		use crate::render::{CameraSpec, ClipKept, Renderer, ViewRequest, content_key, texture_files};
-		use crate::scene::build::{ModelBuilder, PartSpec};
-		use rbx_dom_weak::InstanceBuilder;
-		use rbx_dom_weak::types::ContentId;
-
-		let state = std::env::temp_dir().join(format!("r-object-decal-swap-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let renderer = Renderer::new(crate::render::test_gpu(), assets).unwrap();
-		// a white disc with see-through corners
-		let side = 16u32;
-		let rgba: Vec<u8> = (0..side * side)
-			.flat_map(|index| {
-				let (x, y) = ((index % side) as f32 - 7.5, (index / side) as f32 - 7.5);
-				[255, 255, 255, if x * x + y * y < 56.0 { 255 } else { 0 }]
-			})
-			.collect();
-		let mut image = r_object_image::Image::from_rgba8(side, side, rgba);
-		r_object_image::generate_mips_with(&mut image, r_object_image::MipFilter::Triangle, true);
-		let path = state.join("disc.tex");
-		assert!(texture_files::write(&path, &image, TextureUse::Color));
-		let uri = "rbxassetid://550055";
-		let texture = renderer.textures.get_or_load(&(content_key(uri), TextureUse::Color), || texture_files::open(&path, uri).ok_or_else(|| anyhow::anyhow!("the texture file"))).unwrap();
-		// the left and right decals' Transparency
-		let scene = |left: f32, right: f32| {
-			let mut model = ModelBuilder::new("Decals");
-			model.part(&PartSpec { name: "Wall".into(), size: Vec3::new(30.0, 8.0, 1.0), cframe: Affine3A::from_translation(Vec3::Z * 2.0), ..Default::default() });
-			for (x, transparency) in [(-6.0, left), (6.0, right)] {
-				let panel = model.part(&PartSpec { name: "Panel".into(), size: Vec3::new(4.0, 4.0, 1.0), cframe: Affine3A::from_translation(Vec3::X * x), transparency: 1.0, ..Default::default() });
-				model.child(panel, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(uri)).with_property("Transparency", transparency));
-			}
-			crate::scene::extract::extract(&model.into_document())
-		};
-		let (before, swapped) = (scene(1.0, 0.5), scene(0.5, 1.0));
-		let views = [ViewRequest { width: 192, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -18.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() }];
-		let clip = ClipKept::new();
-		let kept = [&before, &swapped, &swapped, &swapped].map(|scene| renderer.render_kept(scene, &views, &clip).unwrap().0.pop().unwrap().rgba);
-		let alone = renderer.render(&swapped, &views).unwrap().0.pop().unwrap().rgba;
-		assert!(kept[0] != kept[1], "the decals must trade sides");
-		for (frame, image) in kept.iter().enumerate().skip(1) {
-			let differ = image.chunks(4).zip(alone.chunks(4)).filter(|(a, b)| a != b).count();
-			assert!(differ == 0, "frame {frame} differs from a standalone render in {differ} pixels");
-		}
-		drop(texture);
-		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// Validates naga compilation & Vulkan pipeline creation for all new WGSL modules:
-	/// `mesh_bindless.wgsl`, `cull_indirect.wgsl`, `effect_occlude.wgsl`.
-	#[test]
-	fn all_gpu_driven_and_bindless_pipelines_compile() {
-		let gpu = super::super::test_gpu();
-		if !gpu.supports_gpu_driven() {
-			return;
-		}
-		let pipelines = super::super::pipelines::Pipelines::new(&gpu.device, gpu.pipeline_cache.as_ref(), gpu.pipelines_made.clone(), gpu.bindless_texture_capacity());
-		assert!(pipelines.bindless_material_layout().is_some());
-		let _ = pipelines.opaque_bindless(1, false);
-		let _ = pipelines.coverage_bindless(4, true);
-		let _ = pipelines.ao_prepass_coverage_bindless(true, false);
-		let _ = pipelines.scene_depth_cutout_bindless(false, false);
-		let _ = pipelines.shadow_cutout_bindless(false);
-
-		let maker = Maker::new(&gpu.device, gpu.pipeline_cache.as_ref(), &gpu.pipelines_made);
-		let indirect = IndirectPipelines::new(maker);
-		let _ = indirect.cull();
-		let _ = indirect.occlude();
-	}
-}

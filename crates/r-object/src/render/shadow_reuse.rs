@@ -8,7 +8,7 @@
 //! frame, each made by the driver and dropped again a frame later.
 
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use glam::Vec3;
 use parking_lot::Mutex;
@@ -21,13 +21,10 @@ const KEPT_FOR: Duration = Duration::from_secs(30);
 const KEPT_MAPS: usize = 8;
 
 #[derive(Clone)]
-pub(super) struct Maps {
+#[doc(hidden)]
+pub struct Maps {
+	/// The sun's atlas, or the local lights' warped moments (`light_point_moments`)
 	pub view: wgpu::TextureView,
-	/// Pre-filtered SurfaceLight shadow moments (`light_shadow_moments`), when a local-light cache entry
-	/// holds at least one shadowed SurfaceLight
-	pub moments: Option<wgpu::TextureView>,
-	/// Point and spot lights' warped moments (`light_point_moments`), when it holds one
-	pub point_moments: Option<wgpu::TextureView>,
 	/// The sun's atlas: where it holds each cascade (none for a local light's maps)
 	pub places: Vec<super::SunPlace>,
 	pub bytes: u64,
@@ -44,8 +41,8 @@ struct Kept {
 }
 
 impl Kept {
-	fn live(&self) -> bool {
-		self.used.elapsed() < KEPT_FOR && self.geometry.strong_count() > 0
+	fn live(&self, kept_for: Duration) -> bool {
+		self.used.elapsed() < kept_for && self.geometry.strong_count() > 0
 	}
 
 	/// Its texture to the pool, unless a frame still holds it (then it goes when that is done).
@@ -64,30 +61,33 @@ struct Seen {
 	used: Instant,
 }
 
-pub(super) struct Shadows {
+#[doc(hidden)]
+pub struct Shadows {
 	kept: Mutex<Vec<Kept>>,
 	seen: Mutex<Vec<Seen>>,
 	budget: u64,
+	/// [`KEPT_FOR`]
+	kept_for: Duration,
 }
 
 impl Shadows {
 	pub fn new(budget: u64) -> Self {
-		Self { kept: Mutex::default(), seen: Mutex::default(), budget }
+		Self { kept: Mutex::default(), seen: Mutex::default(), budget, kept_for: crate::testing::kept_for(KEPT_FOR) }
 	}
 
 	/// The maps kept for `key`: the caller holds them until its frame is submitted.
 	pub fn get(&self, geometry: &Arc<PreparedGeometry>, key: &[u8], reuse: &Reuse) -> Option<Arc<Maps>> {
 		let mut kept = self.kept.lock();
-		Self::expire(&mut kept, reuse);
+		Self::expire(&mut kept, reuse, self.kept_for);
 		let entry = kept.iter_mut().find(|entry| entry.key == key && Weak::ptr_eq(&entry.geometry, &Arc::downgrade(geometry)))?;
 		entry.used = Instant::now();
 		Some(entry.maps.clone())
 	}
 
-	fn expire(kept: &mut Vec<Kept>, reuse: &Reuse) {
+	fn expire(kept: &mut Vec<Kept>, reuse: &Reuse, kept_for: Duration) {
 		let mut index = 0;
 		while index < kept.len() {
-			if kept[index].live() {
+			if kept[index].live(kept_for) {
 				index += 1;
 			} else {
 				kept.swap_remove(index).let_go(reuse);
@@ -100,7 +100,7 @@ impl Shadows {
 	pub fn repeated(&self, geometry: &Arc<PreparedGeometry>, key: &[u8]) -> bool {
 		let geometry = Arc::downgrade(geometry);
 		let mut seen = self.seen.lock();
-		seen.retain(|entry| entry.used.elapsed() < KEPT_FOR && entry.geometry.strong_count() > 0);
+		seen.retain(|entry| entry.used.elapsed() < self.kept_for && entry.geometry.strong_count() > 0);
 		if let Some(entry) = seen.iter_mut().find(|entry| entry.key == key && Weak::ptr_eq(&entry.geometry, &geometry)) {
 			entry.used = Instant::now();
 			return true;
@@ -120,7 +120,7 @@ impl Shadows {
 		}
 		let geometry = Arc::downgrade(geometry);
 		let mut kept = self.kept.lock();
-		Self::expire(&mut kept, reuse);
+		Self::expire(&mut kept, reuse, self.kept_for);
 		if let Some(index) = kept.iter().position(|entry| entry.key == key && Weak::ptr_eq(&entry.geometry, &geometry)) {
 			kept.swap_remove(index).let_go(reuse);
 		}
@@ -136,8 +136,8 @@ impl Shadows {
 	}
 
 	pub fn trim(&self, reuse: &Reuse) {
-		Self::expire(&mut self.kept.lock(), reuse);
-		self.seen.lock().retain(|entry| entry.used.elapsed() < KEPT_FOR && entry.geometry.strong_count() > 0);
+		Self::expire(&mut self.kept.lock(), reuse, self.kept_for);
+		self.seen.lock().retain(|entry| entry.used.elapsed() < self.kept_for && entry.geometry.strong_count() > 0);
 	}
 
 	/// Lets go of every kept map (not to the pool); returns their bytes.
@@ -152,25 +152,32 @@ impl Shadows {
 	}
 }
 
-pub(super) fn local_key(lights: &[super::ShadowLight], size: u32) -> Vec<u8> {
+#[doc(hidden)]
+pub fn local_key(lights: &[super::ShadowLight], size: u32) -> Vec<u8> {
 	let mut key = vec![0];
 	key.extend_from_slice(&size.to_le_bytes());
 	for light in lights {
 		let (origin, aim) = (light.origin, light.aim);
-		key.extend_from_slice(bytemuck::cast_slice(&[origin.x, origin.y, origin.z, light.reach, aim.x, aim.y, aim.z, aim.w, light.near, light.face, light.range, light.blur]));
+		key.extend_from_slice(bytemuck::cast_slice(&[origin.x, origin.y, origin.z, light.reach, aim.x, aim.y, aim.z, aim.w, light.near, light.face, light.range, light.side as f32, light.blur, light.across]));
 	}
 	key
 }
 
-pub(super) fn sun_key(cascades: &[SunCascade], direction: Vec3) -> Vec<u8> {
+#[doc(hidden)]
+pub fn sun_key(cascades: &[SunCascade], direction: Vec3) -> Vec<u8> {
 	let mut key = vec![1];
 	key.extend_from_slice(bytemuck::cast_slice(&direction.to_array()));
 	for cascade in cascades {
-		let SunCascade { index, center, radius, texels, view_proj, far, reach, sigma, half } = cascade;
+		// (`holds` only picks the map a point reads, `lookup` where in it, and `towards` the depth a point is compared at; `view_proj` has the way the map is drawn)
+		let SunCascade { index, center, radius, holds: _, texels, towards: _, view_proj, casters, lookup: _, far, reach, weights, taps, half, read } = cascade;
 		key.extend_from_slice(&(*index as u64).to_le_bytes());
 		key.extend_from_slice(&texels.to_le_bytes());
-		key.extend_from_slice(bytemuck::cast_slice(&[center.x, center.y, center.z, *radius, *far, *reach, *sigma, *half]));
+		key.extend_from_slice(bytemuck::cast_slice(&[center.x, center.y, center.z, *radius, *far, *reach, *half]));
+		key.extend_from_slice(bytemuck::cast_slice(weights));
+		key.extend_from_slice(&taps.to_le_bytes());
+		key.extend_from_slice(bytemuck::cast_slice(read.as_flattened()));
 		key.extend_from_slice(bytemuck::cast_slice(&view_proj.to_cols_array()));
+		key.extend_from_slice(bytemuck::cast_slice(&casters.to_cols_array()));
 	}
 	key
 }
@@ -182,7 +189,7 @@ mod tests {
 
 	#[test]
 	fn local_maps_follow_order_origin_reach_aim_range_and_resolution() {
-		let light = |origin: Vec3, reach: f32| super::super::ShadowLight { origin, reach, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: reach, blur: 0.01463 };
+		let light = |origin: Vec3, reach: f32| super::super::ShadowLight { origin, reach, aim: glam::Vec4::ZERO, near: 0.05, face: 0.0, range: reach, side: 384, blur: 0.0823, across: 1.0 };
 		let lights = [light(Vec3::ZERO, 10.0), light(Vec3::X, 20.0)];
 		let key = local_key(&lights, 128);
 		assert_ne!(key, local_key(&[lights[1], lights[0]], 128));
@@ -191,22 +198,28 @@ mod tests {
 		assert_ne!(key, local_key(&[super::super::ShadowLight { aim: glam::Vec4::new(0.0, 0.0, 1.0, 0.1), ..lights[0] }, lights[1]], 128));
 		// the Range a point light's moments go over: two lights at one place share the longest (shared_graze_ranges)
 		assert_ne!(key, local_key(&[super::super::ShadowLight { range: 40.0, ..lights[0] }, lights[1]], 128));
-		assert_ne!(key, local_key(&[super::super::ShadowLight { blur: 0.025, ..lights[0] }, lights[1]], 128));
+		assert_ne!(key, local_key(&[super::super::ShadowLight { side: 256, ..lights[0] }, lights[1]], 128));
 		assert_ne!(key, local_key(&lights, 256));
 	}
 
 	#[test]
 	fn sun_maps_follow_projection_culling_and_blur_inputs() {
-		let mut cascades = [SunCascade { index: 0, center: Vec3::ZERO, radius: 10.0, texels: 128, view_proj: Mat4::IDENTITY, far: 100.0, reach: 50.0, sigma: 1.0, half: 10.0 }];
+		let mut cascades = [SunCascade { index: 0, center: Vec3::ZERO, radius: 10.0, holds: 10.0, texels: 128, towards: Vec3::Y, view_proj: Mat4::IDENTITY, casters: Mat4::IDENTITY, lookup: Mat4::IDENTITY, far: 100.0, reach: 50.0, weights: [[1.0; 16]; 2], taps: 1, half: 10.0, read: [[0; 2], [127; 2]] }];
 		let key = sun_key(&cascades, Vec3::Y);
 		assert_ne!(key, sun_key(&cascades, Vec3::X));
 		cascades[0].center.x += 1.0;
 		assert_ne!(key, sun_key(&cascades, Vec3::Y));
 		cascades[0].center.x -= 1.0;
-		cascades[0].sigma = 2.0;
+		cascades[0].weights[1][1] = 0.5;
 		assert_ne!(key, sun_key(&cascades, Vec3::Y));
-		cascades[0].sigma = 1.0;
+		cascades[0].weights[1][1] = 1.0;
 		cascades[0].view_proj = Mat4::from_translation(Vec3::Z);
+		assert_ne!(key, sun_key(&cascades, Vec3::Y));
+		cascades[0].view_proj = Mat4::IDENTITY;
+		cascades[0].casters = Mat4::from_translation(Vec3::X);
+		assert_ne!(key, sun_key(&cascades, Vec3::Y));
+		cascades[0].casters = Mat4::IDENTITY;
+		cascades[0].read[1][0] = 95;
 		assert_ne!(key, sun_key(&cascades, Vec3::Y));
 	}
 }

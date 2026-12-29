@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-// A group's record id: its area of documented.json
+// A group's record id: its area of documented.json, or a measured rule's test module
 export const groupId = (area) => `documented-${area}`;
+export const ruleGroupId = (module) => `measured-${module.replaceAll('_', '-')}`;
 
 // Every group's sources: the renderer and the scene code a recorded case runs through, its shaders, the crates that fetch and
 // decode what it draws, the recorded scenes with Studio's numbers, and the scenes' own list. Wide on purpose: a record that is out
@@ -26,7 +27,7 @@ export const SOURCES = [
 ];
 
 // The sources by record id, of whatever group asks (installed.mjs `loadInstalled`)
-export const sourcesOf = () => new Proxy({}, { get: (_, id) => (typeof id === 'string' && id.startsWith('documented-') ? SOURCES : undefined) });
+export const sourcesOf = () => new Proxy({}, { get: (_, id) => (typeof id === 'string' && /^(documented|measured)-/.test(id) ? SOURCES : undefined) });
 
 // The bytes this repository publishes of a file, where they differ from the checkout's (installed.mjs `publicText`); null: every file
 // is published as it is

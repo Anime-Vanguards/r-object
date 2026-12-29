@@ -2,8 +2,6 @@
 local SS = game:GetService("ServerStorage")
 local map = workspace:FindFirstChild("RObjectCapture")
 if map then map.Parent = SS end
-local RS = game:GetService("RunService")
-local Stats = game:GetService("Stats")
 local ok, err = pcall(function()
 	local function count(build)
 		P.reset()
@@ -44,4 +42,3 @@ local ok, err = pcall(function()
 end)
 if map then map.Parent = workspace end
 if not ok then table.insert(P.out, "ERROR " .. tostring(err)) end
-return table.concat(P.out, string.char(10))

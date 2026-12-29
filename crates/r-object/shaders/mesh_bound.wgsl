@@ -1,11 +1,5 @@
 // Per-draw @group(1) material bindings (legacy / non-bindless path).
 
-const MAT_COLOR: u32 = 0u;
-const MAT_NORMAL: u32 = 1u;
-const MAT_METALNESS: u32 = 2u;
-const MAT_ROUGHNESS: u32 = 3u;
-const MAT_EMISSIVE: u32 = 4u;
-
 @group(1) @binding(0) var color_map: texture_2d<f32>;
 @group(1) @binding(1) var normal_map: texture_2d<f32>;
 @group(1) @binding(2) var metalness_map: texture_2d<f32>;
@@ -54,6 +48,16 @@ fn mat_sample_grad(_inst: u32, slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2
 	}
 }
 
+fn mat_sample_bias(_inst: u32, slot: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
+	switch (slot) {
+		case 0u: { return textureSampleBias(color_map, material_sampler, uv, bias); }
+		case 1u: { return textureSampleBias(normal_map, material_sampler, uv, bias); }
+		case 2u: { return textureSampleBias(metalness_map, material_sampler, uv, bias); }
+		case 3u: { return textureSampleBias(roughness_map, material_sampler, uv, bias); }
+		default: { return textureSampleBias(emissive_map, material_sampler, uv, bias); }
+	}
+}
+
 fn mat_sample_own(_inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
 	return textureSampleGrad(color_map, own_sampler, uv, dx, dy);
 }
@@ -62,12 +66,12 @@ fn mat_sample_organic(_inst: u32, uv: vec2<f32>) -> f32 {
 	return textureSampleLevel(organic_noise, material_sampler, uv, 0.0).r;
 }
 
-fn mat_sample_surface_albedo(_inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
-	return textureSampleGrad(surface_albedo, material_sampler, uv, dx, dy).r;
+fn mat_sample_surface_albedo(_inst: u32, uv: vec2<f32>, bias: f32) -> f32 {
+	return textureSampleBias(surface_albedo, material_sampler, uv, bias).r;
 }
 
-fn mat_sample_surface_normal(_inst: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
-	return textureSampleGrad(surface_normal, material_sampler, uv, dx, dy);
+fn mat_sample_surface_normal(_inst: u32, uv: vec2<f32>, bias: f32) -> vec4<f32> {
+	return textureSampleBias(surface_normal, material_sampler, uv, bias);
 }
 
 fn mat_sample_detail_iso(_inst: u32, uv: vec2<f32>, layer: i32, level: f32) -> vec2<f32> {

@@ -14,8 +14,8 @@ local function series(label, build)
 	end
 	table.insert(P.out, string.format("%-34s %s", label, table.concat(row, " ")))
 end
-for _, t in { 0.05, 0.3, 0.5, 2 } do series("thickness " .. t, function() P.part({ Size = Vector3.new(200, 100, t), Position = Vector3.new(0, 5, 40) }) targets() end) end
+for _, t in { 0.05, 0.3, 0.5, 2 } do series("thickness " .. t, function() P.part({ Size = P.wall(t), Position = Vector3.new(0, 5, 40) }) targets() end) end
 for _, mat in { "Plastic", "Wood", "Foil", "Fabric", "Neon", "SmoothPlastic", "Concrete" } do
-	series("material " .. mat, function() P.part({ Size = Vector3.new(200, 100, 2), Position = Vector3.new(0, 5, 40), Material = Enum.Material[mat] }) targets() end)
+	series("material " .. mat, function() P.part({ Size = P.wall(2), Position = Vector3.new(0, 5, 40), Material = Enum.Material[mat] }) targets() end)
 end
 series("no wall", function() targets() end)

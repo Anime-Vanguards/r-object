@@ -3,7 +3,6 @@ local Stats = game:GetService("Stats")
 local SAS = game:GetService("SceneAnalysisService")
 local RS = game:GetService("RunService")
 local AssetService = game:GetService("AssetService")
-local HttpService = game:GetService("HttpService")
 local cam = workspace.CurrentCamera
 cam.CameraType = Enum.CameraType.Scriptable
 local P = {}
@@ -45,7 +44,6 @@ end
 function P.step(label, frames)
 	P.log(label, P.measure(frames))
 end
-P.templates = {}
 function P.mesh(id)
 	local t = P.templates[id]
 	if not t then
@@ -55,6 +53,11 @@ function P.mesh(id)
 	local m = t:Clone()
 	m.Anchored = true
 	return m
+end
+-- A wall `thickness` studs thick for a camera about 20 studs away: it covers most of the view and ends inside it. (A 200 x 100 one there
+-- hid nothing in Studio 0.742 whatever it was made of: notes/occlusion.md "Occluders")
+function P.wall(thickness)
+	return Vector3.new(40, 20, thickness)
 end
 function P.part(props, parent)
 	local p = Instance.new(props.ClassName or "Part")

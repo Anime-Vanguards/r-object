@@ -4,7 +4,7 @@
 //! (telephoto captures of every class on a 0.747 client, the same in Studio 0.749's edit view;
 //! notes/render.md "Constraints"). A disabled constraint, one without both attachments, and the classes
 //! a client draws nothing of (Universal, TorsionSpring, SlidingBall, Plane, NoCollision and the movers)
-//! draw nothing.
+//! draw nothing, and so does one that has an attachment in a ViewportFrame ([`in_a_frame`]).
 
 use glam::{Affine3A, Quat, Vec3};
 use rbx_dom_weak::Instance;
@@ -26,32 +26,62 @@ const RIGID_BALL: f32 = 0.2;
 const RIGID_ROD: f32 = 0.1;
 
 /// The classes a client draws pieces of
-const DRAWN: [&str; 8] = ["RopeConstraint", "RodConstraint", "SpringConstraint", "HingeConstraint", "BallSocketConstraint", "PrismaticConstraint", "CylindricalConstraint", "RigidConstraint"];
+pub(super) const DRAWN: [&str; 8] = ["RopeConstraint", "RodConstraint", "SpringConstraint", "HingeConstraint", "BallSocketConstraint", "PrismaticConstraint", "CylindricalConstraint", "RigidConstraint"];
 
 /// Whether `class` is a constraint subclass a Roblox client can ever draw pieces for.
-pub(super) fn is_drawn_class(class: &str) -> bool {
+#[doc(hidden)]
+pub fn is_drawn_class(class: &str) -> bool {
 	DRAWN.contains(&class)
 }
 
 /// Whether `part` is a constraint's piece ([`parts`]: its class the constraint's). A client lights them as
 /// SmoothPlastic without its specular, and they neither cast nor take ambient occlusion
 /// (render::Renderer::prepare_part, mesh.wgsl SHADING_ADORN).
-pub(crate) fn is_piece(part: &Part) -> bool {
+#[doc(hidden)]
+pub fn is_piece(part: &Part) -> bool {
 	DRAWN.contains(&part.class.as_str())
 }
 
+/// Whether `referent` lies in a ViewportFrame, not counting one that is all its file holds, whose content shows as the world's.
+/// A client draws no constraint with an attachment there, neither in the place's world nor in the frame, whichever of the two holds
+/// the constraint (parity-inbox-154 "frames"; notes/render.md "Constraints").
+fn in_a_frame(document: &Document, referent: Ref) -> bool {
+	let mut current = document.dom.get_by_ref(referent);
+	while let Some(instance) = current {
+		if instance.class == "ViewportFrame" && super::extract::walk_stops(document, instance.referent(), instance.class.as_str()) {
+			return true;
+		}
+		current = document.dom.get_by_ref(instance.parent());
+	}
+	false
+}
+
 /// The pieces a client draws of the constraint `instance` (none when it draws none).
-pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Part> {
-	let class = instance.class.as_str();
-	if !DRAWN.contains(&class) || !props::bool(instance, "Visible", false) || !props::bool(instance, "Enabled", true) {
+#[doc(hidden)]
+pub fn parts(document: &Document, referent: Ref, instance: &Instance) -> Vec<Part> {
+	if !shows(instance) {
 		return Vec::new();
 	}
-	let attachment = |name: &str| props::reference(instance, name).and_then(|target| Some((target, super::beams::world_cframe(document, target)?)));
+	pieces(document, instance, Some(&document.path_of(referent))).parts
+}
+
+/// How many [`parts`] has, told without making them.
+#[doc(hidden)]
+pub fn count(document: &Document, instance: &Instance) -> usize {
+	if shows(instance) { pieces(document, instance, None).count } else { 0 }
+}
+
+fn shows(instance: &Instance) -> bool {
+	DRAWN.contains(&instance.class.as_str()) && props::bool(instance, "Visible", false) && props::bool(instance, "Enabled", true)
+}
+
+fn pieces<'a>(document: &Document, instance: &'a Instance, path: Option<&'a str>) -> Pieces<'a> {
+	let class = instance.class.as_str();
+	let mut pieces = Pieces { path, class, color: props::color(instance, "Color", Vec3::ONE), count: 0, parts: Vec::new() };
+	let attachment = |name: &str| props::reference(instance, name).filter(|&target| !in_a_frame(document, target)).and_then(|target| Some((target, super::beams::world_cframe(document, target)?)));
 	let (Some((ref0, a0)), Some((ref1, a1))) = (attachment("Attachment0"), attachment("Attachment1")) else {
-		return Vec::new();
+		return pieces;
 	};
-	let path = document.path_of(referent);
-	let mut pieces = Pieces { path: &path, class, color: props::color(instance, "Color", Vec3::ONE), parts: Vec::new() };
 	let (p0, p1) = (Vec3::from(a0.translation), Vec3::from(a1.translation));
 	match class {
 		"RopeConstraint" => pieces.tube(&rope(p0, p1, props::f32(instance, "Length", 5.0)), props::f32(instance, "Thickness", 0.1)),
@@ -99,13 +129,14 @@ pub(super) fn parts(document: &Document, referent: Ref, instance: &Instance) -> 
 		}
 		_ => {}
 	}
-	pieces.parts
+	pieces
 }
 
 /// A rope's curve from `p0` to `p1`: when `length` is longer than the distance between them, the catenary of
 /// that length hanging under gravity (-Y) in the upright plane through them, evenly along it; else the
 /// straight line (a client draws a rope shorter than the distance straight too).
-fn rope(p0: Vec3, p1: Vec3, length: f32) -> Vec<Vec3> {
+#[doc(hidden)]
+pub fn rope(p0: Vec3, p1: Vec3, length: f32) -> Vec<Vec3> {
 	let d = p1 - p0;
 	if length.is_nan() || length <= d.length() * 1.0001 {
 		return vec![p0, p1];
@@ -148,7 +179,8 @@ fn rope(p0: Vec3, p1: Vec3, length: f32) -> Vec<Vec3> {
 /// A spring's coil: `coils` turns of `radius` about the line from attachment 0 (`a0`, its world CFrame) to
 /// `p1`, starting on the side of attachment 0's up axis (its X axis when the up axis lies along the line)
 /// and turning from there toward up × along.
-fn spring(a0: Affine3A, p1: Vec3, radius: f32, coils: f32) -> Vec<Vec3> {
+#[doc(hidden)]
+pub fn spring(a0: Affine3A, p1: Vec3, radius: f32, coils: f32) -> Vec<Vec3> {
 	let p0 = Vec3::from(a0.translation);
 	let along = p1 - p0;
 	let length = along.length();
@@ -170,11 +202,19 @@ fn spring(a0: Affine3A, p1: Vec3, radius: f32, coils: f32) -> Vec<Vec3> {
 		.collect()
 }
 
-struct Pieces<'a> {
-	path: &'a str,
-	class: &'a str,
-	color: Vec3,
-	parts: Vec<Part>,
+#[doc(hidden)]
+pub struct Pieces<'a> {
+	/// `None`: the pieces are counted alone.
+	#[doc(hidden)]
+	pub path: Option<&'a str>,
+	#[doc(hidden)]
+	pub class: &'a str,
+	#[doc(hidden)]
+	pub color: Vec3,
+	#[doc(hidden)]
+	pub count: usize,
+	#[doc(hidden)]
+	pub parts: Vec<Part>,
 }
 
 impl Pieces<'_> {
@@ -182,14 +222,17 @@ impl Pieces<'_> {
 		if !size.is_finite() || size.min_element() <= 0.0 || !cframe.is_finite() {
 			return;
 		}
+		self.count += 1;
+		let Some(path) = self.path else { return };
 		self.parts.push(Part {
-			path: self.path.to_string(),
+			path: path.to_string(),
 			class: self.class.to_string(),
 			cframe,
 			size,
 			geometry,
 			color: self.color,
 			material: SMOOTH_PLASTIC,
+			own_material: None,
 			material_variant: String::new(),
 			transparency: 0.0,
 			reflectance: 0.0,
@@ -205,6 +248,8 @@ impl Pieces<'_> {
 			body_part: None,
 			composite: None,
 			in_character: false,
+			blends_opaque: false,
+			ripples: None,
 			seed: super::part_seed(Vec3::from(cframe.translation), size),
 			collision: None,
 			adorned: None,
@@ -234,7 +279,8 @@ impl Pieces<'_> {
 	/// gently each rod reaches past the bend by r tan(turn / 2), so the two rods' outer edges meet on the bend's
 	/// outside (flush, they left a hairline wedge there that showed the wall through a thick rope; inside the bend
 	/// the longer end stays within its neighbour).
-	fn tube(&mut self, points: &[Vec3], diameter: f32) {
+	#[doc(hidden)]
+	pub fn tube(&mut self, points: &[Vec3], diameter: f32) {
 		let turn = |i: usize| {
 			let into = i.checked_sub(1).and_then(|before| (points[i] - points[before]).try_normalize());
 			let out = points.get(i + 1).and_then(|after| (*after - points[i]).try_normalize());
@@ -256,133 +302,3 @@ impl Pieces<'_> {
 	}
 }
 
-#[cfg(test)]
-mod tests {
-	use glam::{Affine3A, Vec3};
-	use rbx_dom_weak::InstanceBuilder;
-	use rbx_dom_weak::types::{BrickColor, Variant};
-
-	use super::{rope, spring};
-	use crate::scene::Geometry;
-	use crate::scene::build::{ModelBuilder, PartSpec, cframe};
-
-	fn close(a: Vec3, b: Vec3) -> bool {
-		(a - b).length() < 2e-3
-	}
-
-	/// Over a gentle bend two rods' end faces meet at the bend's outside (a thick rope showed the wall through
-	/// a hairline wedge there when they ended flush at the bend)
-	#[test]
-	fn a_tube_has_no_gap_outside_a_gentle_bend() {
-		let turn = 0.08f32;
-		let points = [Vec3::new(-1.0, 0.0, 0.0), Vec3::ZERO, Vec3::new(turn.cos(), -turn.sin(), 0.0)];
-		let path = String::new();
-		let mut pieces = super::Pieces { path: &path, class: "RopeConstraint", color: Vec3::ONE, parts: Vec::new() };
-		pieces.tube(&points, 0.3);
-		assert_eq!(pieces.parts.len(), 2, "no ball at a turn under BEND_BALL");
-		// the outer edge (+Y, the bend turns down) of the first rod's far face and of the second's near face
-		let edge = |part: &crate::scene::Part, end: f32| part.cframe.transform_point3(Vec3::new(end * 0.5 * part.size.x, 0.5 * part.size.y, 0.0));
-		let (first, second) = (&pieces.parts[0], &pieces.parts[1]);
-		let (a, b) = (edge(first, 1.0), edge(second, -1.0));
-		assert!((a - b).length() < 1e-5, "{a} {b}");
-		// and the inner edge of each longer end stays inside the other rod
-		let inner = first.cframe.transform_point3(Vec3::new(0.5 * first.size.x, -0.5 * first.size.y, 0.0));
-		let axis = Vec3::new(turn.cos(), -turn.sin(), 0.0);
-		assert!(inner.cross(axis).length() < 0.15, "{inner}");
-	}
-
-	/// constraint-visuals ms-rope: 3 apart, Length 5: sags 1.811 at its middle (the catenary's 1.813)
-	#[test]
-	fn ropes_hang_as_catenaries() {
-		let points = rope(Vec3::new(-1.5, 0.0, 0.0), Vec3::new(1.5, 0.0, 0.0), 5.0);
-		assert!(close(points[0], Vec3::new(-1.5, 0.0, 0.0)) && close(*points.last().unwrap(), Vec3::new(1.5, 0.0, 0.0)));
-		let lowest = points.iter().map(|p| p.y).fold(f32::MAX, f32::min);
-		assert!((lowest + 1.813).abs() < 0.01, "{lowest}");
-		let length: f32 = points.windows(2).map(|pair| (pair[1] - pair[0]).length()).sum();
-		assert!((length - 5.0).abs() < 0.01, "{length}");
-		// ms-rope-rise: the far end 1.5 higher, lowest 1.04 below the near one, nearer it
-		let points = rope(Vec3::new(-1.5, 0.0, 0.0), Vec3::new(1.5, 1.5, 0.0), 5.0);
-		assert!(close(*points.last().unwrap(), Vec3::new(1.5, 1.5, 0.0)));
-		let low = points.iter().copied().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-		assert!((low.y + 1.048).abs() < 0.02 && low.x < 0.0, "{low}");
-		// no longer than the distance (ms-rope-taut, ms-rope-short): straight
-		assert_eq!(rope(Vec3::ZERO, Vec3::X * 3.0, 3.0), [Vec3::ZERO, Vec3::X * 3.0]);
-		assert_eq!(rope(Vec3::ZERO, Vec3::X * 3.0, 2.0), [Vec3::ZERO, Vec3::X * 3.0]);
-		// straight up and down: folded below the lower end
-		assert_eq!(rope(Vec3::ZERO, Vec3::Y * 2.0, 4.0), [Vec3::ZERO, Vec3::new(0.0, -1.0, 0.0), Vec3::Y * 2.0]);
-	}
-
-	/// ms-spring, ms-spring-turned, ms-spring-a0up: the coil starts on attachment 0's up side (its X axis when up
-	/// lies along the spring) and turns toward up × along
-	#[test]
-	fn springs_coil_from_attachment_zero() {
-		let coil = spring(Affine3A::from_translation(Vec3::new(-1.5, 0.0, 0.0)), Vec3::new(1.5, 0.0, 0.0), 0.4, 3.0);
-		assert!(close(coil[0], Vec3::new(-1.5, 0.4, 0.0)));
-		assert!(close(*coil.last().unwrap(), Vec3::new(1.5, 0.4, 0.0)));
-		// a quarter turn in: toward -Z
-		assert!(close(coil[coil.len() / 12], Vec3::new(-1.25, 0.0, -0.4)), "{}", coil[coil.len() / 12]);
-		let turned = Affine3A::from_rotation_translation(glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2), Vec3::new(-1.5, 0.0, 0.0));
-		assert!(close(spring(turned, Vec3::new(1.5, 0.0, 0.0), 1.0, 2.5)[0], Vec3::new(-1.5, 0.0, 1.0)));
-		let up = Affine3A::from_rotation_translation(glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(-1.5, 0.0, 0.0));
-		assert!(close(spring(up, Vec3::new(1.5, 0.0, 0.0), 0.8, 2.0)[0], Vec3::new(-1.5, 0.8, 0.0)));
-	}
-
-	fn scene_of(class: &str, properties: &[(&str, Variant)], a1_turn: Affine3A) -> crate::scene::Scene {
-		let mut model = ModelBuilder::new("Rig");
-		let a = model.part(&PartSpec { name: "A".into(), cframe: Affine3A::from_translation(Vec3::new(-2.0, 0.0, 0.0)), size: Vec3::ONE, ..Default::default() });
-		let b = model.part(&PartSpec { name: "B".into(), cframe: Affine3A::from_translation(Vec3::new(2.0, 0.0, 0.0)), size: Vec3::ONE, ..Default::default() });
-		let at = |x: f32, turn: Affine3A| cframe(Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)) * turn);
-		let a0 = model.child(a, InstanceBuilder::new("Attachment").with_name("A0").with_property("CFrame", at(0.5, Affine3A::IDENTITY)));
-		let a1 = model.child(b, InstanceBuilder::new("Attachment").with_name("A1").with_property("CFrame", at(-0.5, a1_turn)));
-		let mut constraint = InstanceBuilder::new(class).with_property("Attachment0", Variant::Ref(a0)).with_property("Attachment1", Variant::Ref(a1));
-		for (name, value) in properties {
-			constraint = constraint.with_property(*name, value.clone());
-		}
-		model.child(a, constraint);
-		crate::scene::extract::extract(&model.into_document())
-	}
-
-	fn pieces(scene: &crate::scene::Scene) -> Vec<&crate::scene::Part> {
-		scene.parts.iter().map(|part| part.as_ref()).filter(|part| part.referent.is_none()).collect()
-	}
-
-	#[test]
-	fn hinges_draw_a_cylinder_on_each_attachment() {
-		let visible = ("Visible", Variant::Bool(true));
-		let scene = scene_of("HingeConstraint", &[visible.clone(), ("Radius", Variant::Float32(0.5))], Affine3A::IDENTITY);
-		let drawn = pieces(&scene);
-		assert_eq!(drawn.len(), 2);
-		assert_eq!((&drawn[0].geometry, drawn[0].size, Vec3::from(drawn[0].cframe.translation)), (&Geometry::Cylinder, Vec3::new(2.0, 1.0, 1.0), Vec3::new(-1.5, 0.0, 0.0)));
-		assert!(close(drawn[1].size, Vec3::new(1.6, 0.8, 0.8)) && close(drawn[1].cframe.translation.into(), Vec3::new(1.5, 0.0, 0.0)));
-		// New Yeller, no shadow
-		assert!(close(drawn[0].color, Vec3::new(1.0, 1.0, 0.0)) && !drawn[0].cast_shadow);
-		// not Visible, disabled, or without an attachment: nothing
-		assert!(pieces(&scene_of("HingeConstraint", &[], Affine3A::IDENTITY)).is_empty());
-		assert!(pieces(&scene_of("HingeConstraint", &[visible.clone(), ("Enabled", Variant::Bool(false))], Affine3A::IDENTITY)).is_empty());
-		assert!(pieces(&scene_of("HingeConstraint", &[visible.clone(), ("Attachment1", Variant::Ref(rbx_dom_weak::types::Ref::none()))], Affine3A::IDENTITY)).is_empty());
-		// classes a client draws nothing of
-		for class in ["UniversalConstraint", "TorsionSpringConstraint", "PlaneConstraint", "AlignPosition"] {
-			assert!(pieces(&scene_of(class, std::slice::from_ref(&visible), Affine3A::IDENTITY)).is_empty(), "{class}");
-		}
-	}
-
-	#[test]
-	fn ropes_rods_and_springs_draw_tubes_in_their_colour() {
-		let visible = ("Visible", Variant::Bool(true));
-		let red = ("Color", Variant::BrickColor(BrickColor::ReallyRed));
-		let rod = scene_of("RodConstraint", &[visible.clone(), red.clone(), ("Thickness", Variant::Float32(0.3))], Affine3A::IDENTITY);
-		let drawn = pieces(&rod);
-		assert_eq!(drawn.len(), 1);
-		assert!(close(drawn[0].size, Vec3::new(3.0, 0.3, 0.3)) && close(drawn[0].color, Vec3::new(1.0, 0.0, 0.0)));
-		let rope = scene_of("RopeConstraint", &[visible.clone(), ("Length", Variant::Float32(5.0))], Affine3A::IDENTITY);
-		let drawn = pieces(&rope);
-		assert!(drawn.len() >= 40 && drawn.iter().all(|part| part.size.y == 0.1 && !part.cast_shadow));
-		// Earth orange
-		assert!(close(drawn[0].color, Vec3::new(98.0, 71.0, 50.0) / 255.0));
-		let coil = scene_of("SpringConstraint", std::slice::from_ref(&visible), Affine3A::IDENTITY);
-		assert!(pieces(&coil).len() > 72);
-		// the cylindrical's rod runs along attachment 0's X axis as far as attachment 1 lies along it
-		let cylindrical = scene_of("CylindricalConstraint", std::slice::from_ref(&visible), Affine3A::IDENTITY);
-		assert!(close(pieces(&cylindrical)[0].size, Vec3::new(3.0, 0.15, 0.15)));
-	}
-}

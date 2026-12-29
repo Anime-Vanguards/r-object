@@ -1,0 +1,617 @@
+	use super::*;
+	use crate::render::camera::Camera;
+	use crate::scene::Scene;
+	use crate::scene::build::{ModelBuilder, PartSpec};
+	use glam::{Affine3A, Vec3};
+	use r_object_image::PixelFormat;
+	use rbx_dom_weak::InstanceBuilder;
+	use rbx_dom_weak::types::{ContentId, Enum, Vector3};
+
+	/// Views in which a picture a stud wide stands this large on these parts, by index.
+	fn parts(parts: impl IntoIterator<Item = (usize, f32)>) -> Seen {
+		let sight = |(index, pixels)| (index, Sight { pixels, size: Vec3::ONE, spans: Some(1.0) });
+		Seen { parts: parts.into_iter().map(sight).collect(), ..Default::default() }
+	}
+
+	/// A view that shows all of `scene`'s effects, from as near as can be.
+	fn effects(scene: &Scene) -> Seen {
+		Seen { effects: scene.particles.iter().map(|emitter| (emitter.path.clone(), f32::INFINITY)).collect(), ..Default::default() }
+	}
+
+	/// The bytes a client has of one image of 1,024 x 1,024 on a part, seen as `seen` says.
+	fn image_bytes(scene: &Scene, has_alpha: bool, seen: &Seen) -> u64 {
+		let mut memory = MemoryCollector::default();
+		memory.add_seen(0.0, scene, seen);
+		let key = memory.sets[0].0.maps[0].clone().unwrap();
+		let info = TextureInfo { source: TextureSource::Upload, width: 1024, height: 1024, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha, file_bytes: 0 };
+		client_textures(&memory.sets, 1_398_128, &TextureInfos::from([(key, Some(info))])).seen_bytes
+	}
+
+	/// A part of 4 x 1 x 2 studs with one image as a Decal on it, or tiled.
+	fn pictured(class: &str) -> Scene {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { name: "Host".into(), ..Default::default() });
+		model.child(host, InstanceBuilder::new(class).with_property("Texture", ContentId::from("rbxassetid://1")));
+		crate::scene::extract::extract(&model.into_document())
+	}
+
+	fn write_png(path: &std::path::Path, width: u32, height: u32, rgba: bool) -> u64 {
+		let file = std::fs::File::create(path).unwrap();
+		let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), width, height);
+		encoder.set_color(if rgba { png::ColorType::Rgba } else { png::ColorType::Rgb });
+		encoder.set_depth(png::BitDepth::Eight);
+		let mut writer = encoder.write_header().unwrap();
+		let pixel: &[u8] = if rgba { &[180, 90, 220, 128] } else { &[180, 90, 220] };
+		let mut data = Vec::with_capacity(width as usize * height as usize * pixel.len());
+		for _ in 0..(width * height) {
+			data.extend_from_slice(pixel);
+		}
+		writer.write_image_data(&data).unwrap();
+		drop(writer);
+		std::fs::metadata(path).unwrap().len()
+	}
+
+	/// A PNG with alpha is measured by its rows as it is by its whole image, and one that ends early is no image either way.
+	#[test]
+	fn a_png_is_measured_by_its_rows() {
+		let path = std::env::temp_dir().join(format!("r-object-png-size-{}.png", std::process::id()));
+		write_png(&path, 96, 40, true);
+		let bytes = std::fs::read(&path).unwrap();
+		std::fs::remove_file(&path).unwrap();
+		let origin = r_object_image::Origin::File;
+		let whole = origin.decode(&bytes).unwrap();
+		assert_eq!(super::png_size(origin, &bytes), Some((whole.width, whole.height, whole.has_alpha)));
+		let short = &bytes[..bytes.len() / 2];
+		assert!(super::png_size(origin, short).is_none() && origin.decode(short).is_err());
+	}
+
+	fn write_dds_dxt1(path: &std::path::Path, width: u32, height: u32) -> u64 {
+		let mut header = vec![0u8; 128];
+		header[0..4].copy_from_slice(b"DDS ");
+		let put = |buf: &mut [u8], off: usize, v: u32| buf[4 + off..8 + off].copy_from_slice(&v.to_le_bytes());
+		put(&mut header, 0, 124);
+		put(&mut header, 4, 0x000A_1007);
+		put(&mut header, 8, height);
+		put(&mut header, 12, width);
+		let blocks = width.div_ceil(4) * height.div_ceil(4);
+		put(&mut header, 16, blocks * 8);
+		put(&mut header, 24, 1);
+		put(&mut header, 72, 32);
+		put(&mut header, 76, 0x4);
+		header[4 + 80..4 + 84].copy_from_slice(b"DXT1");
+		put(&mut header, 104, 0x1000);
+		header.extend(std::iter::repeat_n(0u8, (blocks * 8) as usize));
+		std::fs::write(path, &header).unwrap();
+		header.len() as u64
+	}
+
+	#[test]
+	fn deduplicates_meshes_and_textures_and_matches_closed_form_bytes() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+
+		let mesh_path = dir.join("quad4.mesh");
+		let mesh_text = concat!(
+			"version 1.01\n4\n",
+			"[-1,0,-1][0,1,0][0,0,0][1,0,-1][0,1,0][1,0,0][1,0,1][0,1,0][0,1,0]",
+			"[-1,0,-1][0,1,0][0,0,0][1,0,1][0,1,0][1,0,0][-1,0,1][0,1,0][0,1,0]",
+			"[-1,1,-1][0,1,0][0,0,0][1,1,-1][0,1,0][1,0,0][1,1,1][0,1,0][0,1,0]",
+			"[-1,1,-1][0,1,0][0,0,0][1,1,1][0,1,0][1,0,0][-1,1,1][0,1,0][0,1,0]\n"
+		);
+		std::fs::write(&mesh_path, mesh_text).unwrap();
+		let mesh_file_bytes = mesh_text.len() as u64;
+
+		let tex_rgb = dir.join("rgb64.png");
+		let tex_rgba = dir.join("rgba128x64.png");
+		let tex_dds = dir.join("dxt32.dds");
+		let rgb_bytes = write_png(&tex_rgb, 64, 64, false);
+		let rgba_bytes = write_png(&tex_rgba, 128, 64, true);
+		let dds_bytes = write_dds_dxt1(&tex_dds, 32, 32);
+
+		let uri = |p: &std::path::Path| format!("file://{}", p.to_string_lossy().replace('\\', "/"));
+		let mut model = ModelBuilder::new("Mem");
+		let mp1 = model.child(
+			model.model,
+			InstanceBuilder::new("MeshPart")
+				.with_name("A")
+				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+				.with_property("InitialSize", Vector3::new(2.0, 1.0, 2.0))
+				.with_property("MeshId", ContentId::from(uri(&mesh_path)))
+				.with_property("TextureID", ContentId::from(uri(&tex_rgb)))
+				.with_property("CFrame", crate::scene::build::cframe(Affine3A::IDENTITY)),
+		);
+		let mp2 = model.child(
+			model.model,
+			InstanceBuilder::new("MeshPart")
+				.with_name("B")
+				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+				.with_property("InitialSize", Vector3::new(2.0, 1.0, 2.0))
+				.with_property("MeshId", ContentId::from(uri(&mesh_path)))
+				.with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::X * 4.0))),
+		);
+		model.child(mp2, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(uri(&tex_rgb))).with_property("Face", Enum::from_u32(1)));
+		model.child(mp1, InstanceBuilder::new("Texture").with_property("Texture", ContentId::from(uri(&tex_dds))).with_property("Face", Enum::from_u32(5)));
+		let host = model.part(&PartSpec { name: "Host".into(), transparency: 1.0, ..Default::default() });
+		model.child(host, InstanceBuilder::new("ParticleEmitter").with_property("Texture", ContentId::from(uri(&tex_rgba))).with_property("Rate", 10.0f32));
+
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let meshes = Meshes::load(&scene.parts, &assets);
+		let report = measure(&scene, &meshes, &assets);
+
+		assert_eq!(report.basis.texture_mobile_astc_bytes.basis, "unrecorded");
+		assert!(report.basis.texture_mobile_astc_bytes.settle_with.is_some());
+
+		assert_eq!(report.meshes.unique, 1);
+		assert_eq!(report.meshes.instances, 2);
+		assert_eq!(report.meshes.file_bytes, mesh_file_bytes);
+		// (12 vertices and 12 indices)
+		assert_eq!((report.meshes.gpu_bytes, report.meshes.spare_bytes), (2_464, 528));
+
+		assert_eq!(report.textures.unique, 3);
+		assert_eq!(report.textures.references, 4);
+		assert_eq!(report.textures.file_bytes, rgb_bytes + rgba_bytes + dds_bytes);
+		assert_eq!(report.textures.rgba8_base_bytes, 64 * 64 * 4 + 128 * 64 * 4 + 32 * 32 * 4);
+		assert_eq!(report.textures.rgba8_mip_bytes, 21_844 + 43_692 + 5_460);
+		assert_eq!(report.textures.desktop_bc_mip_bytes, 2_744 + 10_960 + 696);
+		assert_eq!(report.textures.mobile_etc2_mip_bytes, 2_744 + 10_960 + 696);
+		assert_eq!(report.total_gpu_bytes.rgba8, 2_464 + 528 + 21_844 + 43_692 + 5_460);
+		assert_eq!(report.total_gpu_bytes.desktop_bc, 2_464 + 528 + 2_744 + 10_960 + 696);
+		assert_eq!(report.total_gpu_bytes.mobile_etc2, 2_464 + 528 + 2_744 + 10_960 + 696);
+		assert!(report.textures.top.iter().all(|e| e.desktop_bc_format != "bc7"));
+		assert!(report.textures.top.iter().any(|e| e.has_alpha && e.desktop_bc_format == "bc3"));
+
+		let json = serde_json::to_value(&report).unwrap();
+		assert_eq!(json["kind"], "upper-bound-estimate");
+		assert_eq!(json["textures"]["mobileEtc2MipBytes"], 2_744 + 10_960 + 696);
+		assert_eq!(json["totalGpuBytes"]["mobileEtc2"], 2_464 + 528 + 2_744 + 10_960 + 696);
+		assert!(json["textures"].get("mobileAstc4x4MipBytes").is_none());
+		assert!(json["textures"].get("mobileAstc6x6MipBytes").is_none());
+		assert!(json["totalGpuBytes"].get("mobileAstc4x4").is_none());
+		assert!(json["totalGpuBytes"].get("mobileAstc6x6").is_none());
+
+		assert!(!report.partial);
+		assert_eq!(report.missing.assets, 0);
+		assert_eq!(report.missing.uncounted_bytes, None);
+		assert_eq!(report.meshes.loaded, 1);
+		assert_eq!(report.textures.loaded, 3);
+		assert_eq!(report.textures.sources.local.count, 3);
+		assert_eq!(report.textures.sources.local.desktop_bc_mip_bytes, report.textures.desktop_bc_mip_bytes);
+		assert!(!report.textures.file_bytes_partial);
+		let phone_line = summary_line(&report, true);
+		let desktop_line = summary_line(&report, false);
+		assert!(phone_line.contains("upper-bound estimate") && !phone_line.contains("PARTIAL") && phone_line.contains("0 missing") && phone_line.contains("ETC2") && phone_line.contains("no ASTC") && !phone_line.contains("ASTC4x4"));
+		assert!(desktop_line.contains("upper-bound estimate") && !desktop_line.contains("PARTIAL") && desktop_line.contains("0 missing") && desktop_line.contains("BC1/BC3") && !desktop_line.contains("ASTC") && !desktop_line.to_ascii_lowercase().contains("phone"));
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn a_particles_detail_and_warp_textures_count_beside_its_texture() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-layers-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let (texture, detail, warp) = (dir.join("texture.png"), dir.join("detail.png"), dir.join("warp.png"));
+		let bytes = write_png(&texture, 64, 64, true) + write_png(&detail, 32, 32, true) + write_png(&warp, 16, 16, false);
+
+		let uri = |p: &std::path::Path| format!("file://{}", p.to_string_lossy().replace('\\', "/"));
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { name: "Host".into(), transparency: 1.0, ..Default::default() });
+		model.child(
+			host,
+			InstanceBuilder::new("ParticleEmitter")
+				.with_property("Texture", ContentId::from(uri(&texture)))
+				.with_property("DetailEnabled", true)
+				.with_property("DetailContent", ContentId::from(uri(&detail)))
+				.with_property("WarpEnabled", true)
+				.with_property("WarpContent", ContentId::from(uri(&warp))),
+		);
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		scene.particles[0].enabled = false;
+		let report = measure_seen(&scene, &Meshes::load(&scene.parts, &assets), &assets, &effects(&scene));
+
+		assert!(report.client.is_none(), "no texture needed by the idle emitter");
+		assert_eq!(report.textures.unique, 3, "the texture, its detail and its warp: {:?}", report.textures.top);
+		assert_eq!(report.textures.file_bytes, bytes);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn missing_assets_and_upload_provenance_are_reported_explicitly() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-missing-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let cache_dir = dir.join("cache");
+		std::fs::create_dir_all(&cache_dir).unwrap();
+
+		// Asset 1001: a cached upload
+		let upload_png = dir.join("u1001.png");
+		write_png(&upload_png, 32, 32, false);
+		std::fs::write(crate::render::fixture_state::cached_file(&cache_dir, "rbxassetid://1001", "bin"), std::fs::read(&upload_png).unwrap()).unwrap();
+
+		let mut model = ModelBuilder::new("Partial");
+		// Missing mesh + missing texture 9999
+		model.child(
+			model.model,
+			InstanceBuilder::new("MeshPart")
+				.with_name("Broken")
+				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+				.with_property("InitialSize", Vector3::new(2.0, 2.0, 2.0))
+				.with_property("MeshId", ContentId::from("rbxassetid://8888"))
+				.with_property("TextureID", ContentId::from("rbxassetid://9999"))
+				.with_property("CFrame", crate::scene::build::cframe(Affine3A::IDENTITY)),
+		);
+		let p = model.part(&PartSpec { name: "Holder".into(), ..Default::default() });
+		model.child(p, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://1001")).with_property("Face", Enum::from_u32(1)));
+
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&cache_dir) });
+		let meshes = Meshes::load(&scene.parts, &assets);
+		let report = measure(&scene, &meshes, &assets);
+
+		assert!(report.partial);
+		assert!(report.total_gpu_bytes.partial);
+		assert_eq!(report.total_gpu_bytes.uncounted_assets, 2);
+		assert_eq!(report.meshes.missing, 1);
+		assert_eq!(report.meshes.loaded, 0);
+		assert_eq!(report.meshes.missing_instances, 1);
+		assert_eq!(report.missing.mesh_ids, vec!["rbxassetid://8888"]);
+		assert_eq!(report.textures.unique, 2);
+		assert_eq!(report.textures.loaded, 1);
+		assert_eq!(report.textures.missing, 1);
+		assert_eq!(report.textures.missing_references, 1);
+		assert!(report.textures.file_bytes_partial);
+		assert_eq!(report.missing.texture_ids, vec!["rbxassetid://9999"]);
+		assert!(report.missing.uncounted_bytes.as_deref().is_some_and(|s| s.contains("1 missing meshes") && s.contains("1 missing textures")));
+		assert_eq!(report.textures.sources.upload.count, 1);
+		let line = summary_line(&report, false);
+		assert!(line.contains("PARTIAL upper-bound estimate"), "{line}");
+		assert!(line.contains("1 missing — bytes uncounted"), "{line}");
+		assert!(line.contains("1 uploads"), "{line}");
+		assert!(line.contains("PARTIAL total est GPU upper bound"), "{line}");
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn normal_map_upload_is_priced_as_bc3_not_bc1() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-normal-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+
+		let color_png = dir.join("color64.png");
+		let normal_png = dir.join("normal64.png");
+		write_png(&color_png, 64, 64, false);
+		write_png(&normal_png, 64, 64, false);
+		let uri = |p: &std::path::Path| format!("file://{}", p.to_string_lossy().replace('\\', "/"));
+
+		let mut model = ModelBuilder::new("Norm");
+		let part = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
+		model.child(
+			part,
+			InstanceBuilder::new("SurfaceAppearance")
+				.with_property("ColorMap", ContentId::from(uri(&color_png)))
+				.with_property("NormalMap", ContentId::from(uri(&normal_png))),
+		);
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let meshes = Meshes::load(&scene.parts, &assets);
+		let report = measure(&scene, &meshes, &assets);
+
+		assert_eq!(report.textures.unique, 2);
+		assert_eq!(report.textures.missing, 0);
+		let color = report.textures.top.iter().find(|e| e.id.contains("color64.png")).expect("color entry");
+		let normal = report.textures.top.iter().find(|e| e.id.contains("normal64.png")).expect("normal entry");
+		assert_eq!(color.desktop_bc_format, "bc1");
+		assert_eq!(color.desktop_bc_mip_bytes, 2_744);
+		assert_eq!(normal.desktop_bc_format, "bc3");
+		assert_eq!(normal.desktop_bc_mip_bytes, 5_488);
+		assert_eq!(report.textures.desktop_bc_mip_bytes, 2_744 + 5_488);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// Decal.ResampleMode: "Pixelated mode uses uncompressed texture assets to avoid compression artifacts. At the same resolution, these
+	/// textures can use more memory than compressed textures in the default mode." A Pixelated decal's image and its PBR maps are priced
+	/// as RGBA8; the same image on a Default decal as BC1.
+	#[test]
+	fn pixelated_decal_maps_are_priced_uncompressed() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-pixelated-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let uri = |name: &str| {
+			let path = dir.join(name);
+			write_png(&path, 64, 64, false);
+			format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+		};
+		let (sharp, smooth, roughness) = (uri("sharp.png"), uri("smooth.png"), uri("roughness.png"));
+		let mut model = ModelBuilder::new("Pixels");
+		let part = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
+		model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(sharp.as_str())).with_property("RoughnessMap", ContentId::from(roughness.as_str())).with_property("ResampleMode", Enum::from_u32(1)));
+		model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(smooth.as_str())).with_property("Face", Enum::from_u32(1)));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let report = measure(&scene, &Meshes::load(&scene.parts, &assets), &assets);
+		let entry = |name: &str| report.textures.top.iter().find(|e| e.id.contains(name)).unwrap_or_else(|| panic!("{name}: {:?}", report.textures.top.iter().map(|e| &e.id).collect::<Vec<_>>()));
+		for name in ["sharp.png", "roughness.png"] {
+			assert_eq!((entry(name).desktop_bc_format, entry(name).mobile_etc2_format), ("rgba8", "rgba8"), "{name}");
+			assert_eq!(entry(name).desktop_bc_mip_bytes, entry(name).rgba8_mip_bytes, "{name}");
+		}
+		assert_eq!(entry("smooth.png").desktop_bc_format, "bc1");
+		assert_eq!(entry("smooth.png").desktop_bc_mip_bytes, 2_744);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// The maps of a texture pack count for a Decal that has nothing else, and uncompressed for a Pixelated Decal or SurfaceAppearance.
+	#[test]
+	fn a_packs_maps_are_priced_as_what_draws_them_reads_them() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-pack-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let uri = |path: &std::path::Path| format!("file://{}", path.to_string_lossy().replace('\\', "/"));
+		let pack = |name: &str| {
+			let (map, pack) = (dir.join(format!("{name}.png")), dir.join(format!("{name}.xml")));
+			write_png(&map, 64, 64, false);
+			std::fs::write(&pack, format!("<roblox><texturepack_version>1</texturepack_version><color>{}</color></roblox>", uri(&map))).unwrap();
+			uri(&pack)
+		};
+		let mut model = ModelBuilder::new("Packs");
+		let part = model.part(&PartSpec { name: "Block".into(), class: "MeshPart", ..Default::default() });
+		for (class, name, pixelated) in [("Decal", "decal", 0), ("Decal", "sharp-decal", 1), ("SurfaceAppearance", "sharp-appearance", 1)] {
+			model.child(part, InstanceBuilder::new(class).with_property("TexturePack", ContentId::from(pack(name).as_str())).with_property("ResampleMode", Enum::from_u32(pixelated)));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let report = measure(&scene, &Meshes::load(&scene.parts, &assets), &assets);
+		let mut priced: Vec<(&str, &str)> = report.textures.top.iter().map(|entry| (entry.id.rsplit(['/', '\\']).next().unwrap(), entry.desktop_bc_format)).collect();
+		priced.sort_unstable();
+		assert_eq!(priced, [("decal.png", "bc1"), ("sharp-appearance.png", "rgba8"), ("sharp-decal.png", "rgba8")]);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// Of many missing textures the first are named in warnings, and the list the last warning points to holds every one.
+	#[test]
+	fn every_missing_texture_is_in_the_report() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-many-missing-test-{}", std::process::id()));
+		let mut model = ModelBuilder::new("Missing");
+		for id in 0..TOP_LIST + 3 {
+			let part = model.part(&PartSpec { name: format!("Block{id}"), ..Default::default() });
+			model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(format!("rbxassetid://{}", 77_770_000 + id))));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let report = measure(&scene, &Meshes::load(&scene.parts, &assets), &assets);
+		assert_eq!((report.missing.textures, report.missing.texture_ids.len()), (TOP_LIST as u64 + 3, TOP_LIST + 3));
+		let warnings = missing_texture_warnings(&report);
+		assert_eq!(warnings.len(), TOP_LIST + 1);
+		assert!(warnings[TOP_LIST].contains("+3 more"), "{warnings:?}");
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// A thumbnail that is not on disk is one to download, as an asset is; a file or a Studio texture is not.
+	#[test]
+	fn thumbnails_are_downloaded_as_assets_are() {
+		for (uri, downloaded) in [("rbxassetid://7", true), ("rbxthumb://type=Asset&id=7&w=420&h=420", true), ("rbxasset://textures/face.png", false), ("file:///none.png", false)] {
+			assert_eq!(is_downloaded(uri), downloaded, "{uri}");
+		}
+	}
+
+	/// An image a GUI shows takes its uncompressed mips twice, apart from the same image on a part; one that is not shown none.
+	#[test]
+	fn gui_images_are_priced_as_roblox_keeps_them() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-gui-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let uri = |name: &str| {
+			let path = dir.join(name);
+			write_png(&path, 64, 64, false);
+			format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+		};
+		let (shown, hidden) = (uri("shown.png"), uri("hidden.png"));
+		let mut model = ModelBuilder::new("Images");
+		let part = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
+		model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(shown.as_str())));
+		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui"));
+		let size = rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(0.0, 60), rbx_dom_weak::types::UDim::new(0.0, 60));
+		for (image, visible) in [(&shown, true), (&shown, true), (&hidden, false)] {
+			model.child(gui, InstanceBuilder::new("ImageLabel").with_property("Size", size).with_property("Visible", visible).with_property("Image", ContentId::from(image.as_str())));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let report = measure(&scene, &Meshes::load(&scene.parts, &assets), &assets);
+		let mut taken: Vec<(bool, u64, u64)> = report.textures.top.iter().map(|entry| (entry.id.ends_with("(GUI)"), entry.references, entry.desktop_bc_mip_bytes)).collect();
+		taken.sort();
+		assert_eq!(taken, [(false, 1, 2_744), (true, 2, 2 * 21_844)]);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn an_idle_emitter_first_loads_its_texture_on_emit_and_keeps_it_until_it_leaves() {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { name: "Host".into(), ..Default::default() });
+		model.child(host, InstanceBuilder::new("ParticleEmitter").with_property("Enabled", false).with_property("Texture", ContentId::from("rbxassetid://1")));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let mut memory = MemoryCollector::default();
+		let seen = effects(&scene);
+		memory.add_seen(0.0, &scene, &seen);
+		assert!(memory.sets.is_empty());
+		scene.particles[0].bursts.push((1.0, 2));
+		memory.add_seen(0.5, &scene, &Seen::default());
+		assert!(memory.sets.is_empty(), "out of view");
+		memory.add_seen(1.0, &scene, &seen);
+		assert!(memory.moments.shows(0));
+		scene.particles[0].bursts.clear();
+		memory.add_seen(2.0, &scene, &Seen::default());
+		assert!(memory.moments.shows(0));
+		let particles = std::mem::take(&mut scene.particles);
+		memory.add_seen(3.0, &scene, &seen);
+		scene.particles = particles;
+		memory.add_seen(4.0, &scene, &seen);
+		assert!(!memory.moments.shows(0), "back idle");
+		scene.particles[0].enabled = true;
+		memory.add_seen(5.0, &scene, &seen);
+		assert!(memory.moments.shows(0));
+	}
+
+	/// Two battles' maps swapped in one moment: the second one's parts have come, though the world has no more of them than before.
+	#[test]
+	fn a_map_that_takes_anothers_place_has_come() {
+		let map = |name: &str, picture: u32| {
+			let mut model = ModelBuilder::new("Mem");
+			for at in 0..3 {
+				let part = model.part(&PartSpec { name: format!("{name}{at}"), ..Default::default() });
+				model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(format!("rbxassetid://{picture}"))));
+			}
+			crate::scene::extract::extract(&model.into_document())
+		};
+		let mut memory = MemoryCollector::default();
+		for (time, scene, came) in [(0.0, map("Town", 1), 3), (1.0, map("Arena", 2), 3), (2.0, map("Arena", 3), 0)] {
+			memory.add_seen(time, &scene, &Seen::default());
+			assert_eq!(memory.moments.came(), came, "at {time}");
+		}
+	}
+
+	/// Six 1024 square Decals with alpha, client 0.751. The 200 px view added 2,088,960 bytes
+	/// (six chains from 512 down, less the six tails from 32), the 600 px view another 6,291,456.
+	#[test]
+	fn a_picture_loads_in_the_smallest_version_half_as_large_again_as_it_stands() {
+		let scene = pictured("Decal");
+		let bytes = |pixels: f32| image_bytes(&scene, true, &parts([(0, pixels)]));
+		assert_eq!(bytes(0.0), 1_392, "what no view draws, and never less");
+		assert_eq!(6 * (bytes(200.0) - 1_392), 2_088_960);
+		assert_eq!(6 * (bytes(600.0) - bytes(200.0)), 6_291_456);
+		// Two on plates of 10 studs in the middle of a 720 px view at 70 degrees, brought nearer by a sixth of an octave at a time: versions of 256 pixels
+		// up to 32 studs, of 512 from 28.5 to 16 and the whole picture from 14.3 on.
+		let camera = Camera::perspective(Vec3::ZERO, Affine3A::IDENTITY, 70.0, 0.1);
+		let at = |studs: f32| bytes(10.0 * reach(&camera, (1280, 720)) / studs);
+		assert_eq!([50.8, 32.0, 28.5, 16.0, 14.3].map(at), [87_408, 87_408, 349_552, 349_552, 1_398_128]);
+	}
+
+	/// From where client 0.751 loaded an opaque image of 1,024 pixels whole that spans 16 studs, and the versions half and a quarter as large: 24.7,
+	/// 49.4 and 98.8 studs in a window of 1280 x 720. A larger window asks for more by its area, a zoom for less than it enlarges.
+	#[test]
+	fn a_picture_loads_by_the_windows_area_and_the_field_of_view() {
+		let scene = pictured("Decal");
+		let from = |fov: f32, size: (u32, u32), studs: f32| {
+			let reach = reach(&Camera::perspective(Vec3::ZERO, Affine3A::IDENTITY, fov, 0.1), size);
+			image_bytes(&scene, false, &parts([(0, 16.0 * reach / studs)]))
+		};
+		// (BC1 chains down from 1,024, 512, 256 and 128 pixels)
+		let chains = [699_064, 174_776, 43_704, 10_936];
+		for (window, studs) in [((1280, 720), 24.7), ((1688, 780), 29.5), ((1920, 1080), 37.0)] {
+			for (at, chain) in chains.windows(2).enumerate() {
+				let studs = studs * (1 << at) as f32;
+				assert_eq!([from(70.0, window, studs * 0.99), from(70.0, window, studs * 1.01)], chain, "{window:?} {studs}");
+			}
+		}
+		// at 24 degrees the picture stands 3.3 times as large, and came whole from 2.05 to 2.17 times as far
+		assert_eq!([from(24.0, (1280, 720), 24.7 * 2.05), from(24.0, (1280, 720), 24.7 * 2.17)], chains[..2]);
+	}
+
+	/// Each reference to one image is a set of its own, as large as one picture of it stands: a Texture's tile 2 studs wide by default, a Decal's as
+	/// wide as the part's face. What the game preloads in the world counts whole, whether a view shows it or not.
+	#[test]
+	fn tiles_pixelated_images_and_multi_map_decals_keep_their_own_size() {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { name: "Host".into(), ..Default::default() });
+		let image = || ContentId::from("rbxassetid://1");
+		model.child(host, InstanceBuilder::new("Texture").with_property("Texture", image()));
+		model.child(host, InstanceBuilder::new("Decal").with_property("Texture", image()).with_property("ResampleMode", Enum::from_u32(1)));
+		model.child(host, InstanceBuilder::new("Decal").with_property("Texture", image()).with_property("RoughnessMap", ContentId::from("rbxassetid://2")));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let sizes = |mut memory: MemoryCollector, seen: &Seen| {
+			memory.add_seen(0.0, &scene, seen);
+			let mut sizes: Vec<f32> = memory.sets.iter().map(|(_, pixels)| *pixels).collect();
+			sizes.sort_by(f32::total_cmp);
+			sizes
+		};
+		assert_eq!(sizes(MemoryCollector::default(), &parts([(0, 110.0)])), [110.0, 110.0, 220.0]);
+		for (path, pixels) in [("Mem", f32::INFINITY), ("Mem.Host", f32::INFINITY), ("Mem.Ho", 0.0)] {
+			assert_eq!(sizes(MemoryCollector::preloading(&[path.to_string()]), &Seen::default()), [pixels; 3], "{path}");
+		}
+	}
+
+	/// A look's maps are one set: BC1 colour, BC3 normal, and metalness and roughness in one BC1 texture, where the upper bound counts both. Two
+	/// parts that wear it take it once, by the larger of the two on the screen; a clear part takes none.
+	#[test]
+	fn a_client_loads_a_looks_maps_as_one_set_at_the_level_its_size_asks_for() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-sets-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+		let maps = ["color", "normal", "metalness", "roughness", "clear"].map(|name| {
+			let path = dir.join(format!("{name}.png"));
+			write_png(&path, 64, 64, false);
+			format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+		});
+		let mut model = ModelBuilder::new("Looks");
+		for name in ["Near", "Far"] {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			let mut look = InstanceBuilder::new("SurfaceAppearance");
+			for (property, map) in ["ColorMap", "NormalMap", "MetalnessMap", "RoughnessMap"].into_iter().zip(&maps) {
+				look = look.with_property(property, ContentId::from(map.as_str()));
+			}
+			model.child(part, look);
+		}
+		let clear = model.part(&PartSpec { name: "Clear".into(), transparency: 1.0, ..Default::default() });
+		model.child(clear, InstanceBuilder::new("SurfaceAppearance").with_property("ColorMap", ContentId::from(maps[4].as_str())));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let meshes = Meshes::load(&scene.parts, &assets);
+		let index = |name: &str| scene.parts.iter().position(|part| part.path.ends_with(name)).unwrap();
+		let client = |near: f32, far: f32| measure_seen(&scene, &meshes, &assets, &parts([(index("Near"), near), (index("Far"), far)])).client.unwrap();
+
+		let whole = client(64.0, 4.0);
+		assert_eq!((whole.sets, whole.seen_sets), (1, 1));
+		assert_eq!((whole.seen_bytes, whole.world_bytes), (2_744 + 5_488 + 2_744, 2_744 + 5_488 + 2_744));
+		assert_eq!(client(4.0, 21.0).seen_bytes, whole.seen_bytes, "32 pixels are not one and a half times as many");
+		// of each map no less than what fits in 4 KB, all of a BC1 one here: a client's first step to a look of four such maps was these 6,880 bytes
+		for (near, far) in [(20.8, 4.0), (4.0, 0.0), (0.0, 0.0)] {
+			assert_eq!(client(near, far).seen_bytes, 2_744 + 1_392 + 2_744, "{near} and {far} px");
+		}
+		assert_eq!(client(20.8, 4.0).world_bytes, whole.world_bytes);
+		let unseen = measure(&scene, &meshes, &assets);
+		assert!(unseen.client.is_none(), "no views, no figure for them");
+		assert!(unseen.textures.desktop_bc_mip_bytes >= 2_744 + 5_488 + 2 * 2_744, "the upper bound counts metalness and roughness each");
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn sky_excludes_default_roblox_textures_and_counts_custom_sky_textures() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-sky-test-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		std::fs::create_dir_all(&dir).unwrap();
+
+		let custom_face = dir.join("custom_sky.png");
+		let custom_bytes = write_png(&custom_face, 32, 32, false);
+		let custom_uri = format!("file://{}", custom_face.to_string_lossy().replace('\\', "/"));
+
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let lighting = dom.insert(root, InstanceBuilder::new("Lighting"));
+		dom.insert(
+			lighting,
+			InstanceBuilder::new("Sky")
+				.with_property("SkyboxBk", ContentId::from(custom_uri.as_str()))
+				.with_property("SkyboxDn", ContentId::from("rbxasset://textures/sky/sky512_dn.tex"))
+				.with_property("SkyboxFt", ContentId::from("rbxasset://textures/sky/sky512_ft.tex"))
+				.with_property("SkyboxLf", ContentId::from("rbxasset://textures/sky/sky512_lf.tex"))
+				.with_property("SkyboxRt", ContentId::from("rbxasset://textures/sky/sky512_rt.tex"))
+				.with_property("SkyboxUp", ContentId::from("rbxasset://textures/sky/sky512_up.tex"))
+				.with_property("SunTextureId", ContentId::from("rbxasset://sky/sun.jpg"))
+				.with_property("MoonTextureId", ContentId::from("rbxasset://sky/moon.jpg")),
+		);
+		let document = crate::scene::load::Document::new(dom);
+		let scene = crate::scene::extract::extract(&document);
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let meshes = Meshes::load(&scene.parts, &assets);
+		let report = measure(&scene, &meshes, &assets);
+
+		assert_eq!(report.textures.unique, 1, "only custom sky face should be counted: {:?}", report.textures.top);
+		assert_eq!(report.textures.loaded, 1);
+		assert_eq!(report.textures.missing, 0);
+		assert_eq!(report.textures.file_bytes, custom_bytes);
+		assert!(report.textures.top[0].id.contains("custom_sky.png"));
+		let _ = std::fs::remove_dir_all(&dir);
+	}

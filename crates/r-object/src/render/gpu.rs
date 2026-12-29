@@ -8,8 +8,10 @@
 //! executable, and the render service runs a copy of r-object named by its build, so the first service
 //! after every build compiled them all again (3.7-5.1 s; 0.12-0.19 s from the driver's cache). A
 //! pipeline cache of r-object's own (`<state dir>/pipelines/<adapter and driver>`, Vulkan's) keeps them
-//! across builds. A run with `R_OBJECT_SHADER_DIR` keeps a file of its own for what that folder holds
-//! ([`CacheFile::locate`]), never the one the other runs read. Without it, every process of a shader variant's
+//! across builds, a file for each set of shaders ([`CacheFile::locate`]): one file for all of them held every shader
+//! version the machine had drawn with (61 MB, 3 MB of it the running build's), and each process kept it all in the
+//! driver, and twice more while saving it. A run with `R_OBJECT_SHADER_DIR` keeps a file of its own for what that
+//! folder holds, never the one the other runs read. Without it, every process of a shader variant's
 //! board run compiled its pipelines again where the driver's cache had not kept the last process's yet
 //! (2026-12-19, a variant run of 100 board scenes drawn four ways: 32 to 400 of its 400 processes spent over a
 //! second each compiling; 6 to 8 with this cache).
@@ -17,12 +19,14 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use parking_lot::{Condvar, Mutex, RwLock};
 
 pub struct Gpu {
+	/// Windows' software renderer draws for one device at a time (before the queue: it ends first)
+	pub turns: super::software_turns::SoftwareTurns,
 	pub instance: wgpu::Instance,
 	pub adapter: wgpu::Adapter,
 	pub device: wgpu::Device,
@@ -35,12 +39,33 @@ pub struct Gpu {
 	cache_file: Option<PathBuf>,
 	/// Counts the pipelines made on the device, each the first time something draws with it
 	/// (render::pipelines), and how many of them the file on disk holds ([`Gpu::save_pipeline_cache`])
-	pub(super) pipelines_made: Arc<std::sync::atomic::AtomicU64>,
+	#[doc(hidden)]
+	pub pipelines_made: Arc<std::sync::atomic::AtomicU64>,
 	cache_saves: CacheSaves,
 	/// Bytes written through the queue since its last submission ([`Gpu::uploaded`])
 	pending_uploads: std::sync::atomic::AtomicU64,
-	/// Non-blocking upload batches in flight ([`Gpu::uploaded`], `R_OBJECT_ASYNC_UPLOAD=1`)
-	upload_ring: Mutex<UploadRing>,
+	/// Non-blocking upload batches in flight ([`Gpu::uploaded`])
+	#[doc(hidden)]
+	pub upload_ring: Mutex<UploadRing>,
+	/// Whether nothing here can wait for the GPU, a browser saying what it has done only between a page's tasks
+	/// ([`Gpu::upload_room`])
+	never_waits: std::sync::atomic::AtomicBool,
+	/// An upload was refused for the ones before it ([`Gpu::upload_room`])
+	held_back: std::sync::atomic::AtomicBool,
+	/// The bytes the GPU holds, counted where nothing waits for it ([`Gpu::count_held`])
+	held_memory: Arc<HeldMemory>,
+	/// Something was refused for what the GPU holds already ([`Gpu::upload_room`])
+	full: std::sync::atomic::AtomicBool,
+	/// The most it may hold instead of [`MAX_HELD_BYTES`]
+	most_held: std::sync::atomic::AtomicU64,
+	/// What the GPU has done is not told, as while a browser's page is in one task
+	untold: std::sync::atomic::AtomicBool,
+	/// How many queued bytes are submitted, and how many may be in flight ([`Gpu::uploaded`]): UPLOAD_FLUSH_BYTES and
+	/// MAX_IN_FLIGHT_UPLOAD_BYTES, unless [`Gpu::hold_uploads_to`] set less
+	upload_limits: [std::sync::atomic::AtomicU64; 2],
+	/// The device tests share (`render::test_gpu`): what one test's renderer made of the same files, another's may use
+	#[doc(hidden)]
+	pub shared_by_tests: std::sync::atomic::AtomicBool,
 	/// Serializes [`Gpu::submit_then`] (writer) against concurrent [`Gpu::write_buffer`] /
 	/// [`Gpu::write_texture`] calls (readers) so queue writes cannot interleave with wgpu-core's
 	/// `Queue::submit` between `initialize_buffer_memory` / tracker barriers and
@@ -52,12 +77,66 @@ pub struct Gpu {
 	poller: Mutex<Option<std::thread::JoinHandle<()>>>,
 	/// What the whole adapter has in use, opened by the first [`Gpu::free_memory`]
 	adapter_memory: std::sync::OnceLock<Option<AdapterMemory>>,
-	/// The pipelines renderers on this device draw with, while one holds them ([`super::Renderer::new`])
-	pub(super) pipelines: Mutex<super::DevicePipelines>,
+	/// The pipelines renderers on this device draw with, while one holds them: the renderer's own type (`DevicePipelines`),
+	/// put here by the first of them. A device knows nothing of what is drawn on it.
+	#[doc(hidden)]
+	pub pipelines: Mutex<Box<dyn std::any::Any + Send>>,
 	/// The targets its renderers draw into, kept while one of them lives ([`super::reuse::Reuse::of`])
 	pub(super) reuse: Mutex<std::sync::Weak<super::reuse::Reuse>>,
 	/// Capacity of the bindless sampled-texture descriptor array (`0` when unsupported).
 	bindless_texture_capacity: u32,
+}
+
+/// Why [`Gpu::upload_room`] has no room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum NoRoom {
+	/// There will be once the GPU has done some
+	Yet,
+	Ever { bytes: u64, budget: u64 },
+	/// Not while the GPU holds what it does
+	Full { bytes: u64, held: u64, most: u64 },
+}
+
+impl std::fmt::Display for NoRoom {
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		match self {
+			Self::Yet => write!(f, "waiting for the uploads before it"),
+			Self::Ever { bytes, budget } => write!(f, "{} MB in one upload, past the {} MB a browser is given at once", bytes >> 20, budget >> 20),
+			Self::Full { bytes, held, most } => write!(f, "no room for {} KB more: the GPU holds {} MB, of {} at most in a browser", bytes.div_ceil(1 << 10), held >> 20, most >> 20),
+		}
+	}
+}
+
+impl std::error::Error for NoRoom {}
+
+/// What [`Gpu::count_held`] counts.
+#[derive(Default)]
+struct HeldMemory {
+	bytes: std::sync::atomic::AtomicU64,
+	/// Let go of, and the GPU's until [`Gpu::free_let_go`]
+	let_go: Mutex<Vec<(Vec<Owned>, u64)>>,
+}
+
+/// A buffer or texture that is freed with the last who counts it ([`Gpu::count_held`]).
+#[doc(hidden)]
+pub enum Owned {
+	Buffer(wgpu::Buffer),
+	Texture(wgpu::Texture),
+}
+
+/// Bytes the GPU holds: whoever draws with them keeps this beside them.
+#[doc(hidden)]
+pub struct HeldBytes {
+	memory: Arc<HeldMemory>,
+	bytes: u64,
+	owned: Vec<Owned>,
+}
+
+impl Drop for HeldBytes {
+	fn drop(&mut self) {
+		self.memory.let_go.lock().push((std::mem::take(&mut self.owned), self.bytes));
+	}
 }
 
 /// The adapter's own memory in use by every program, as Windows counts it (the "GPU Adapter Memory"
@@ -142,7 +221,7 @@ mod pdh {
 
 /// A submission made through [`Gpu::submit`]: its number in the order the queue took them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Submitted(u64);
+pub struct Submitted(#[doc(hidden)] pub u64);
 
 /// What became of the submissions: each numbered as the queue takes it and marked done by the queue's
 /// own callback once the GPU has run it. One thread polls the device for that ([`poll_loop`]); every
@@ -175,6 +254,9 @@ struct Tracker {
 	lost: std::sync::atomic::AtomicBool,
 	/// Called once the device is lost, with why ([`Gpu::on_lost`])
 	on_lost: Mutex<Vec<LostHook>>,
+	/// How often a waiter has gone to sleep ([`Gpu::wait_for`])
+	#[cfg(test)]
+	slept: std::sync::atomic::AtomicUsize,
 }
 
 /// A hook told why the device was lost ([`Gpu::on_lost`])
@@ -233,22 +315,24 @@ impl Tracker {
 /// A Vulkan timeline semaphore of r-object's own, signalled with each submission's number by the batch that
 /// carries it (`add_signal_semaphore`, under [`Tracker::submitting`]): the poller waits on it without
 /// any of wgpu's locks.
+#[cfg(not(target_arch = "wasm32"))]
 struct Timeline {
 	device: ash::Device,
 	semaphore: ash::vk::Semaphore,
 }
 
+/// A browser's device has none.
+#[cfg(target_arch = "wasm32")]
+enum Timeline {}
+
 impl Timeline {
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	fn new(_adapter: &wgpu::Adapter, _device: &wgpu::Device) -> Option<Self> {
 		None
 	}
 
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	fn new(adapter: &wgpu::Adapter, device: &wgpu::Device) -> Option<Self> {
-		if std::env::var("R_OBJECT_GPU_TIMELINE").is_ok_and(|value| value == "0") {
-			return None;
-		}
 		// SAFETY: the adapter's and device's own Vulkan objects, read and used without changing wgpu's
 		unsafe {
 			let hal_adapter = adapter.as_hal::<wgpu::hal::api::Vulkan>()?;
@@ -273,6 +357,7 @@ impl Timeline {
 	}
 
 	/// Has the batch carrying submission `number`'s signal by `timeout`?
+	#[cfg(not(target_arch = "wasm32"))]
 	fn wait(&self, number: u64, timeout: Duration) -> Result<bool, ash::vk::Result> {
 		let semaphores = [self.semaphore];
 		let values = [number];
@@ -288,7 +373,8 @@ impl Timeline {
 
 /// The poller: polls the device each time the GPU has done a submission someone made, until the
 /// device goes. Each poll fires the callbacks of what is done (readbacks' mappings, [`Tracker::finished`],
-/// GPU slots going back).
+/// GPU slots going back). A browser fires them itself, between the page's tasks: nothing polls there.
+#[cfg(not(target_arch = "wasm32"))]
 fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 	let mut early = 0u32;
 	#[cfg(target_vendor = "apple")]
@@ -367,8 +453,9 @@ fn poll_loop(device: wgpu::Device, tracker: Arc<Tracker>) {
 	}
 }
 
-/// One poll of the poller's; false once the device is lost. The poll that finds the loss panics inside wgpu (after the
+/// One poll during rendering or shutdown; false once the device is lost. The poll that finds the loss panics inside wgpu (after the
 /// device's lost callback, [`Tracker::lose`], has run): the poller ends there instead of with that panic.
+#[cfg(not(target_arch = "wasm32"))]
 fn poll_quietly(device: &wgpu::Device, tracker: &Tracker, poll_type: wgpu::PollType) -> bool {
 	if tracker.is_lost() {
 		return false;
@@ -393,25 +480,50 @@ const BRIEF_NAPS: u32 = 40;
 const LONG_NAP: Duration = Duration::from_micros(250);
 
 /// Queued writes past this are submitted ([`Gpu::uploaded`]).
-const UPLOAD_FLUSH_BYTES: u64 = 64 << 20;
+#[doc(hidden)]
+pub const UPLOAD_FLUSH_BYTES: u64 = 64 << 20;
 
-/// The shared memory point_shadow_moments.wgsl's pass takes: a ring of 1,280 and a row buffer of 256 moment texels of 16 bytes
-const POINT_MOMENTS_WORKGROUP_BYTES: u32 = 16 * (1280 + 256);
+/// The shared memory point_shadow_moments.wgsl's pass takes: a ring of 768 and a row buffer of 192 moment texels of 16 bytes
+const POINT_MOMENTS_WORKGROUP_BYTES: u32 = 16 * (768 + 192);
 
 /// Maximum queued upload bytes allowed in flight across non-blocking submissions before waiting on
-/// the oldest batch (`R_OBJECT_ASYNC_UPLOAD=1`).
-const MAX_IN_FLIGHT_UPLOAD_BYTES: u64 = 256 << 20;
+/// the oldest batch.
+#[doc(hidden)]
+pub const MAX_IN_FLIGHT_UPLOAD_BYTES: u64 = 256 << 20;
+
+/// The most meshes and textures the GPU may hold where nothing says how much it has room for, as in a browser: the 1 GB a page
+/// may give a model in assets, and half as much again for what is made of them and of its parts.
+#[doc(hidden)]
+pub const MAX_HELD_BYTES: u64 = 1536 << 20;
+
+/// The same two for the tests' shared device ([`Gpu::hold_uploads_to`]) and for `R_OBJECT_MEMORY_HINTS=small`: a test program's
+/// uploads were up to 760 MB of its memory.
+#[doc(hidden)]
+pub const SMALL_UPLOAD_BYTES: [u64; 2] = [8 << 20, 16 << 20];
 
 #[derive(Default)]
-struct UploadRing {
+#[doc(hidden)]
+pub struct UploadRing {
 	in_flight: VecDeque<(Submitted, u64)>,
-	in_flight_bytes: u64,
+	#[doc(hidden)]
+	pub in_flight_bytes: u64,
 }
 
-/// Pipelined bulk upload submissions (`R_OBJECT_ASYNC_UPLOAD=0` restores synchronous 64 MiB waits).
-pub(super) fn async_upload_enabled() -> bool {
-	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-	*ON.get_or_init(|| std::env::var("R_OBJECT_ASYNC_UPLOAD").as_deref() != Ok("0"))
+impl UploadRing {
+	fn push(&mut self, submission: Submitted, bytes: u64) {
+		self.in_flight.push_back((submission, bytes));
+		self.in_flight_bytes = self.in_flight_bytes.saturating_add(bytes);
+	}
+
+	/// Lets go of the batches the GPU has done (`done`: the last submission it has).
+	fn retire(&mut self, done: u64) {
+		while let Some(&(submission, freed)) = self.in_flight.front()
+			&& submission.0 <= done
+		{
+			self.in_flight.pop_front();
+			self.in_flight_bytes = self.in_flight_bytes.saturating_sub(freed);
+		}
+	}
 }
 
 /// `R_OBJECT_SYNC_QUEUE_WRITES=0` disables serializing `queue.write_buffer` / `queue.write_texture`
@@ -485,15 +597,53 @@ fn pipeline_cache_file(state: &std::path::Path, name: &str) -> PathBuf {
 }
 
 /// A pipeline cache file past this is started again (it keeps every shader version it has seen).
-const MAX_PIPELINE_CACHE: usize = 64 << 20;
+#[doc(hidden)]
+pub const MAX_PIPELINE_CACHE: usize = 64 << 20;
 
-/// What the cache files of every shader folder ([`CacheFile::locate`]) may take together in a state dir: past it the
+/// A build's cache file starts from the newest other set of shaders' up to this size ([`CacheFile::seed`]): the pipelines
+/// whose shaders didn't change are then not compiled again, and what the older sets left behind stays small.
+const MAX_CACHE_SEED: u64 = 8 << 20;
+
+/// What the cache files of every set of shaders ([`CacheFile::locate`]) may take together in a folder: past it the
 /// least recently used go ([`prune_shader_dir_caches`]), so a lane trying hundreds of variants keeps the last few dozen.
 const MAX_SHADER_DIR_CACHES: u64 = MAX_PIPELINE_CACHE as u64;
 
 /// Whether r-object keeps its pipelines on disk at all (`R_OBJECT_PIPELINE_CACHE=0` turns it off).
 fn pipeline_cache_on() -> bool {
 	!std::env::var("R_OBJECT_PIPELINE_CACHE").is_ok_and(|value| value == "0")
+}
+
+/// Which shaders a device draws with, for the name of its cache file ([`CacheFile::locate`]).
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub enum CacheShaders<'a> {
+	/// The build's own (render::shader_dir `SHADERS`)
+	Built,
+	/// A folder's (`R_OBJECT_SHADER_DIR`)
+	Folder(&'a std::path::Path),
+	/// Whatever they are: the one file every build shared before (`R_OBJECT_PIPELINE_CACHE=shared`)
+	Any,
+}
+
+impl<'a> CacheShaders<'a> {
+	/// This process's, `folder` being its `R_OBJECT_SHADER_DIR`.
+	fn of_process(folder: Option<&'a std::path::Path>) -> Self {
+		match folder {
+			Some(dir) => Self::Folder(dir),
+			None if std::env::var("R_OBJECT_PIPELINE_CACHE").is_ok_and(|value| value == "shared") => Self::Any,
+			None => Self::Built,
+		}
+	}
+}
+
+/// The build's own shaders' tag, as a folder holding them has it ([`shader_dir_tag`]).
+fn built_shaders_tag() -> &'static str {
+	static TAG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+	TAG.get_or_init(|| {
+		let mut shaders = super::shader_dir::SHADERS.to_vec();
+		shaders.sort();
+		shaders_tag(shaders.iter().map(|(name, text)| (*name, text.as_bytes())))
+	})
 }
 
 /// Names what the shaders in `dir` are: a hash of every `.wgsl` file's name and bytes there, so the folder edited,
@@ -509,8 +659,13 @@ fn shader_dir_tag(dir: &std::path::Path) -> String {
 		}
 	}
 	files.sort();
+	shaders_tag(files.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())))
+}
+
+/// A hash of every shader's name and bytes, in the order given (sorted by name).
+fn shaders_tag<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
 	let mut hash = blake3::Hasher::new();
-	for (name, bytes) in &files {
+	for (name, bytes) in files {
 		hash.update(&(name.len() as u64).to_le_bytes());
 		hash.update(name.as_bytes());
 		hash.update(&(bytes.len() as u64).to_le_bytes());
@@ -519,33 +674,54 @@ fn shader_dir_tag(dir: &std::path::Path) -> String {
 	hash.finalize().to_hex().as_str()[..16].to_owned()
 }
 
-/// Whether `name` is a shader folder's cache file ([`CacheFile::locate`]): `<key>-shaders-<16 hex digits>`, with no
+/// Whether `name` is one set of shaders' cache file ([`CacheFile::locate`]): `<key>-shaders-<16 hex digits>`, with no
 /// extension (a write's temporary has one).
-fn is_shader_dir_cache(name: &str) -> bool {
+#[doc(hidden)]
+pub fn is_shader_dir_cache(name: &str) -> bool {
 	name.rsplit_once("-shaders-").is_some_and(|(key, tag)| !key.is_empty() && tag.len() == 16 && tag.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
 /// The file a device's pipeline cache is kept in.
-struct CacheFile {
-	file: PathBuf,
-	/// `pipelines/<key>`, the file every run without `R_OBJECT_SHADER_DIR` shares, read from the state dir or the content
-	/// store; `None` for a shader folder's own file, read from `file` alone
-	shared: Option<String>,
+#[doc(hidden)]
+pub struct CacheFile {
+	#[doc(hidden)]
+	pub file: PathBuf,
+	/// The file's name in the state dir or the content store, for the runs without `R_OBJECT_SHADER_DIR`, read from
+	/// either; `None` for a shader folder's own file, read from `file` alone
+	#[doc(hidden)]
+	pub shared: Option<String>,
 }
 
 impl CacheFile {
 	/// The file in `state` for an adapter and driver whose cache key is `key` (wgpu::util::pipeline_cache_key):
-	/// `pipelines/<key>`, or with `shaders` (`R_OBJECT_SHADER_DIR`) `pipelines/<key>-shaders-<tag>` in the state dir
-	/// alone ([`shader_dir_tag`]). A shader variant's pipelines then never go into the file the other runs read (nor the
-	/// content store), and other shaders, or the same folder edited, keep a file of their own.
-	fn locate(state: &std::path::Path, key: &str, shaders: Option<&std::path::Path>) -> Self {
-		match shaders {
-			None => {
-				let name = format!("pipelines/{key}");
-				Self { file: pipeline_cache_file(state, &name), shared: Some(name) }
-			}
-			Some(dir) => Self { file: state.join("pipelines").join(format!("{key}-shaders-{}", shader_dir_tag(dir))), shared: None },
-		}
+	/// `pipelines/<key>-shaders-<tag>`, the tag naming what the shaders are ([`shaders_tag`]), so a build with other
+	/// shaders, or a folder of them edited, keeps a file of its own and no process loads another's pipelines. A shader
+	/// folder's stays in the state dir alone, never in the content store.
+	#[doc(hidden)]
+	pub fn locate(state: &std::path::Path, key: &str, shaders: CacheShaders<'_>) -> Self {
+		let name = match shaders {
+			CacheShaders::Built => format!("pipelines/{key}-shaders-{}", built_shaders_tag()),
+			CacheShaders::Any => format!("pipelines/{key}"),
+			CacheShaders::Folder(dir) => return Self { file: state.join("pipelines").join(format!("{key}-shaders-{}", shader_dir_tag(dir))), shared: None },
+		};
+		Self { file: pipeline_cache_file(state, &name), shared: Some(name) }
+	}
+
+	/// What a build's file that doesn't exist yet starts from: the newest file beside it of the same adapter and driver
+	/// and other shaders, of those up to `limit` bytes. `None` for a shader folder's file.
+	#[doc(hidden)]
+	pub fn seed(&self, limit: u64) -> Option<Vec<u8>> {
+		self.shared.as_ref()?;
+		let own = self.file.file_name()?.to_str()?;
+		let (key, _) = own.rsplit_once("-shaders-")?;
+		let newest = std::fs::read_dir(self.file.parent()?)
+			.ok()?
+			.flatten()
+			.filter(|entry| entry.file_name().to_str().is_some_and(|name| name != own && is_shader_dir_cache(name) && name.rsplit_once("-shaders-").is_some_and(|(other, _)| other == key)))
+			.filter_map(|entry| Some((entry.metadata().ok()?, entry.path())))
+			.filter(|(meta, _)| meta.is_file() && meta.len() <= limit)
+			.max_by_key(|(meta, _)| meta.modified().ok())?;
+		std::fs::read(newest.1).ok().filter(|data| data.len() as u64 <= limit)
 	}
 
 	/// Whether the file is past [`MAX_PIPELINE_CACHE`].
@@ -554,7 +730,8 @@ impl CacheFile {
 	}
 
 	/// What the file holds, unless it is past [`MAX_PIPELINE_CACHE`].
-	fn read(&self, state: &std::path::Path) -> Option<Vec<u8>> {
+	#[doc(hidden)]
+	pub fn read(&self, state: &std::path::Path) -> Option<Vec<u8>> {
 		match &self.shared {
 			Some(name) => crate::output::read_state_file(state, name),
 			None => std::fs::read(&self.file).ok(),
@@ -563,10 +740,11 @@ impl CacheFile {
 	}
 }
 
-/// Marks the shader folder's cache file `used` as just used, and deletes the least recently used of the others beside
-/// it while all of them together take more than `budget` bytes. Only shader folders' files go ([`is_shader_dir_cache`]):
-/// never the shared file, nor a write's temporary.
-fn prune_shader_dir_caches(used: &std::path::Path, budget: u64) {
+/// Marks the cache file `used` as just used, and deletes the least recently used of the others beside it while all of
+/// them together take more than `budget` bytes. Only files named by their shaders go ([`is_shader_dir_cache`]): never
+/// the one of [`CacheShaders::Any`], nor a write's temporary.
+#[doc(hidden)]
+pub fn prune_shader_dir_caches(used: &std::path::Path, budget: u64) {
 	if let Ok(file) = std::fs::File::options().write(true).open(used) {
 		let _ = file.set_modified(std::time::SystemTime::now());
 	}
@@ -624,7 +802,8 @@ fn headless_layers() {
 
 /// The environment variables of [`headless_layers`] this process set itself, for a child process
 /// that should load Vulkan as it would have.
-pub(crate) fn own_loader_settings() -> &'static [&'static str] {
+#[doc(hidden)]
+pub fn own_loader_settings() -> &'static [&'static str] {
 	if LAYERS_OFF.load(std::sync::atomic::Ordering::Relaxed) { &["VK_LOADER_LAYERS_DISABLE"] } else { &[] }
 }
 
@@ -672,17 +851,22 @@ impl GpuAdapter {
 	}
 }
 
+/// Whether `R_OBJECT_MEMORY_HINTS` asks for small blocks and little staging
+fn small_memory() -> bool {
+	std::env::var("R_OBJECT_MEMORY_HINTS").is_ok_and(|value| value == "small")
+}
+
+fn small_blocks() -> wgpu::MemoryHints {
+	wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(32 << 20) }
+}
+
 /// The allocator's block sizes devices are made with (`R_OBJECT_MEMORY_HINTS`).
 fn memory_hints() -> wgpu::MemoryHints {
 	match std::env::var("R_OBJECT_MEMORY_HINTS").ok().as_deref() {
-		Some("usage") => wgpu::MemoryHints::MemoryUsage,
-		// `manual:<first MB>-<last MB>`: the allocator's blocks from the first size doubling up to the last
-		Some(manual) if manual.starts_with("manual:") => {
-			let (first, last) = manual["manual:".len()..].split_once('-').unwrap_or(("128", "512"));
-			let mb = |text: &str| text.trim().parse::<u64>().unwrap_or(128) << 20;
-			wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: mb(first)..mb(last) }
-		}
 		Some("performance") => wgpu::MemoryHints::Performance,
+		// (for a service that draws small scenes for long, tools/board/loop.py's: the first block of staging memory alone is 16 MiB
+		// of the process's own)
+		Some("small") => small_blocks(),
 		// The allocator's shared blocks from 16 MiB doubling up to 128 MiB (Performance: 128 to 512):
 		// each memory type's first block is committed as soon as anything small lands in it (a
 		// 200-byte staging buffer at device creation, a uniform, a 64 x 64 image's textures), and a
@@ -789,12 +973,12 @@ pub fn wants_low_priority() -> bool {
 /// A device whose queue has the low global priority ([`wants_low_priority`]), where Vulkan's driver
 /// offers it; `None` to make the device as usual.
 fn low_priority_device(adapter: &wgpu::Adapter, descriptor: &wgpu::DeviceDescriptor<'_>) -> Option<(wgpu::Device, wgpu::Queue)> {
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	{
 		let _ = (adapter, descriptor);
 		None
 	}
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	{
 		use ash::vk;
 		if !wants_low_priority() {
@@ -857,6 +1041,51 @@ impl Gpu {
 		Self::with_memory_hints(memory_hints())
 	}
 
+	/// The device of a process that draws stills or counts what a scene costs, and ends: small blocks and little staging, as
+	/// `R_OBJECT_MEMORY_HINTS=small` has them. Sixty frames of a recorded ultimate counted: 175 MB of memory on average
+	/// against 212, 226 against 257 at most, the same processor time. A clip's process gains next to nothing.
+	/// `R_OBJECT_MEMORY_HINTS` with any other value (`default`) gives what [`Gpu::new`] does.
+	pub fn for_stills() -> Result<Self> {
+		if std::env::var_os("R_OBJECT_MEMORY_HINTS").is_some() {
+			return Self::new();
+		}
+		let gpu = Self::with_memory_hints(small_blocks())?;
+		gpu.hold_uploads_to(SMALL_UPLOAD_BYTES);
+		Ok(gpu)
+	}
+
+	/// The device of a run that draws nothing: a cost report from the scene alone (`--no-pixels` without images). It is no GPU's: no
+	/// driver is loaded, and what is made on it takes no memory. Drawing on it is an error ([`Gpu::draws`]).
+	/// `R_OBJECT_COUNTING_DEVICE=gpu` gives what [`Gpu::for_stills`] does.
+	#[cfg(not(target_arch = "wasm32"))]
+	pub fn counting() -> Result<Self> {
+		if std::env::var("R_OBJECT_COUNTING_DEVICE").is_ok_and(|value| value == "gpu") {
+			return Self::for_stills();
+		}
+		pollster::block_on(async {
+			let mut descriptor = instance_descriptor(wgpu::Backends::NOOP);
+			descriptor.backend_options.noop.enable = true;
+			let instance = wgpu::Instance::new(&descriptor);
+			let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.context("the device that draws nothing")?;
+			Self::create(instance, adapter, small_blocks(), None).await
+		})
+	}
+
+	/// A device of Windows' software renderer, whatever graphics card this machine has.
+	#[cfg(all(test, windows))]
+	pub(super) fn software() -> Result<Self> {
+		pollster::block_on(async {
+			let instance = wgpu::Instance::new(&instance_descriptor(wgpu::Backends::DX12));
+			let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions { force_fallback_adapter: true, ..Default::default() }).await?;
+			Self::create(instance, adapter, small_blocks(), None).await
+		})
+	}
+
+	/// Whether an image drawn here is one: false on [`Gpu::counting`]'s device.
+	pub fn draws(&self) -> bool {
+		self.adapter_info.backend != wgpu::Backend::Noop
+	}
+
 	/// Reads the persisted driver pipeline cache bytes for `found` from disk without creating a GPU
 	/// device (zero VRAM allocations): the file [`CacheFile::locate`] names. Returns `None` when the cache is disabled,
 	/// unsupported, missing, or oversized (`> MAX_PIPELINE_CACHE`).
@@ -866,7 +1095,8 @@ impl Gpu {
 		}
 		let key = wgpu::util::pipeline_cache_key(&found.adapter.get_info())?;
 		let state = crate::output::state_dir();
-		let located = CacheFile::locate(&state, &key, super::shader_dir::dir().as_deref());
+		let folder = super::shader_dir::dir();
+		let located = CacheFile::locate(&state, &key, CacheShaders::of_process(folder.as_deref()));
 		if located.oversized() {
 			return None;
 		}
@@ -884,6 +1114,11 @@ impl Gpu {
 		pollster::block_on(Self::create(found.instance.clone(), found.adapter.clone(), memory_hints(), preloaded_cache))
 	}
 
+	/// [`Gpu::on_adapter`] without blocking: a page asks its browser for the device and has it in a later task.
+	pub async fn on_adapter_async(found: &GpuAdapter) -> Result<Self> {
+		Self::create(found.instance.clone(), found.adapter.clone(), memory_hints(), None).await
+	}
+
 	/// A device whose allocator sizes its memory blocks by `memory_hints` (`MemoryUsage`: small blocks, for a process that renders small images and stays up between them).
 	pub fn with_memory_hints(memory_hints: wgpu::MemoryHints) -> Result<Self> {
 		let found = GpuAdapter::find()?;
@@ -897,6 +1132,8 @@ impl Gpu {
 			| wgpu::Features::TIMESTAMP_QUERY
 			| wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
 			| wgpu::Features::PIPELINE_CACHE
+			// (the sun's depth passes, pipelines::sun_depth_primitive)
+			| wgpu::Features::DEPTH_CLIP_CONTROL
 			| wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
 			| wgpu::Features::INDIRECT_FIRST_INSTANCE
 			| wgpu::Features::TEXTURE_BINDING_ARRAY
@@ -907,6 +1144,10 @@ impl Gpu {
 		}
 		if !pipeline_cache_on() {
 			wanted.remove(wgpu::Features::PIPELINE_CACHE);
+		}
+		if adapter.get_info().backend == wgpu::Backend::Noop {
+			// ([`Gpu::counting`]: it says it has them all, and no format of its own)
+			wanted.remove(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
 		}
 		let features = adapter.features() & wanted;
 		let supported = adapter.limits();
@@ -943,12 +1184,15 @@ impl Gpu {
 		let request_device_ms = t_dev.elapsed().as_secs_f64() * 1000.0;
 		let adapter_info = adapter.get_info();
 		let mut read_len = 0;
+		let mut seeded = false;
 		let t_cache = Instant::now();
 		let (pipeline_cache, cache_file) = if features.contains(wgpu::Features::PIPELINE_CACHE)
 			&& let Some(key) = wgpu::util::pipeline_cache_key(&adapter_info)
 		{
 			let state = crate::output::state_dir();
-			let located = CacheFile::locate(&state, &key, super::shader_dir::dir().as_deref());
+			let folder = super::shader_dir::dir();
+			let shaders = CacheShaders::of_process(folder.as_deref());
+			let located = CacheFile::locate(&state, &key, shaders);
 			let file = located.file.clone();
 			let preloaded = preloaded_cache.filter(|data| data.len() <= MAX_PIPELINE_CACHE);
 			let owned_data;
@@ -961,11 +1205,15 @@ impl Gpu {
 					remove_cache_file(&file);
 					None
 				} else {
-					located.read(&state)
+					located.read(&state).or_else(|| {
+						let seed = located.seed(MAX_CACHE_SEED);
+						seeded = seed.is_some();
+						seed
+					})
 				};
 				owned_data.as_deref()
 			};
-			if located.shared.is_none() {
+			if !matches!(shaders, CacheShaders::Any) {
 				prune_shader_dir_caches(&file, MAX_SHADER_DIR_CACHES);
 			}
 			read_len = data.map_or(0, <[u8]>::len);
@@ -985,7 +1233,8 @@ impl Gpu {
 		// Do not call `cache.get_data()` synchronously on startup (exporting a large Vulkan cache
 		// added 60-120 ms to every cold start and standby wake). `CacheSaves::save` detects driver
 		// rejection lazily when `get_data()` returns < written / 2.
-		let written = read_len;
+		// Another file's bytes are not in this one yet: the first save writes it.
+		let written = if seeded { 0 } else { read_len };
 		let timeline = if adapter_info.backend == wgpu::Backend::Vulkan { Timeline::new(&adapter, &device) } else { None };
 		let tracker = Arc::new(Tracker {
 			state: Mutex::new(Track::default()),
@@ -997,6 +1246,8 @@ impl Gpu {
 			timeline_off: std::sync::atomic::AtomicBool::new(false),
 			lost: std::sync::atomic::AtomicBool::new(false),
 			on_lost: Mutex::new(Vec::new()),
+			#[cfg(test)]
+			slept: std::sync::atomic::AtomicUsize::new(0),
 		});
 		// (a lost device names what it was given; every GPU call after it fails, and wgpu's default handler panics on
 		// each: after the loss they are noted once and let go, so each thread stops at its own next check)
@@ -1014,6 +1265,7 @@ impl Gpu {
 			panic!("wgpu error: {error}\n");
 		}));
 		Ok(Self {
+			turns: super::software_turns::SoftwareTurns::of(&adapter_info, &device),
 			adapter_info,
 			instance,
 			adapter,
@@ -1026,11 +1278,19 @@ impl Gpu {
 			cache_saves: CacheSaves::new(written),
 			pending_uploads: std::sync::atomic::AtomicU64::new(0),
 			upload_ring: Mutex::default(),
+			never_waits: cfg!(target_arch = "wasm32").into(),
+			held_back: false.into(),
+			held_memory: Arc::default(),
+			full: false.into(),
+			most_held: MAX_HELD_BYTES.into(),
+			untold: false.into(),
+			upload_limits: if small_memory() { SMALL_UPLOAD_BYTES } else { [UPLOAD_FLUSH_BYTES, MAX_IN_FLIGHT_UPLOAD_BYTES] }.map(std::sync::atomic::AtomicU64::new),
+			shared_by_tests: std::sync::atomic::AtomicBool::new(false),
 			queue_lock: RwLock::new(()),
 			tracker,
 			poller: Mutex::new(None),
 			adapter_memory: std::sync::OnceLock::new(),
-			pipelines: Mutex::default(),
+			pipelines: Mutex::new(Box::new(())),
 			reuse: Mutex::default(),
 			bindless_texture_capacity: if bindless_texture_capacity >= 256 { bindless_texture_capacity } else { 0 },
 		})
@@ -1042,27 +1302,43 @@ impl Gpu {
 		self.pipelines_made.fetch_add(1, std::sync::atomic::Ordering::Release);
 	}
 
-	/// Counts `bytes` written through the queue (`write_texture`, `write_buffer`); past
-	/// UPLOAD_FLUSH_BYTES since the last submission, submits so wgpu carries staging copies to the
-	/// GPU. With `R_OBJECT_ASYNC_UPLOAD=1` (default), submissions are pipelined non-blockingly up to
-	/// `MAX_IN_FLIGHT_UPLOAD_BYTES`, waiting only on the oldest in-flight batch when the cap is hit;
-	/// `R_OBJECT_ASYNC_UPLOAD=0` restores synchronous blocking waits on every 64 MiB flush.
+	/// How many uploaded bytes may be on their way to the GPU before [`Gpu::uploaded`] waits: on a software adapter one
+	/// batch. WARP copies buffers one after another, byte by byte, out of memory the CPU does not cache (685 MB took over
+	/// three minutes on a busy PC): behind four batches a picture can wait longer than the 60 s [`Gpu::wait_for`] gives it.
+	#[doc(hidden)]
+	pub fn upload_cap(&self) -> u64 {
+		self.upload_limits[if self.is_software() { 0 } else { 1 }].load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Submits queued uploads past `flush` bytes and keeps at most `in_flight` of them on their way from now on: their staging
+	/// copies are this process's memory until the GPU has taken them.
+	#[doc(hidden)]
+	pub fn hold_uploads_to(&self, [flush, in_flight]: [u64; 2]) {
+		self.upload_limits[0].store(flush, std::sync::atomic::Ordering::Relaxed);
+		self.upload_limits[1].store(in_flight, std::sync::atomic::Ordering::Relaxed);
+	}
+
+	/// The most staging memory one batch of uploads may take here: `most`, or less on a device whose uploads are held to little
+	/// ([`Gpu::hold_uploads_to`])
+	#[doc(hidden)]
+	pub fn staging_within(&self, most: u64) -> u64 {
+		most.min(self.upload_limits[0].load(std::sync::atomic::Ordering::Relaxed))
+	}
+
+	/// Counts `bytes` written through the queue (`write_texture`, `write_buffer`) or into a buffer made
+	/// with its contents; past UPLOAD_FLUSH_BYTES since the last submission, submits so wgpu carries
+	/// staging copies to the GPU. Submissions are pipelined non-blockingly up to [`Gpu::upload_cap`],
+	/// waiting only on the oldest in-flight batch when the cap is hit. Whoever uploads a mesh or a
+	/// texture calls it: what is not counted all goes with the next submission, whosever that is.
 	pub fn uploaded(&self, bytes: u64) {
 		use std::sync::atomic::Ordering;
-		if self.pending_uploads.fetch_add(bytes, Ordering::Relaxed) + bytes < UPLOAD_FLUSH_BYTES {
+		let flush = self.upload_limits[0].load(Ordering::Relaxed);
+		if self.pending_uploads.fetch_add(bytes, Ordering::Relaxed) + bytes < flush {
 			return;
 		}
-		if !async_upload_enabled() {
-			let pending = self.pending_uploads.swap(0, Ordering::AcqRel);
-			if pending == 0 {
-				return;
-			}
-			if pending < UPLOAD_FLUSH_BYTES {
-				self.pending_uploads.fetch_add(pending, Ordering::Relaxed);
-				return;
-			}
-			let submission = self.submit([]);
-			let _ = self.wait_for(submission);
+		if self.never_waits() {
+			// (the submission takes them into the ring; upload_room kept them within the budget)
+			self.submit([]);
 			return;
 		}
 		let mut ring = self.upload_ring.lock();
@@ -1070,18 +1346,13 @@ impl Gpu {
 		if pending == 0 {
 			return;
 		}
-		if pending < UPLOAD_FLUSH_BYTES {
+		if pending < flush {
 			self.pending_uploads.fetch_add(pending, Ordering::Relaxed);
 			return;
 		}
 		loop {
-			let done = self.tracker.state.lock().done;
-			while ring.in_flight.front().is_some_and(|(sub, _)| sub.0 <= done) {
-				if let Some((_, freed)) = ring.in_flight.pop_front() {
-					ring.in_flight_bytes = ring.in_flight_bytes.saturating_sub(freed);
-				}
-			}
-			if ring.in_flight_bytes + pending <= MAX_IN_FLIGHT_UPLOAD_BYTES {
+			ring.retire(self.told_done());
+			if ring.in_flight_bytes + pending <= self.upload_cap() {
 				break;
 			}
 			let Some((oldest, freed)) = ring.in_flight.pop_front() else {
@@ -1093,8 +1364,141 @@ impl Gpu {
 			ring = self.upload_ring.lock();
 		}
 		let submission = self.submit([]);
-		ring.in_flight.push_back((submission, pending));
-		ring.in_flight_bytes = ring.in_flight_bytes.saturating_add(pending);
+		ring.push(submission, pending);
+	}
+
+	#[doc(hidden)]
+	pub fn never_waits(&self) -> bool {
+		self.never_waits.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// The last submission the GPU is known to have done.
+	fn told_done(&self) -> u64 {
+		if self.untold.load(std::sync::atomic::Ordering::Relaxed) {
+			return 0;
+		}
+		self.tracker.state.lock().done
+	}
+
+	/// The most bytes that may be on their way to the GPU at once where nothing can wait for it to take them, as in a browser;
+	/// `None` elsewhere, where [`Gpu::uploaded`] waits.
+	#[doc(hidden)]
+	pub fn upload_budget(&self) -> Option<u64> {
+		self.never_waits().then_some(MAX_IN_FLIGHT_UPLOAD_BYTES)
+	}
+
+	/// Refuses to write `bytes` more where they would take the uploads the GPU has not done yet past
+	/// [`Gpu::upload_budget`]: what is queued goes on its way, and the caller tries again in a later task, once the browser has
+	/// had a turn to say what is done ([`Gpu::take_held_back`]). An upload past the budget by itself is refused for good, and so
+	/// is one that would take what the GPU holds past [`MAX_HELD_BYTES`] ([`Gpu::count_held`]).
+	#[doc(hidden)]
+	pub fn upload_room(&self, bytes: u64) -> std::result::Result<(), NoRoom> {
+		use std::sync::atomic::Ordering;
+		let Some(budget) = self.upload_budget() else { return Ok(()) };
+		if bytes > budget {
+			return Err(NoRoom::Ever { bytes, budget });
+		}
+		let (held, most) = (self.held_bytes(), self.most_held());
+		if held + bytes > most {
+			self.full.store(true, Ordering::Relaxed);
+			return Err(NoRoom::Full { bytes, held, most });
+		}
+		if self.outstanding_uploads() + bytes <= budget {
+			return Ok(());
+		}
+		if self.pending_uploads.load(Ordering::Relaxed) > 0 {
+			self.submit([]);
+		}
+		self.held_back.store(true, Ordering::Relaxed);
+		Err(NoRoom::Yet)
+	}
+
+	/// [`Gpu::uploaded`] for a write only the budget of [`Gpu::upload_room`] counts: elsewhere it goes with the next submission,
+	/// as ever.
+	#[doc(hidden)]
+	pub fn count_upload(&self, bytes: u64) {
+		if self.never_waits() {
+			self.uploaded(bytes);
+		}
+	}
+
+	/// The bytes written that the GPU is not known to have done, where nothing waits for it ([`Gpu::upload_room`]).
+	pub fn outstanding_uploads(&self) -> u64 {
+		let done = self.told_done();
+		let mut ring = self.upload_ring.lock();
+		ring.retire(done);
+		ring.in_flight_bytes + self.pending_uploads.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Counts `bytes` the GPU holds in `owned` until what this gives is dropped, all clones of it. `None` where the system says how
+	/// much memory is in use ([`Gpu::vram`]) and a dropped buffer or texture is freed by itself: a browser does neither.
+	#[doc(hidden)]
+	pub fn count_held(&self, bytes: u64, owned: impl IntoIterator<Item = Owned>) -> Option<Arc<HeldBytes>> {
+		self.never_waits().then(|| {
+			self.held_memory.bytes.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+			Arc::new(HeldBytes { memory: self.held_memory.clone(), bytes, owned: owned.into_iter().collect() })
+		})
+	}
+
+	/// The bytes [`Gpu::count_held`] counts now.
+	pub fn held_bytes(&self) -> u64 {
+		self.held_memory.bytes.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Frees what was counted and is let go of. A browser would by itself only when it collects its garbage, which it does by the
+	/// size of its own memory and not the GPU's. Not while a frame is recorded: it may still draw with some of it.
+	#[doc(hidden)]
+	pub fn free_let_go(&self) {
+		let let_go = std::mem::take(&mut *self.held_memory.let_go.lock());
+		for (owned, bytes) in let_go {
+			for owned in owned {
+				match owned {
+					Owned::Buffer(buffer) => buffer.destroy(),
+					Owned::Texture(texture) => texture.destroy(),
+				}
+			}
+			self.held_memory.bytes.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
+		}
+	}
+
+	/// Whether something was refused for what the GPU holds since this was last asked.
+	#[doc(hidden)]
+	pub fn take_full(&self) -> bool {
+		self.full.swap(false, std::sync::atomic::Ordering::Relaxed)
+	}
+
+	fn most_held(&self) -> u64 {
+		self.most_held.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Gives the GPU room for `most` bytes in all.
+	#[doc(hidden)]
+	pub fn hold_at_most_for_tests(&self, most: u64) {
+		self.most_held.store(most, std::sync::atomic::Ordering::Relaxed);
+	}
+
+	/// Whether an upload was refused for the ones before it since this was last asked: what was drawn meanwhile lacks it, and a
+	/// later task has room for it.
+	pub fn take_held_back(&self) -> bool {
+		self.held_back.swap(false, std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Whether [`Gpu::take_held_back`] would say so.
+	#[doc(hidden)]
+	pub fn held_back(&self) -> bool {
+		self.held_back.load(std::sync::atomic::Ordering::Relaxed)
+	}
+
+	/// Makes this device one nothing can wait for, as a browser's is.
+	#[doc(hidden)]
+	pub fn never_wait_for_tests(&self) {
+		self.never_waits.store(true, std::sync::atomic::Ordering::Relaxed);
+	}
+
+	/// Keeps back what the GPU has done, or tells it again.
+	#[doc(hidden)]
+	pub fn untold_for_tests(&self, untold: bool) {
+		self.untold.store(untold, std::sync::atomic::Ordering::Relaxed);
 	}
 
 	/// Submits `buffers` (with the writes queued before them): every submission of r-object's goes through
@@ -1146,7 +1550,7 @@ impl Gpu {
 		let tracker = &self.tracker;
 		let mut last = tracker.submitting.lock();
 		let number = *last + 1;
-		#[cfg(not(target_vendor = "apple"))]
+		#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 		if let Some(timeline) = tracker.timeline()
 			// SAFETY: the queue's own Vulkan object; the semaphore goes with the next batch, this one
 			// (every submission is made under `submitting`)
@@ -1157,7 +1561,7 @@ impl Gpu {
 		let buffers: Vec<wgpu::CommandBuffer> = buffers.into_iter().collect();
 		let ran = super::gpu_lost::record(site, buffers.len(), self.pending_uploads.load(Ordering::Relaxed));
 		let writes = sync_queue_writes_enabled().then(|| self.queue_lock.write());
-		let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.queue.submit(buffers)));
+		let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.turns.submit(&self.queue, buffers)));
 		drop(writes);
 		if let Err(panic) = submitted {
 			// its signal may be left for the next batch: the poller stops trusting the semaphore
@@ -1176,7 +1580,10 @@ impl Gpu {
 		});
 		drop(last);
 		// the writes queued before went with it
-		self.pending_uploads.store(0, Ordering::Relaxed);
+		let carried = self.pending_uploads.swap(0, Ordering::Relaxed);
+		if self.never_waits() && carried > 0 {
+			self.upload_ring.lock().push(Submitted(number), carried);
+		}
 		{
 			let mut state = tracker.state.lock();
 			state.submitted = state.submitted.max(number);
@@ -1186,6 +1593,11 @@ impl Gpu {
 		Submitted(number)
 	}
 
+	/// Nothing polls in a browser ([`poll_loop`]).
+	#[cfg(target_arch = "wasm32")]
+	fn start_poller(&self) {}
+
+	#[cfg(not(target_arch = "wasm32"))]
 	fn start_poller(&self) {
 		let mut poller = self.poller.lock();
 		if poller.is_none() {
@@ -1194,21 +1606,32 @@ impl Gpu {
 		}
 	}
 
-	/// Waits until the GPU has done `submission` (60 s at most), its callbacks fired: the readbacks it
-	/// carried can be mapped. The poller polls for it; nothing here holds wgpu's locks.
+	/// Waits until the GPU has done `submission`, its callbacks fired: the readbacks it carried can be mapped. The poller polls for it; nothing here holds
+	/// wgpu's locks. After 60 s a graphics card's driver is taken to hang. Where a processor draws there is no driver to hang, and one large picture takes a
+	/// minute while the PC is busy: 10 minutes.
+	#[cfg(not(target_arch = "wasm32"))]
 	pub fn wait_for(&self, submission: Submitted) -> Result<(), wgpu::PollError> {
-		let deadline = Instant::now() + Duration::from_secs(60);
+		let deadline = Instant::now() + Duration::from_secs(if self.is_software() { 600 } else { 60 });
 		let mut state = self.tracker.state.lock();
 		while state.done < submission.0 {
 			// (a lost device never finishes it)
 			if self.tracker.is_lost() {
 				return Err(wgpu::PollError::Timeout);
 			}
+			#[cfg(test)]
+			self.tracker.slept.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 			if self.tracker.changed.wait_until(&mut state, deadline).timed_out() && state.done < submission.0 {
 				return Err(wgpu::PollError::Timeout);
 			}
 		}
 		Ok(())
+	}
+
+	/// Whether the GPU has done `submission`, without waiting: a page's one thread is the one the browser would tell it on, so a
+	/// wait here would never end. What reads pixels back asks between tasks instead ([`Gpu::submit_then`]).
+	#[cfg(target_arch = "wasm32")]
+	pub fn wait_for(&self, submission: Submitted) -> Result<(), wgpu::PollError> {
+		if self.tracker.state.lock().done >= submission.0 { Ok(()) } else { Err(wgpu::PollError::Timeout) }
 	}
 
 	/// Waits for `submission`, then for the mapping of a buffer it wrote (`ready`, the receiver of its
@@ -1258,9 +1681,20 @@ impl Gpu {
 		self.features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
 	}
 
+	/// Whether the processor draws, not a graphics card.
+	#[doc(hidden)]
+	pub fn is_software(&self) -> bool {
+		self.adapter_info.device_type == wgpu::DeviceType::Cpu
+	}
+
 	/// Whether this device supports GPU-driven indirect multi-draw and bindless texture arrays.
-	pub(super) fn supports_gpu_driven(&self) -> bool {
-		self.adapter_info.device_type != wgpu::DeviceType::Cpu
+	#[doc(hidden)]
+	pub fn supports_gpu_driven(&self) -> bool {
+		// (no browser's device does, so neither does one that stands for it in a test)
+		if self.never_waits() {
+			return false;
+		}
+		!self.is_software()
 			&& self.features.contains(
 				wgpu::Features::MULTI_DRAW_INDIRECT_COUNT
 					| wgpu::Features::INDIRECT_FIRST_INSTANCE
@@ -1271,20 +1705,23 @@ impl Gpu {
 	}
 
 	/// Capacity of the bindless sampled-texture array (`0` when unsupported).
-	pub(super) fn bindless_texture_capacity(&self) -> u32 {
+	#[doc(hidden)]
+	pub fn bindless_texture_capacity(&self) -> u32 {
 		self.bindless_texture_capacity
 	}
 
 	/// Whether `PARTIALLY_BOUND_BINDING_ARRAY` is enabled on this device.
-	pub(super) fn partially_bound_binding_array(&self) -> bool {
+	#[doc(hidden)]
+	pub fn partially_bound_binding_array(&self) -> bool {
 		self.features.contains(wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY)
 	}
 
-	/// Whether `POINT_MOMENTS_FORMAT` (`Rgba32Float`) can be bound as a write-only storage texture for
+	/// Whether `POINT_MOMENTS_FORMAT` (`Rgba16Float`) can be bound as a write-only storage texture for
 	/// the fused point-shadow moments compute pass. Software adapters (such as Windows WARP) JIT-compile
 	/// and run the barriered shared-memory compute kernel far slower than the render-pass blur, so they
 	/// keep the render-pass fallback.
-	pub(super) fn supports_point_moments_storage(&self) -> bool {
+	#[doc(hidden)]
+	pub fn supports_point_moments_storage(&self) -> bool {
 		self.adapter_info.device_type != wgpu::DeviceType::Cpu
 			&& self.device.limits().max_compute_workgroup_storage_size >= POINT_MOMENTS_WORKGROUP_BYTES
 			&& self.features.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
@@ -1294,12 +1731,12 @@ impl Gpu {
 	/// The GPU's own memory as the system shares it out (Vulkan's VK_EXT_memory_budget): what this
 	/// process uses and the budget the system gives it, which shrinks as other programs (a game) take
 	/// more. `None` on other backends or without the extension.
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	pub fn vram(&self) -> Option<Vram> {
 		None
 	}
 
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	pub fn vram(&self) -> Option<Vram> {
 		let pinned = match pinned_budget() {
 			Some(Pin::Bytes(bytes)) => Some(bytes),
@@ -1310,12 +1747,12 @@ impl Gpu {
 	}
 
 	/// The largest device-local heap: the GPU's own memory, whatever is granted (a replay's default pin)
-	#[cfg(target_vendor = "apple")]
+	#[cfg(any(target_vendor = "apple", target_arch = "wasm32"))]
 	pub fn vram_total(&self) -> Option<u64> {
 		None
 	}
 
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	pub fn vram_total(&self) -> Option<u64> {
 		// SAFETY: the adapter's own instance and physical device, read without changing anything
 		unsafe {
@@ -1327,7 +1764,7 @@ impl Gpu {
 	}
 
 	/// What VK_EXT_memory_budget says now ([`Gpu::vram`])
-	#[cfg(not(target_vendor = "apple"))]
+	#[cfg(not(any(target_vendor = "apple", target_arch = "wasm32")))]
 	fn measured_vram(&self) -> Option<Vram> {
 		// SAFETY: the adapter's own instance and physical device, read without changing anything
 		unsafe {
@@ -1375,7 +1812,7 @@ impl Gpu {
 	#[cfg(windows)]
 	fn open_adapter_memory(&self) -> Option<AdapterMemory> {
 		// SAFETY: the adapter's own instance and physical device, read without changing anything
-		let (luid, size) = unsafe {
+		let luid = unsafe {
 			let adapter = self.adapter.as_hal::<wgpu::hal::api::Vulkan>()?;
 			let instance = adapter.shared_instance().raw_instance();
 			let mut id = ash::vk::PhysicalDeviceIDProperties::default();
@@ -1384,10 +1821,9 @@ impl Gpu {
 			if id.device_luid_valid != ash::vk::TRUE {
 				return None;
 			}
-			let memory = instance.get_physical_device_memory_properties(adapter.raw_physical_device());
-			let size = memory.memory_heaps[..memory.memory_heap_count as usize].iter().filter(|heap| heap.flags.contains(ash::vk::MemoryHeapFlags::DEVICE_LOCAL)).map(|heap| heap.size).max()?;
-			(id.device_luid, size)
+			id.device_luid
 		};
+		let size = self.vram_total()?;
 		let low = u32::from_le_bytes([luid[0], luid[1], luid[2], luid[3]]);
 		let high = u32::from_le_bytes([luid[4], luid[5], luid[6], luid[7]]);
 		let counter = pdh::Counter::open(&format!("\\GPU Adapter Memory(luid_0x{high:08X}_0x{low:08X}_phys_0)\\Dedicated Usage"))?;
@@ -1407,10 +1843,13 @@ impl Gpu {
 		if let Some(poller) = self.poller.get_mut().take() {
 			let _ = poller.join();
 		}
+		// The poller can stop with work in flight, including submissions made directly on
+		// the queue. Drain it on every backend before wgpu's short queue-drop timeout
+		// can fire on a slow adapter. A lost device has nothing left to wait for.
+		#[cfg(not(target_arch = "wasm32"))]
+		poll_quietly(&self.device, &self.tracker, wgpu::PollType::wait_indefinitely());
+		#[cfg(not(target_arch = "wasm32"))]
 		if let Some(timeline) = &self.tracker.timeline {
-			if !self.tracker.is_lost() {
-				let _ = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(10)) });
-			}
 			// SAFETY: no batch left to signal it (the queue is idle) and no wait on it (the poller ended)
 			unsafe { timeline.device.destroy_semaphore(timeline.semaphore, None) };
 		}
@@ -1437,7 +1876,8 @@ impl Gpu {
 /// saved before either: after one failed write, a full disk say, the cache stayed unwritten until
 /// another pipeline was made.) One save at a time: an asker meanwhile leaves it to the one under way,
 /// and asks again with its next draw.
-pub(super) struct CacheSaves {
+#[doc(hidden)]
+pub struct CacheSaves {
 	saved_at: std::sync::atomic::AtomicU64,
 	state: Mutex<CacheSaved>,
 }
@@ -1453,12 +1893,14 @@ impl CacheSaves {
 	/// How long after a failed write the next is tried.
 	const RETRY: Duration = Duration::from_secs(30);
 
-	fn new(written: usize) -> Self {
+	#[doc(hidden)]
+	pub fn new(written: usize) -> Self {
 		Self { saved_at: Default::default(), state: Mutex::new(CacheSaved { written, failed: None }) }
 	}
 
 	/// A device without a cache or a file for it: whether a pipeline was made since the last ask.
-	fn nothing_to_write(&self, made: u64) -> bool {
+	#[doc(hidden)]
+	pub fn nothing_to_write(&self, made: u64) -> bool {
 		self.saved_at.swap(made, std::sync::atomic::Ordering::AcqRel) != made
 	}
 
@@ -1466,7 +1908,8 @@ impl CacheSaves {
 	/// it, `write` puts it on disk (whether it did), and `reset` deletes an overgrown file past
 	/// [`MAX_PIPELINE_CACHE`] so the next process builds a fresh compact cache. Whether a pipeline
 	/// was made since the last save.
-	fn save(&self, made: u64, retry: Duration, data: impl FnOnce() -> Option<Vec<u8>>, write: impl FnOnce(&[u8]) -> bool, reset: impl FnOnce() -> bool) -> bool {
+	#[doc(hidden)]
+	pub fn save(&self, made: u64, retry: Duration, data: impl FnOnce() -> Option<Vec<u8>>, write: impl FnOnce(&[u8]) -> bool, reset: impl FnOnce() -> bool) -> bool {
 		use std::sync::atomic::Ordering;
 		if self.saved_at.load(Ordering::Acquire) == made {
 			return false;
@@ -1511,7 +1954,8 @@ impl CacheSaves {
 /// Deletes an overgrown pipeline cache file (and any state-dir/store-dir mirror of the same key)
 /// so the next process starts a fresh compact cache instead of repeatedly feeding a stale 64 MiB
 /// file into `vkCreatePipelineCache`.
-fn remove_cache_file(file: &std::path::Path) -> bool {
+#[doc(hidden)]
+pub fn remove_cache_file(file: &std::path::Path) -> bool {
 	let mut removed = std::fs::remove_file(file).is_ok();
 	if let Some(name) = file.file_name() {
 		let state_copy = crate::output::state_dir().join("pipelines").join(name);
@@ -1530,10 +1974,8 @@ fn remove_cache_file(file: &std::path::Path) -> bool {
 
 /// Writes a pipeline cache's `data` to `file`, else (a shared store that cannot be written) to the
 /// state dir's copy of it; whether either holds it now.
-fn write_cache_file(file: &std::path::Path, data: &[u8]) -> bool {
-	if let Some(parent) = file.parent() {
-		let _ = std::fs::create_dir_all(parent);
-	}
+#[doc(hidden)]
+pub fn write_cache_file(file: &std::path::Path, data: &[u8]) -> bool {
 	if crate::output::write_atomic(file, data).is_ok() {
 		return true;
 	}
@@ -1544,9 +1986,6 @@ fn write_cache_file(file: &std::path::Path, data: &[u8]) -> bool {
 	if fallback == *file {
 		return false;
 	}
-	if let Some(parent) = fallback.parent() {
-		let _ = std::fs::create_dir_all(parent);
-	}
 	crate::output::write_atomic(&fallback, data).is_ok()
 }
 
@@ -1556,277 +1995,26 @@ impl Drop for Gpu {
 	}
 }
 
-#[cfg(test)]
-mod cache_tests {
-	use super::*;
-
-	/// The pipelines made count as saved once their cache is written, never before: a write that
-	/// fails is tried again once its retry is due, a driver without data is asked again, and a second
-	/// ask after a successful write asks the driver nothing.
-	#[test]
-	fn a_pipeline_cache_counts_as_saved_only_once_written() {
-		let saves = CacheSaves::new(0);
-		let asked = std::cell::Cell::new(0);
-		let data = |bytes: usize| {
-			asked.set(asked.get() + 1);
-			Some(vec![7u8; bytes])
-		};
-		// nothing made: nothing asked of the driver
-		assert!(!saves.save(0, Duration::ZERO, || data(4096), |_| panic!("nothing to write"), || panic!("not oversized")));
-		assert_eq!(asked.get(), 0);
-		// a pipeline made, and its write fails: not saved
-		assert!(saves.save(1, Duration::ZERO, || data(4096), |_| false, || panic!("not oversized")));
-		assert_eq!(asked.get(), 1);
-		// within the retry the driver is left alone, and the pipeline still counts as unsaved
-		assert!(saves.save(1, Duration::from_secs(3600), || data(4096), |_| panic!("not yet due"), || panic!("not oversized")));
-		assert_eq!(asked.get(), 1);
-		// once due it is written, with what the driver holds now
-		let written = std::cell::Cell::new(0);
-		assert!(saves.save(
-			1,
-			Duration::ZERO,
-			|| data(4096),
-			|bytes| {
-				written.set(bytes.len());
-				true
-			},
-			|| panic!("not oversized"),
-		));
-		assert_eq!((asked.get(), written.get()), (2, 4096));
-		// saved: the same pipelines ask nothing more
-		assert!(!saves.save(1, Duration::ZERO, || data(4096), |_| panic!("already written"), || panic!("not oversized")));
-		assert_eq!(asked.get(), 2);
-		// a driver that gives no data for a new pipeline is asked again
-		assert!(saves.save(2, Duration::ZERO, || None, |_| panic!("no data"), || panic!("not oversized")));
-		assert!(saves.save(2, Duration::ZERO, || data(4096 + 512), |_| panic!("no more than the file holds"), || panic!("not oversized")), "a cache that grew by under 1 KB is left as written");
-		assert!(!saves.save(2, Duration::ZERO, || data(1 << 20), |_| panic!("counted as saved"), || panic!("not oversized")));
-		// one that grew is written
-		assert!(saves.save(
-			3,
-			Duration::ZERO,
-			|| data(1 << 16),
-			|bytes| {
-				written.set(bytes.len());
-				true
-			},
-			|| panic!("not oversized"),
-		));
-		assert_eq!(written.get(), 1 << 16);
-		// a device without a cache: whether a pipeline was made since the last ask
-		let none = CacheSaves::new(0);
-		assert!(none.nothing_to_write(1) && !none.nothing_to_write(1) && none.nothing_to_write(2));
-	}
-
-	/// A cache that grows past `MAX_PIPELINE_CACHE` deletes its overgrown file so the next run
-	/// builds a fresh compact cache instead of freezing at 64 MiB forever; a driver-rejected cache
-	/// (`< written / 2`) overwrites the stale file.
-	#[test]
-	fn overgrown_pipeline_cache_resets_file_for_fresh_start() {
-		let folder = std::env::temp_dir().join(format!("r-object-pipeline-cache-reset-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&folder);
-		let file = folder.join("pipelines").join("adapter.bin");
-		assert!(write_cache_file(&file, &vec![3u8; 8192]));
-		assert!(file.is_file());
-
-		let saves = CacheSaves::new(MAX_PIPELINE_CACHE - 4096);
-		let reset_called = std::cell::Cell::new(false);
-		assert!(saves.save(
-			1,
-			Duration::ZERO,
-			|| Some(vec![9u8; MAX_PIPELINE_CACHE + 1]),
-			|_| panic!("oversized cache must reset, not write"),
-			|| {
-				reset_called.set(true);
-				remove_cache_file(&file)
-			},
-		));
-		assert!(reset_called.get(), "oversized cache triggered reset");
-		assert!(!file.exists(), "overgrown cache file removed");
-
-		// Driver rejection (< written / 2) overwrites stale file with fresh compact cache
-		let rejected = CacheSaves::new(1 << 20);
-		let written = std::cell::Cell::new(0);
-		assert!(rejected.save(
-			1,
-			Duration::ZERO,
-			|| Some(vec![5u8; 16 * 1024]),
-			|bytes| {
-				written.set(bytes.len());
-				true
-			},
-			|| panic!("compact fresh cache must not reset"),
-		));
-		assert_eq!(written.get(), 16 * 1024);
-		let _ = std::fs::remove_dir_all(&folder);
-	}
-
-	/// Pipelined non-blocking `Gpu::uploaded` ring produces identical GPU buffer/texture contents to
-	/// synchronous flushes across multiple 64 MiB-scale upload calls.
-	#[test]
-	fn async_upload_ring_matches_sync_0px() {
-		let gpu = crate::render::test_gpu();
-		let width = 64u32;
-		let height = 64u32;
-		let rgba: Vec<u8> = (0..width * height * 4).map(|i| ((i.wrapping_mul(2654435761) >> 13) & 0xff) as u8).collect();
-		let upload_and_readback = |use_ring: bool| -> Vec<u8> {
-			let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
-				label: Some("async upload test"),
-				size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-				mip_level_count: 1,
-				sample_count: 1,
-				dimension: wgpu::TextureDimension::D2,
-				format: wgpu::TextureFormat::Rgba8Unorm,
-				usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
-				view_formats: &[],
-			});
-			gpu.queue.write_texture(
-				wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-				&rgba,
-				wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) },
-				wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-			);
-			if use_ring {
-				// Trigger multiple threshold flushes (including hitting MAX_IN_FLIGHT_UPLOAD_BYTES)
-				for _ in 0..6 {
-					gpu.uploaded(UPLOAD_FLUSH_BYTES);
-				}
-			} else {
-				let sub = gpu.submit([]);
-				gpu.wait_for(sub).unwrap();
-			}
-			let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-				label: Some("async upload readback"),
-				size: (width * height * 4) as u64,
-				usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-				mapped_at_creation: false,
-			});
-			let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-			enc.copy_texture_to_buffer(
-				wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-				wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 4), rows_per_image: Some(height) } },
-				wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-			);
-			let sub = gpu.submit([enc.finish()]);
-			let (tx, rx) = std::sync::mpsc::channel();
-			readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
-				let _ = tx.send(r);
-			});
-			gpu.wait_mapped(sub, &rx).unwrap().unwrap();
-			let out = readback.slice(..).get_mapped_range().to_vec();
-			readback.unmap();
-			out
-		};
-		let sync_px = upload_and_readback(false);
-		let async_px = upload_and_readback(true);
-		assert_eq!(sync_px, rgba);
-		assert_eq!(async_px, sync_px, "async upload ring must match sync pixel-for-pixel");
-	}
-
-	/// Two devices of one adapter write one cache file: each through a temporary of its own.
-	#[test]
-	fn two_writers_of_one_cache_file_do_not_collide() {
-		let folder = std::env::temp_dir().join(format!("r-object-pipeline-cache-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&folder);
-		let file = folder.join("pipelines").join("adapter.bin");
-		let (first, second) = (vec![1u8; 1 << 20], vec![2u8; 1 << 20]);
-		std::thread::scope(|scope| {
-			for data in [&first, &second] {
-				let file = &file;
-				scope.spawn(move || {
-					for _ in 0..10 {
-						write_cache_file(file, data);
-					}
-				});
-			}
-		});
-		let written = std::fs::read(&file).unwrap();
-		assert!(written == first || written == second, "one writer's whole cache");
-		assert_eq!(std::fs::read_dir(file.parent().unwrap()).unwrap().count(), 1, "no temporary left");
-		let _ = std::fs::remove_dir_all(&folder);
-	}
-
-	/// A run with `R_OBJECT_SHADER_DIR` keeps its pipelines in a file of its own, named by what the folder holds: the
-	/// shared `pipelines/<key>` keeps its bytes and its time through a variant's read, save, reset and pruning; a copy of
-	/// the folder uses the same file, other contents (the folder edited included) another.
-	#[test]
-	fn a_shader_dir_run_never_touches_the_shared_cache_file() {
-		let root = std::env::temp_dir().join(format!("r-object-shader-dir-cache-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&root);
-		let state = root.join("state");
-		let key = "wgpu_pipeline_cache_vulkan_4318_9989";
-		let shared = CacheFile::locate(&state, key, None);
-		assert_eq!(shared.file, state.join("pipelines").join(key));
-		assert!(write_cache_file(&shared.file, &[1u8; 4096]));
-		let shared_time = std::fs::metadata(&shared.file).unwrap().modified().unwrap();
-		let folder = |name: &str, mesh: &str| {
-			let dir = root.join(name);
-			std::fs::create_dir_all(&dir).unwrap();
-			std::fs::write(dir.join("common.wgsl"), "const A: f32 = 1.0;").unwrap();
-			std::fs::write(dir.join("mesh.wgsl"), mesh).unwrap();
-			dir
-		};
-		let stock = folder("stock", "const SOFT_OCCLUSION: f32 = 0.874;");
-		let copy = folder("copy", "const SOFT_OCCLUSION: f32 = 0.874;");
-		std::fs::write(copy.join("notes.txt"), "not a shader").unwrap();
-		let variant = folder("variant", "const SOFT_OCCLUSION: f32 = 0.870;");
-		let (a, b, c) = (CacheFile::locate(&state, key, Some(&stock)), CacheFile::locate(&state, key, Some(&copy)), CacheFile::locate(&state, key, Some(&variant)));
-		assert_eq!(a.file, b.file, "a copy of a folder uses its file");
-		assert_ne!(a.file, c.file, "other shaders keep another file");
-		for located in [&a, &c] {
-			assert!(located.shared.is_none());
-			assert_ne!(located.file, shared.file);
-			assert!(located.file.starts_with(&state), "in the state dir, never the content store");
-			assert!(is_shader_dir_cache(located.file.file_name().unwrap().to_str().unwrap()));
-		}
-		std::fs::write(stock.join("mesh.wgsl"), "const SOFT_OCCLUSION: f32 = 0.875;").unwrap();
-		assert_ne!(CacheFile::locate(&state, key, Some(&stock)).file, a.file, "an edited folder keeps another file");
-		// a variant's whole life: nothing to read, saved, read back, an overgrown one reset, the rest pruned
-		assert_eq!(a.read(&state), None);
-		assert!(write_cache_file(&a.file, &[2u8; 8192]));
-		assert_eq!(a.read(&state).as_deref(), Some(&[2u8; 8192][..]));
-		assert!(write_cache_file(&c.file, &[3u8; 8192]));
-		assert!(remove_cache_file(&c.file));
-		assert!(!c.file.exists());
-		assert!(write_cache_file(&c.file, &[3u8; 8192]));
-		prune_shader_dir_caches(&a.file, 0);
-		assert!(a.file.is_file() && !c.file.exists(), "the file in use is kept, the other pruned");
-		assert_eq!(std::fs::read(&shared.file).unwrap(), vec![1u8; 4096], "the shared file keeps its bytes");
-		assert_eq!(std::fs::metadata(&shared.file).unwrap().modified().unwrap(), shared_time, "and is never written");
-		let _ = std::fs::remove_dir_all(&root);
-	}
-
-	/// Shader folders' cache files past their budget lose the least recently used first; the one in use counts as just
-	/// used and stays, and the shared file and a write's temporary are never counted or deleted.
-	#[test]
-	fn shader_dir_caches_past_their_budget_lose_the_least_recently_used() {
-		let dir = std::env::temp_dir().join(format!("r-object-shader-dir-prune-{}", std::process::id())).join("pipelines");
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
-		let key = "wgpu_pipeline_cache_vulkan_1_2";
-		let cache = |tag: &str| dir.join(format!("{key}-shaders-{tag}"));
-		let (shared, temporary) = (dir.join(key), dir.join(format!("{key}-shaders-000000000000000f.tmp7-0")));
-		let (used, old, recent) = (cache("000000000000000a"), cache("000000000000000b"), cache("000000000000000c"));
-		for (path, age) in [(&shared, 400), (&temporary, 300), (&used, 200), (&old, 100), (&recent, 50)] {
-			std::fs::write(path, [0u8; 1000]).unwrap();
-			let file = std::fs::File::options().write(true).open(path).unwrap();
-			file.set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
-		}
-		prune_shader_dir_caches(&used, 2000);
-		assert!(used.is_file() && recent.is_file() && !old.exists(), "the least recently used other file went, down to the budget");
-		prune_shader_dir_caches(&used, 0);
-		assert!(used.is_file() && !recent.exists());
-		assert!(shared.is_file() && temporary.is_file(), "never the shared file or a temporary");
-		assert!(!is_shader_dir_cache(key) && !is_shader_dir_cache("-shaders-000000000000000a") && !is_shader_dir_cache(&format!("{key}-shaders-00000000000000zz")));
-		let _ = std::fs::remove_dir_all(dir.parent().unwrap());
-	}
-}
 
 #[cfg(test)]
 mod lost_tests {
 	use std::sync::Arc;
-	use std::time::{Duration, Instant};
 
 	use super::Gpu;
+
+	#[test]
+	fn dropping_the_device_finishes_direct_queue_submissions() {
+		let gpu = Gpu::new().expect("a GPU");
+		// Keep the queue alive so its own destructor cannot run the callback for us.
+		let queue = gpu.queue.clone();
+		let (sent, received) = std::sync::mpsc::channel();
+		queue.submit([gpu.device.create_command_encoder(&Default::default()).finish()]);
+		queue.on_submitted_work_done(move || {
+			let _ = sent.send(());
+		});
+		drop(gpu);
+		received.try_recv().expect("the last submission finished before the device closed");
+	}
 
 	/// A lost device (here destroyed) tells its hooks once, and lets its waiters go at once: what is waited for after it
 	/// is never done. The GPU calls made after it fail without a panic (wgpu's default handler panics on each).
@@ -1842,19 +2030,20 @@ mod lost_tests {
 		assert!(!gpu.is_lost());
 		gpu.device.destroy();
 		// (a poll after it finds it: the poller's, or this one, which panics inside wgpu once it has)
-		let started = Instant::now();
-		while !gpu.is_lost() && started.elapsed() < Duration::from_secs(10) {
-			let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu.poll(wgpu::PollType::Poll)));
-			std::thread::sleep(Duration::from_millis(5));
-		}
-		assert!(gpu.is_lost(), "the destroyed device is lost");
+		crate::testing::until("the loss of the destroyed device", || {
+			gpu.is_lost() || {
+				let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| gpu.poll(wgpu::PollType::Poll)));
+				false
+			}
+		});
 		assert_eq!(told.lock().as_slice(), ["Destroyed"]);
 		let _ = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some("after the loss"), size: 16, usage: wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
 		let encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
 		let after = gpu.submit([encoder.finish()]);
-		let waited = Instant::now();
+		let slept = || gpu.tracker.slept.load(std::sync::atomic::Ordering::SeqCst);
+		let before = slept();
 		let _ = gpu.wait_for(after);
-		assert!(waited.elapsed() < Duration::from_secs(1), "a wait on a lost device returns at once: {:?}", waited.elapsed());
+		assert_eq!(slept(), before, "a wait on a lost device returns at once, without going to sleep");
 		assert!(gpu.poll(wgpu::PollType::Poll).is_err(), "nothing polls a lost device");
 		assert!(super::super::gpu_lost::any_lost());
 		assert_eq!(told.lock().len(), 1, "told once");
@@ -1863,7 +2052,7 @@ mod lost_tests {
 
 #[cfg(all(test, target_vendor = "apple"))]
 mod tests {
-	use std::time::{Duration, Instant};
+	use web_time::{Duration, Instant};
 
 	use super::Gpu;
 

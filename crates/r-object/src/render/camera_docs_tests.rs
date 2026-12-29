@@ -251,6 +251,14 @@ fn a_vertical_orthographic_size_is_the_views_height() {
 	ortho_mode(0, |_, height| height);
 }
 
+/// A Camera that keeps no OrthographicSize spans what a new one does: 35 studs (Studio 0.751, studio-automation new_instance_defaults).
+#[test]
+fn an_orthographic_camera_without_a_size_spans_a_new_cameras() {
+	let studio = Studio::without_an_install("camera-orthographic-default");
+	let across = square(&studio, 7.0, &[("ProjectionType", Enum::from_u32(1).into())], 200, 200).across();
+	assert!(across.iter().all(|&pixels| close(pixels, 40.0)), "{across:?}");
+}
+
 /// Enum.OrthographicMode.Horizontal: "The screen's horizontal axis will span exactly OrthographicSize studs."
 #[test]
 fn a_horizontal_orthographic_size_is_the_views_width() {
@@ -279,6 +287,21 @@ fn ortho_mode(mode: u32, pixels: impl Fn(f32, f32) -> f32) {
 			let want = 4.0 / size * pixels(width as f32, height as f32);
 			assert!(across.iter().all(|&pixels| close(pixels, want)), "{size} studs in {width} x {height}: {across:?}, not {want}");
 		}
+	}
+}
+
+/// Camera.ViewStretch: "Stretches the axis of the view not pinned by the current FieldOfViewMode or OrthographicMode."; "This lets you
+/// stretch the other axis so that pixels are not square, by a ratio of up to 2:1.": r-object leaves the property alone (docs/render.md).
+/// Roblox puts ViewStretch back to 1 as soon as a script sets it: 2, 0.5 and 1.5, set by a script, read back 1 and the pictures aren't
+/// stretched (recorded_camera_tests.rs draws the three scenes at the recorded points; also studio-harness
+/// 3d-draw/doc-camera-viewstretch-vertical-2/2026-12-24-080722-92a5fe, -vertical-0-5/2026-12-24-080853-f5f6bf and
+/// -maxaxis-1-5/2026-12-24-080938-2f835f).
+#[test]
+fn a_view_stretch_a_script_sets_does_nothing() {
+	let studio = Studio::without_an_install("camera-view-stretch-set");
+	for (mode, stretch) in [(0u32, 2.0f32), (0, 0.5), (2, 1.5)] {
+		let [wide, tall] = square(&studio, span(60.0) * 0.4, &[("FieldOfViewMode", Enum::from_u32(mode).into()), ("ViewStretch", stretch.into())], 400, 200).across();
+		assert!(close(wide, tall), "mode {mode}, ViewStretch {stretch}: {wide} x {tall}");
 	}
 }
 

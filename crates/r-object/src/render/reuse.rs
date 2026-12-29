@@ -20,7 +20,7 @@
 //! across submissions as they were submitted), so none sees another's: eight clips recording their
 //! frames side by side take one set of 1080p targets (~0.4 GB), not eight.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
@@ -30,7 +30,8 @@ use super::gpu::Gpu;
 /// frame after a long drag of quick ones finds its targets (kept for 16 renders, they were gone after
 /// a 40-frame drag, and the settled frame took 13 ms instead of 3), a batch of photos of one size
 /// keeps its own between renders.
-const KEPT_FOR: Duration = Duration::from_secs(30);
+#[doc(hidden)]
+pub const KEPT_FOR: Duration = Duration::from_secs(30);
 /// The most texture memory kept between renders: the least recently used goes first (a photo's
 /// targets at 2048 px with 4x MSAA take ~0.5 GB; a 1080p view's, its shadow atlas included, 0.2 GB).
 const KEPT_BYTES: u64 = 256 << 20;
@@ -43,13 +44,15 @@ const KEPT_BYTES_CPU: u64 = 48 << 20;
 /// draw one after another into the same targets, and a 1080p frame's (its views, AO, MSAA and sun
 /// cascades, ~0.5 GB) did not fit the budget: 27 targets and 250 MB of GPU memory were allocated
 /// (and zeroed by Windows) and freed again every frame of a map's clip.
-const IN_USE_FOR: Duration = Duration::from_millis(250);
+#[doc(hidden)]
+pub const IN_USE_FOR: Duration = Duration::from_millis(250);
 /// The smallest buffer kept (buffers come in powers of two from here, so that one serves contents
 /// that change a little in size).
 const SMALLEST_BUFFER: u64 = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct TextureKind {
+#[doc(hidden)]
+pub struct TextureKind {
 	size: wgpu::Extent3d,
 	mips: u32,
 	samples: u32,
@@ -78,41 +81,50 @@ impl TextureKind {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct BufferKind {
+#[doc(hidden)]
+pub struct BufferKind {
 	size: u64,
 	usage: wgpu::BufferUsages,
 }
 
-struct Kept<K, T> {
+#[doc(hidden)]
+pub struct Kept<K, T> {
 	kind: K,
 	item: T,
 	bytes: u64,
 	/// When it was last given back.
-	used: Instant,
+	#[doc(hidden)]
+	pub used: Instant,
 }
 
 /// What renders gave back, for later ones.
 pub struct Reuse {
-	textures: Mutex<Vec<Kept<TextureKind, wgpu::Texture>>>,
-	buffers: Mutex<Vec<Kept<BufferKind, wgpu::Buffer>>>,
+	#[doc(hidden)]
+	pub textures: Mutex<Vec<Kept<TextureKind, wgpu::Texture>>>,
+	#[doc(hidden)]
+	pub buffers: Mutex<Vec<Kept<BufferKind, wgpu::Buffer>>>,
 	/// The scratch targets ([`Lease::scratch`]): a render's n-th held at once of a kind is the n-th
 	/// of that kind here, whichever renders draw into it too
-	scratch: Mutex<Vec<Scratch>>,
+	#[doc(hidden)]
+	pub scratch: Mutex<Vec<Scratch>>,
 	/// The most texture memory kept between renders ([`KEPT_BYTES`], [`Reuse::for_adapter`])
-	kept_bytes: u64,
-	/// How long what is given back stays past that ([`IN_USE_FOR`])
-	in_use_for: Duration,
+	#[doc(hidden)]
+	pub kept_bytes: u64,
+	/// How long what goes unused stays, a buffer's only bound ([`KEPT_FOR`])
+	#[doc(hidden)]
+	pub kept_for: Duration,
 }
 
 impl Default for Reuse {
 	fn default() -> Self {
-		Self { textures: Mutex::default(), buffers: Mutex::default(), scratch: Mutex::default(), kept_bytes: KEPT_BYTES, in_use_for: IN_USE_FOR }
+		Self { textures: Mutex::default(), buffers: Mutex::default(), scratch: Mutex::default(), kept_bytes: KEPT_BYTES, kept_for: KEPT_FOR }
 	}
 }
 
 /// A scratch target: its kind, its place among those of its kind, when a render last gave it back,
 /// and how many renders hold it now.
-struct Scratch {
+#[doc(hidden)]
+pub struct Scratch {
 	kind: TextureKind,
 	index: usize,
 	texture: wgpu::Texture,
@@ -141,11 +153,11 @@ impl Reuse {
 		made
 	}
 
-	/// The pool of the tests' device, which keeps no more than its budget: its renders are many tests', of many sizes, each
-	/// done with its targets, not one clip's frames.
-	#[cfg(test)]
-	pub(super) fn of_tests(gpu: &Gpu) -> std::sync::Arc<Self> {
-		let made = std::sync::Arc::new(Self { in_use_for: Duration::ZERO, ..Self::for_adapter(gpu.adapter_info.device_type) });
+	/// The pool of the tests' device, which keeps nothing unused for long: its renders are many tests', of many sizes, each soon
+	/// done with its targets and buffers.
+	#[doc(hidden)]
+	pub fn of_tests(gpu: &Gpu) -> std::sync::Arc<Self> {
+		let made = std::sync::Arc::new(Self { kept_for: Duration::from_secs(1), ..Self::for_adapter(gpu.adapter_info.device_type) });
 		*gpu.reuse.lock() = std::sync::Arc::downgrade(&made);
 		made
 	}
@@ -253,8 +265,9 @@ impl Reuse {
 	/// Lets go of what has gone unused for [`KEPT_FOR`] by `now`, then of the least recently used
 	/// textures (scratch targets among them) past the budget ([`KEPT_BYTES`]), but not those given back within
 	/// [`IN_USE_FOR`], nor the scratch targets renders draw into now.
-	fn evict(&self, now: Instant) {
-		let fresh = |used: Instant| now.saturating_duration_since(used) < KEPT_FOR;
+	#[doc(hidden)]
+	pub fn evict(&self, now: Instant) {
+		let fresh = |used: Instant| now.saturating_duration_since(used) < self.kept_for;
 		self.buffers.lock().retain(|kept| fresh(kept.used));
 		let mut textures = self.textures.lock();
 		let mut scratch = self.scratch.lock();
@@ -276,7 +289,7 @@ impl Reuse {
 					(None, Some(shared)) => (shared, true),
 					(None, None) => break,
 				};
-				if now.saturating_duration_since(used) < self.in_use_for {
+				if now.saturating_duration_since(used) < IN_USE_FOR {
 					break;
 				}
 				total -= if scratch_first { idle.pop().map_or(0, |entry| entry.bytes) } else { textures.pop().map_or(0, |kept| kept.bytes) };
@@ -462,9 +475,9 @@ impl Drop for Lease<'_> {
 	}
 }
 
-#[cfg(test)]
 /// A light grid's texture read back: x fastest, then y, then z; the sky's visibility and the sun's light in each texel.
-pub(super) fn read_grid(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<u8> {
+#[doc(hidden)]
+pub fn read_grid(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<u8> {
 	let size = texture.size();
 	let row = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 	let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * size.height * size.depth_or_array_layers) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
@@ -474,210 +487,10 @@ pub(super) fn read_grid(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<u8> {
 		wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(size.height) } },
 		size,
 	);
-	gpu.queue.submit([encoder.finish()]);
+	gpu.turns.submit(&gpu.queue, [encoder.finish()]);
 	readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
 	gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None }).expect("GPU wait");
 	let mapped = readback.slice(..).get_mapped_range();
 	(0..size.height * size.depth_or_array_layers).flat_map(|line| mapped[(line * row) as usize..(line * row + size.width * 2) as usize].to_vec()).collect()
 }
 
-#[cfg(test)]
-mod tests {
-	use std::time::{Duration, Instant};
-
-	use super::{IN_USE_FOR, KEPT_FOR, Reuse, read_grid};
-	use crate::render::gpu::Gpu;
-
-	fn target(width: u32) -> wgpu::TextureDescriptor<'static> {
-		wgpu::TextureDescriptor {
-			label: Some("target"),
-			size: wgpu::Extent3d { width, height: 16, depth_or_array_layers: 1 },
-			mip_level_count: 1,
-			sample_count: 1,
-			dimension: wgpu::TextureDimension::D2,
-			format: wgpu::TextureFormat::Rgba16Float,
-			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-			view_formats: &[],
-		}
-	}
-
-	#[test]
-	fn a_render_takes_what_the_last_gave_back() {
-		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let reuse = Reuse::default();
-		let (texture, buffer, handed) = {
-			let lease = reuse.lease(&gpu);
-			let handed = lease.texture(&target(32));
-			lease.hand_out(&handed);
-			(lease.texture(&target(32)), lease.buffer("uniform", wgpu::BufferUsages::UNIFORM, &[7; 80]), handed)
-		};
-		{
-			let lease = reuse.lease(&gpu);
-			assert!(lease.texture(&target(32)) == texture, "the same kind: the texture given back");
-			assert!(lease.texture(&target(32)) != handed, "a texture handed out stays out");
-			assert!(lease.texture(&target(64)) != texture, "another size: a new one");
-			// a little larger: the same power of two
-			assert!(lease.buffer("uniform", wgpu::BufferUsages::UNIFORM, &[7; 96]) == buffer);
-			assert!(lease.buffer("vertices", wgpu::BufferUsages::VERTEX, &[7; 80]) != buffer, "another use: a new one");
-		}
-		reuse.give_back(handed.clone());
-		let lease = reuse.lease(&gpu);
-		let (first, second) = (lease.texture(&target(32)), lease.texture(&target(32)));
-		assert!(first == handed || second == handed, "given back by its holder");
-	}
-
-	/// A scratch target with none of its kind kept takes a texture given back of its kind (a shadow map
-	/// the shadow cache let go of) instead of making a new one.
-	#[test]
-	fn a_new_scratch_target_takes_one_given_back() {
-		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let reuse = Reuse::default();
-		let given = gpu.device.create_texture(&target(48));
-		reuse.give_back(given.clone());
-		let lease = reuse.lease(&gpu);
-		assert!(lease.scratch(&target(32)) != given, "another kind: a new one");
-		assert!(lease.scratch(&target(48)) == given, "the one given back");
-		assert!(lease.scratch(&target(48)) != given, "a second of the kind in the same render: a new one");
-		drop(lease);
-		assert!(reuse.lease(&gpu).scratch(&target(48)) == given, "the scratch target it became");
-	}
-
-	#[test]
-	fn a_released_texture_serves_its_own_render_alone() {
-		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let reuse = Reuse::default();
-		let lease = reuse.lease(&gpu);
-		let first = lease.texture(&target(32));
-		lease.release(&first);
-		let other = reuse.lease(&gpu);
-		assert!(other.texture(&target(32)) != first, "another render does not take it");
-		assert!(lease.texture(&target(32)) == first, "this render does");
-		drop((lease, other));
-		assert_eq!(reuse.stats().0, 2, "both given back once");
-	}
-
-	/// An adapter that draws on the CPU keeps 48 MiB of targets between renders and lets go of the rest
-	/// as the next render starts; a GPU keeps what its budget takes.
-	#[test]
-	fn a_cpu_adapter_keeps_less_between_renders() {
-		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		// just under 16 MiB each, of five kinds
-		let big = |index: u32| wgpu::TextureDescriptor { size: wgpu::Extent3d { width: 1024 - index, height: 2048, depth_or_array_layers: 1 }, ..target(32) };
-		for (kind, kept) in [(wgpu::DeviceType::Cpu, 3), (wgpu::DeviceType::DiscreteGpu, 5)] {
-			let reuse = Reuse::for_adapter(kind);
-			let lease = reuse.lease(&gpu);
-			for index in 0..5 {
-				lease.texture(&big(index));
-			}
-			drop(lease);
-			assert_eq!(reuse.stats().0, 5, "what a render just gave back stays for the one after it");
-			drop(reuse.lease(&gpu));
-			assert_eq!(reuse.stats().0, 5, "{kind:?}: a render right after it finds them");
-			std::thread::sleep(IN_USE_FOR + Duration::from_millis(50));
-			drop(reuse.lease(&gpu));
-			assert_eq!(reuse.stats().0, kept, "{kind:?}");
-		}
-	}
-
-	/// A target a render draws into stays its place's however far past the budget the pool is, so a render beside it draws into
-	/// the same one; once given back it goes as any other. Let go of while drawn into, it freed nothing and the next render of
-	/// its size made a second.
-	#[test]
-	fn a_target_drawn_into_stays_past_the_budget() {
-		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let reuse = Reuse { in_use_for: Duration::ZERO, ..Reuse::for_adapter(wgpu::DeviceType::Cpu) };
-		// 64 MiB of a budget of 48
-		let big = wgpu::TextureDescriptor { size: wgpu::Extent3d { width: 4096, height: 2048, depth_or_array_layers: 1 }, ..target(32) };
-		let drawing = reuse.lease(&gpu);
-		let held = drawing.scratch(&big);
-		drop(reuse.lease(&gpu).texture(&target(32)));
-		assert_eq!(reuse.stats().0, 1, "the one drawn into alone");
-		assert!(reuse.lease(&gpu).scratch(&big) == held, "a render beside it made a second");
-		drop(drawing);
-		assert_eq!(reuse.stats().0, 0);
-	}
-
-	#[test]
-	fn what_goes_unused_is_let_go() {
-		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let reuse = Reuse::default();
-		drop(reuse.lease(&gpu).texture(&target(32)));
-		assert_eq!(reuse.stats().0, 1);
-		reuse.evict(Instant::now() + KEPT_FOR - Duration::from_secs(1));
-		assert_eq!(reuse.stats().0, 1, "kept a while");
-		reuse.evict(Instant::now() + KEPT_FOR + Duration::from_secs(1));
-		assert_eq!(reuse.stats().0, 0);
-	}
-
-	#[test]
-	fn light_grid_voxels_arrive_in_order() {
-		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let reuse = Reuse::default();
-		let lease = reuse.lease(&gpu);
-		let dims = [5u32, 3, 4];
-		let values: Vec<u8> = (0..60u8).map(|index| index * 4 + 1).collect();
-		let sun: Vec<u8> = (0..60u8).map(|index| 255 - index * 3).collect();
-		// twice: a kept texture written over
-		crate::render::light_grid_texture(&gpu, |desc| lease.texture(desc), dims, &[0; 60], None, None);
-		drop(lease);
-		let lease = reuse.lease(&gpu);
-		let mut taken = None;
-		crate::render::light_grid_texture(
-			&gpu,
-			|desc| {
-				let texture = lease.texture(desc);
-				taken = Some(texture.clone());
-				texture
-			},
-			dims,
-			&values,
-			Some(&sun),
-			None,
-		);
-		let texture = taken.expect("the grid's texture");
-		assert_eq!(read_grid(&gpu, &texture), values.iter().zip(&sun).flat_map(|(&sky, &sun)| [sky, sun]).collect::<Vec<u8>>());
-	}
-
-	/// A grid drawn from the one before it: that one's texture copied, the voxels in the changed box written over it,
-	/// gives every voxel's new values, whatever texture the pool hands it.
-	#[test]
-	fn a_light_grid_from_the_one_before_writes_only_what_changed() {
-		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
-		let reuse = Reuse::default();
-		let dims = [5u32, 3, 4];
-		let index = |x: usize, y: usize, z: usize| x + 5 * (y + 3 * z);
-		let values: Vec<u8> = (0..60u8).map(|index| index * 4 + 1).collect();
-		let sun: Vec<u8> = (0..60u8).map(|index| 255 - index * 3).collect();
-		let (mut next, mut next_sun) = (values.clone(), sun.clone());
-		let (min, max) = ([1, 0, 2], [4, 2, 4]);
-		for z in min[2]..max[2] {
-			for y in min[1]..max[1] {
-				for x in min[0]..max[0] {
-					next[index(x, y, z)] ^= 0x5a;
-					next_sun[index(x, y, z)] = next_sun[index(x, y, z)].wrapping_add(17);
-				}
-			}
-		}
-		let lease = reuse.lease(&gpu);
-		let mut before = None;
-		crate::render::light_grid_texture(&gpu, |desc| {
-			let texture = lease.texture(desc);
-			before = Some(texture.clone());
-			texture
-		}, dims, &values, Some(&sun), None);
-		let before = before.unwrap();
-		lease.hand_out(&before);
-		// (the pool's other grid texture, holding other values, is what the next one is made in)
-		crate::render::light_grid_texture(&gpu, |desc| lease.texture(desc), dims, &[9; 60], None, None);
-		drop(lease);
-		let lease = reuse.lease(&gpu);
-		let mut after = None;
-		crate::render::light_grid_texture(&gpu, |desc| {
-			let texture = lease.texture(desc);
-			after = Some(texture.clone());
-			texture
-		}, dims, &next, Some(&next_sun), Some((&before, min, max, None)));
-		assert_eq!(read_grid(&gpu, &after.unwrap()), next.iter().zip(&next_sun).flat_map(|(&sky, &sun)| [sky, sun]).collect::<Vec<u8>>());
-		assert_eq!(read_grid(&gpu, &before), values.iter().zip(&sun).flat_map(|(&sky, &sun)| [sky, sun]).collect::<Vec<u8>>(), "the one before is left as it was");
-	}
-}

@@ -24,6 +24,7 @@ entry and its only executable, stored with Unix mode 0755.
 | Linux x86_64 | `ubuntu-22.04` | glibc 2.35 or later |
 | macOS arm64 | `macos-15` | renders through Metal and reads built-in content from `RobloxStudio.app` |
 | Android arm64 | none: built from source | Vulkan; draws with the lean mobile shaders, close to but not the same as the other platforms ([rendering.md](rendering.md#choices-of-our-own)) |
+| Web (wasm32) | none: built from source | WebGPU; a module that draws on a page's canvas, not the command line ([web.md](web.md)) |
 
 Android and other architectures have no release job. An Android build cross-compiles with the NDK's clang
 (API 30 here, for Android 11):
@@ -166,12 +167,18 @@ does not, and keeps the library's original defaults:
 cargo build --release                      # target/release/r-object
 cargo test --release --workspace           # tests; some need a GPU or a Studio install, see CONTRIBUTING.md
 cargo build --profile dist                 # whole-program build (thin LTO, stripped)
-cargo test --profile iter -p r-object <filter>  # iteration: r-object's crates at opt-level 1 without ThinLTO
+cargo test --profile iter --lib -- <filter>  # iteration: r-object's crates at opt-level 1 without ThinLTO
 ```
 
 For changes to `render/materials.rs`, `cargo test --profile iter --locked --manifest-path tests/materials/Cargo.toml --lib`
 runs the material rules and their unit tests from that source file. This separate package needs only the Rust
 standard library. Run the normal renderer tests for shaders, GPU drawing and interactions with the scene.
+
+`tests/host` is a program that depends on r-object. It is built without this workspace's `[patch]`, so with the crates.io
+versions of the crates in `vendor/`. After a change to those, or to code that calls them:
+`cargo test --manifest-path tests/host/Cargo.toml --lib`. Without a `Cargo.lock` in that folder it takes the newest versions
+r-object's requirements allow, as a new program does. CI also runs it at the workspace's versions, which
+`node tools/ci/host-lock.mjs` puts into that file.
 
 `--profile iter` keeps the release profile's semantics (no debug assertions or overflow checks, the
 same panic strategy) and builds only this workspace's crates cheaply: opt-level 1, no ThinLTO, while

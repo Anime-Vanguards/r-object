@@ -48,7 +48,28 @@
 				"Material.Leather, LightingStyle Realistic (2022 materials)",
 				"Material.Plaster, LightingStyle Realistic (2022 materials)",
 				"Material.Rubber, LightingStyle Realistic (2022 materials)"
-			]
+			],
+			"board": {
+				"Material.Marble, LightingStyle Realistic (2022 materials)": "materials/Marble",
+				"Material.Basalt, LightingStyle Realistic (2022 materials)": "materials/Basalt",
+				"Material.CrackedLava, LightingStyle Realistic (2022 materials)": "materials/CrackedLava",
+				"Material.Concrete, LightingStyle Realistic (2022 materials)": "materials/Concrete",
+				"Material.Limestone, LightingStyle Realistic (2022 materials)": "materials/Limestone",
+				"Material.Granite, LightingStyle Realistic (2022 materials)": "materials/Granite",
+				"Material.Pavement, LightingStyle Realistic (2022 materials)": "materials/Pavement",
+				"Material.Pebble, LightingStyle Realistic (2022 materials)": "materials/Pebble",
+				"Material.Cobblestone, LightingStyle Realistic (2022 materials)": "materials/Cobblestone",
+				"Material.Rock, LightingStyle Realistic (2022 materials)": "materials/Rock",
+				"Material.Sandstone, LightingStyle Realistic (2022 materials)": "materials/Sandstone",
+				"Material.CorrodedMetal, LightingStyle Realistic (2022 materials)": "materials/CorrodedMetal",
+				"Material.Grass, LightingStyle Realistic (2022 materials)": "materials/Grass",
+				"Material.Sand, LightingStyle Realistic (2022 materials)": "materials/Sand",
+				"Material.Snow, LightingStyle Realistic (2022 materials)": "materials/Snow",
+				"Material.Ground, LightingStyle Realistic (2022 materials)": "materials/Ground",
+				"Material.Asphalt, LightingStyle Realistic (2022 materials)": "materials/Asphalt",
+				"Material.Ice, LightingStyle Realistic (2022 materials)": "materials/Ice",
+				"Material.Glacier, LightingStyle Realistic (2022 materials)": "materials/Glacier"
+			}
 		},
 		{
 			"probe": "3d-surface/audit-materials-realistic-pre-2022*",
@@ -97,7 +118,21 @@
 				"Material.Leather, LightingStyle Realistic (pre-2022 materials)",
 				"Material.Plaster, LightingStyle Realistic (pre-2022 materials)",
 				"Material.Rubber, LightingStyle Realistic (pre-2022 materials)"
-			]
+			],
+			"board": {
+				"Material.Wood, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Wood",
+				"Material.WoodPlanks, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/WoodPlanks",
+				"Material.Basalt, LightingStyle Realistic (pre-2022 materials)": "materials-soft/Basalt-old-set",
+				"Material.CrackedLava, LightingStyle Realistic (pre-2022 materials)": "materials-soft/CrackedLava-old-set",
+				"Material.Concrete, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Concrete",
+				"Material.Pebble, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Pebble",
+				"Material.Cobblestone, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Cobblestone",
+				"Material.CorrodedMetal, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/CorrodedMetal",
+				"Material.Foil, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Foil",
+				"Material.Sand, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Sand",
+				"Material.Fabric, LightingStyle Realistic (pre-2022 materials)": "materials-legacy/Fabric",
+				"Material.Glacier, LightingStyle Realistic (pre-2022 materials)": "materials-soft/Glacier-old-set"
+			}
 		},
 		{
 			"probe": "3d-surface/audit-materials-soft-2022",
@@ -146,10 +181,36 @@
 				"Material.Leather, LightingStyle Soft (2022 materials)",
 				"Material.Plaster, LightingStyle Soft (2022 materials)",
 				"Material.Rubber, LightingStyle Soft (2022 materials)"
-			]
+			],
+			"board": {
+				"Material.Wood, LightingStyle Soft (2022 materials)": "materials-soft/Wood-soft",
+				"Material.Marble, LightingStyle Soft (2022 materials)": "materials-soft/Marble-soft",
+				"Material.Basalt, LightingStyle Soft (2022 materials)": "materials-soft/Basalt-soft",
+				"Material.Slate, LightingStyle Soft (2022 materials)": "materials-soft/Slate-soft",
+				"Material.CrackedLava, LightingStyle Soft (2022 materials)": "materials-soft/CrackedLava-soft",
+				"Material.Concrete, LightingStyle Soft (2022 materials)": "materials-soft/Concrete-soft",
+				"Material.Limestone, LightingStyle Soft (2022 materials)": "materials-soft/Limestone-soft",
+				"Material.Granite, LightingStyle Soft (2022 materials)": "materials-soft/Granite-soft",
+				"Material.Pavement, LightingStyle Soft (2022 materials)": "materials-soft/Pavement-soft",
+				"Material.Pebble, LightingStyle Soft (2022 materials)": "materials-soft/Pebble-soft",
+				"Material.Cobblestone, LightingStyle Soft (2022 materials)": "materials-soft/Cobblestone-soft",
+				"Material.Rock, LightingStyle Soft (2022 materials)": "materials-soft/Rock-soft",
+				"Material.Sandstone, LightingStyle Soft (2022 materials)": "materials-soft/Sandstone-soft",
+				"Material.CorrodedMetal, LightingStyle Soft (2022 materials)": "materials-soft/CorrodedMetal-soft",
+				"Material.DiamondPlate, LightingStyle Soft (2022 materials)": "materials-soft/DiamondPlate-soft",
+				"Material.Foil, LightingStyle Soft (2022 materials)": "materials-soft/Foil-soft",
+				"Material.Grass, LightingStyle Soft (2022 materials)": "materials-soft/Grass-soft",
+				"Material.LeafyGrass, LightingStyle Soft (2022 materials)": "materials-soft/LeafyGrass-soft",
+				"Material.Sand, LightingStyle Soft (2022 materials)": "materials-soft/Sand-soft",
+				"Material.Snow, LightingStyle Soft (2022 materials)": "materials-soft/Snow-soft",
+				"Material.Ground, LightingStyle Soft (2022 materials)": "materials-soft/Ground-soft",
+				"Material.Asphalt, LightingStyle Soft (2022 materials)": "materials-soft/Asphalt-soft",
+				"Material.Ice, LightingStyle Soft (2022 materials)": "materials-soft/Ice-soft",
+				"Material.Glacier, LightingStyle Soft (2022 materials)": "materials-soft/Glacier-soft"
+			}
 		},
 		{
-			"probe": "3d-surface/audit-materials-soft-pre-2022",
+			"probe": "3d-surface/audit-materials-soft-pre-2022*",
 			"page": "materials",
 			"cases": [
 				"Material.Plastic, LightingStyle Soft (pre-2022 materials)",
@@ -195,7 +256,21 @@
 				"Material.Leather, LightingStyle Soft (pre-2022 materials)",
 				"Material.Plaster, LightingStyle Soft (pre-2022 materials)",
 				"Material.Rubber, LightingStyle Soft (pre-2022 materials)"
-			]
+			],
+			"board": {
+				"Material.WoodPlanks, LightingStyle Soft (pre-2022 materials)": "materials-soft/WoodPlanks-soft-old-set",
+				"Material.Basalt, LightingStyle Soft (pre-2022 materials)": "materials-soft/Basalt-soft-old-set",
+				"Material.Slate, LightingStyle Soft (pre-2022 materials)": "materials-soft/Slate-soft-old-set",
+				"Material.CrackedLava, LightingStyle Soft (pre-2022 materials)": "materials-soft/CrackedLava-soft-old-set",
+				"Material.Concrete, LightingStyle Soft (pre-2022 materials)": "materials-soft/Concrete-soft-old-set",
+				"Material.Granite, LightingStyle Soft (pre-2022 materials)": "materials-soft/Granite-soft-old-set",
+				"Material.Cobblestone, LightingStyle Soft (pre-2022 materials)": "materials-soft/Cobblestone-soft-old-set",
+				"Material.CorrodedMetal, LightingStyle Soft (pre-2022 materials)": "materials-soft/CorrodedMetal-soft-old-set",
+				"Material.Foil, LightingStyle Soft (pre-2022 materials)": "materials-soft/Foil-soft-old-set",
+				"Material.Sand, LightingStyle Soft (pre-2022 materials)": "materials-soft/Sand-soft-old-set",
+				"Material.Fabric, LightingStyle Soft (pre-2022 materials)": "materials-soft/Fabric-soft-old-set",
+				"Material.Glacier, LightingStyle Soft (pre-2022 materials)": "materials-soft/Glacier-soft-old-set"
+			}
 		},
 		{
 			"probe": "3d-surface/audit-reflectance",
@@ -632,6 +707,11 @@
 				"Sky.SkyboxOrientation (0, 90, 0)",
 				"Sky.SkyboxOrientation (45, 0, 0)"
 			],
+			"board": {
+				"Sky.StarCount 0": "sky/stars-0",
+				"Sky.StarCount 3000": "sky/stars-3000",
+				"Sky.StarCount 5000": "sky/stars-5000"
+			},
 			"scenes": 12
 		},
 		{
@@ -661,13 +741,36 @@
 			"page": "sky",
 			"cases": [
 				"Clouds.Cover 0.3",
-				"Clouds.Cover 0.6",
 				"Clouds.Cover 1",
-				"Clouds.Density 0.2",
-				"Clouds.Density 1",
-				"Clouds.Color red"
+				"Clouds.Density 1"
 			],
-			"scenes": 6
+			"board": {
+				"Clouds.Cover 0.3": "sky/clouds-0.3-0.5-clock-12",
+				"Clouds.Cover 1": "sky/clouds-1-1-clock-12",
+				"Clouds.Density 1": "sky/clouds-1-1-clock-12"
+			},
+			"scenes": 3
+		},
+		{
+			"probe": "3d-light/doc-clouds-cover-0-6",
+			"page": "sky",
+			"cases": [
+				"Clouds.Cover 0.6"
+			]
+		},
+		{
+			"probe": "3d-light/doc-clouds-density-0-2-cover-1",
+			"page": "sky",
+			"cases": [
+				"Clouds.Density 0.2"
+			]
+		},
+		{
+			"probe": "3d-light/doc-clouds-color-red-cover-1",
+			"page": "sky",
+			"cases": [
+				"Clouds.Color red"
+			]
 		},
 		{
 			"probe": "3d-light/audit-bloomeffect-*",
@@ -814,7 +917,16 @@
 				"ParticleEmitter.Brightness 5",
 				"ParticleEmitter.ZOffset 2",
 				"ParticleEmitter:Clear() after Emit"
-			]
+			],
+			"board": {
+				"ParticleOrientation.FacingCamera": "particles/orientation-FacingCamera",
+				"ParticleOrientation.FacingCameraWorldUp": "particles/orientation-FacingCameraWorldUp",
+				"ParticleOrientation.VelocityParallel": "particles/orientation-VelocityParallel",
+				"ParticleOrientation.VelocityPerpendicular": "particles/orientation-VelocityPerpendicular",
+				"ParticleEmitter.LightInfluence 0": "particles/lightemission-0-lightinfluence-0",
+				"ParticleEmitter.LightInfluence 1": "particles/lightemission-0-lightinfluence-1",
+				"ParticleEmitter.ZOffset 2": "particles/zoffset-2"
+			}
 		},
 		{
 			"probe": "3d-draw/audit-fire-smoke-sparkles",
@@ -822,19 +934,55 @@
 			"cases": [
 				"Fire at defaults",
 				"Fire.Size 2",
-				"Fire.Size 10",
 				"Fire.Heat 0",
 				"Fire.Heat 25",
 				"Fire.Color and SecondaryColor",
-				"Smoke at defaults",
-				"Smoke.Size 5",
 				"Smoke.Opacity 0.5",
 				"Smoke.RiseVelocity 0",
 				"Smoke.Color red",
 				"Sparkles at defaults",
-				"Sparkles.SparkleColor red",
 				"ForceField.Visible true",
 				"Explosion.Visible true"
+			],
+			"board": {
+				"Fire at defaults": "effects/fire-size5-heat9",
+				"Fire.Size 2": "effects/fire-size-2",
+				"Fire.Heat 0": "effects/fire-size5-heat0",
+				"Fire.Heat 25": "effects/fire-size5-heat25",
+				"Fire.Color and SecondaryColor": "effects/fire-colors",
+				"Smoke.Opacity 0.5": "effects/smoke-opacity-0.5",
+				"Smoke.RiseVelocity 0": "effects/smoke-zero-rise",
+				"Smoke.Color red": "effects/smoke-colored",
+				"Sparkles at defaults": "effects/sparkles",
+				"Explosion.Visible true": "explosions/age-9"
+			}
+		},
+		{
+			"probe": "3d-draw/doc-fire-size-10",
+			"page": "effects",
+			"cases": [
+				"Fire.Size 10"
+			]
+		},
+		{
+			"probe": "3d-draw/doc-smoke-defaults",
+			"page": "effects",
+			"cases": [
+				"Smoke at defaults"
+			]
+		},
+		{
+			"probe": "3d-draw/doc-smoke-size-5",
+			"page": "effects",
+			"cases": [
+				"Smoke.Size 5"
+			]
+		},
+		{
+			"probe": "3d-draw/doc-sparkles-red",
+			"page": "effects",
+			"cases": [
+				"Sparkles.SparkleColor red"
 			]
 		},
 		{

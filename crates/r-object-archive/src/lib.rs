@@ -26,6 +26,7 @@
 mod manifest;
 mod pack;
 mod scene;
+mod settings;
 #[cfg(test)]
 mod tests;
 mod zip;
@@ -36,7 +37,7 @@ use std::ops::Range;
 
 pub use manifest::{Asset, Content, Manifest, Package};
 pub use pack::Builder;
-pub use scene::{EmbeddedContent, Report};
+pub use scene::{BinaryCondition, EmbeddedContent, Report, binary_condition};
 
 /// The ZIP local file header signature every archive starts with.
 const ZIP_MAGIC: &[u8] = b"PK\x03\x04";
@@ -195,6 +196,20 @@ pub fn unwrap_with<'a>(bytes: &'a [u8], limits: &Limits) -> Result<Scene<'a>> {
 	Archive::open_with(bytes, limits)?.flatten()
 }
 
+/// The instances the binary place or model `bytes` says it has: the most of what its header and its classes count, since a
+/// parser makes room for as many before it reads any. A count its chunk is too short for is an error.
+pub fn declared_instances(bytes: &[u8], limits: &Limits) -> Result<u64> {
+	scene::declared_instances(bytes, limits.max_chunk_bytes)
+}
+
+/// The binary place `bytes` with only its look in it: its Lighting and MaterialService with all they hold, its Workspace's
+/// cameras and its Terrain's Clouds. A parser reads the same values for those from it as from `bytes`, in the memory they need
+/// instead of the whole place's. `None` when `bytes` is not a place, or lists its instances in a way this does not know: read
+/// `bytes` itself then.
+pub fn place_settings(bytes: &[u8], limits: &Limits) -> Option<Vec<u8>> {
+	settings::place_settings(bytes, limits.max_chunk_bytes)
+}
+
 /// A validated archive over borrowed bytes. Members are stored uncompressed, so every object is a
 /// slice of the input.
 #[derive(Debug)]
@@ -251,17 +266,15 @@ impl<'a> Archive<'a> {
 				"the ZIP has no manifest.jsonl, so it is not a Roblox archive (.rbx)".into(),
 			));
 		};
-		let verify = manifest::Digest::named(&manifest.digest_algorithm);
-		if verify.is_none() {
+		let verified = manifest.digest_algorithm.eq_ignore_ascii_case(manifest::BLAKE3_128);
+		if !verified {
 			warnings.push(format!(
 				"objects were not checked against their names: digest algorithm '{}' is not one this reader computes",
 				manifest.digest_algorithm
 			));
 		}
 		for (digest, range) in &objects {
-			if let Some(verify) = verify
-				&& verify.hex(&bytes[range.clone()]) != *digest
-			{
+			if verified && manifest::digest_hex(&bytes[range.clone()]) != *digest {
 				return Err(Error::Digest { digest: digest.clone() });
 			}
 		}
@@ -278,7 +291,7 @@ impl<'a> Archive<'a> {
 		if unlisted > 0 {
 			warnings.push(format!("{unlisted} object(s) have no content record"));
 		}
-		Ok(Self { bytes, manifest, objects, verified: verify.is_some(), warnings, limits: limits.clone() })
+		Ok(Self { bytes, manifest, objects, verified, warnings, limits: limits.clone() })
 	}
 
 	/// The parsed manifest.

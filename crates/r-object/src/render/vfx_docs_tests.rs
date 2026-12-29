@@ -3,16 +3,20 @@
 
 use glam::{Affine3A, Quat, Vec3};
 use rbx_dom_weak::InstanceBuilder;
-use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, Content, ContentId, Enum, NumberSequence, NumberSequenceKeypoint, Ref};
+use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, Content, ContentId, Enum, Ref};
 
 use super::beams::BeamVertex;
 use super::documented_tests::{SIDE, Studio, daylight, lit};
 use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 use crate::scene::extract::extract;
-use crate::scene::load::Document;
 use crate::scene::playback::{Action, Motion, MotionKey, Playback};
 use crate::scene::trails::TrailPoint;
 use crate::scene::{Beam, Geometry, Scene, Trail};
+
+#[doc(hidden)]
+#[cfg(test)]
+pub use r_object_test_kit::render::vfx_docs_tests::in_test_kit;
+pub(crate) use in_test_kit::{constant, numbers, play};
 
 /// Where the pictures are taken from, looking along +Z.
 const EYE: Vec3 = Vec3::new(0.0, 0.0, -10.0);
@@ -24,30 +28,12 @@ pub(super) fn at(x: f32, y: f32, z: f32) -> Affine3A {
 	Affine3A::from_translation(Vec3::new(x, y, z))
 }
 
-pub(super) fn numbers(keys: &[(f32, f32)]) -> NumberSequence {
-	NumberSequence { keypoints: keys.iter().map(|&(time, value)| NumberSequenceKeypoint::new(time, value, 0.0)).collect() }
-}
-
-pub(super) fn constant(value: f32) -> NumberSequence {
-	numbers(&[(0.0, value), (1.0, value)])
-}
-
 pub(super) fn colors(keys: &[(f32, Vec3)]) -> ColorSequence {
 	ColorSequence { keypoints: keys.iter().map(|&(time, color)| ColorSequenceKeypoint::new(time, Color3::new(color.x, color.y, color.z))).collect() }
 }
 
 pub(super) fn tint(color: Vec3) -> ColorSequence {
 	colors(&[(0.0, color), (1.0, color)])
-}
-
-/// The scene `document` shows at the playback's time.
-pub(super) fn play(document: &mut Document, playback: Playback) -> Scene {
-	let resolved = playback.resolve(document).expect("a playback");
-	let undo = resolved.apply_state(document).expect("its state");
-	let mut scene = extract(document);
-	resolved.apply_history(document, &mut scene);
-	undo.restore(document);
-	scene
 }
 
 /// A model whose invisible part "Holder" has two attachments at `ends` and a Beam or Trail of that name between them.
@@ -89,7 +75,7 @@ type Row = [BeamVertex; 2];
 
 fn rows(vertices: &[BeamVertex]) -> Vec<Row> {
 	let mut rows: Vec<Row> = vertices.chunks(6).map(|quad| [quad[0], quad[1]]).collect();
-	rows.extend(vertices.chunks(6).next_back().map(|quad| [quad[5], quad[2]]));
+	rows.extend(vertices.chunks(6).next_back().map(|quad| [quad[2], quad[4]]));
 	rows
 }
 
@@ -145,7 +131,7 @@ fn apart(a: f32, b: f32) -> f32 {
 	gap.min(1.0 - gap)
 }
 
-fn rgb(picture: &[u8], x: usize, y: usize) -> [i32; 3] {
+pub(super) fn rgb(picture: &[u8], x: usize, y: usize) -> [i32; 3] {
 	[0, 1, 2].map(|channel| picture[(y * SIDE + x) * 4 + channel] as i32)
 }
 
@@ -172,7 +158,7 @@ fn shown(studio: &Studio, class: &str, builder: InstanceBuilder, background: f32
 	(rgb(&picture, 48, 48), rgb(&picture, 48, 4))
 }
 
-fn dark(_: &mut crate::scene::Environment) {}
+pub(super) fn dark(_: &mut crate::scene::Environment) {}
 
 /// A strip of one colour, unlit, at a LightEmission, over a background.
 fn blended(studio: &Studio, class: &str, color: Vec3, emission: f32, background: f32) -> ([i32; 3], [i32; 3]) {
@@ -371,13 +357,18 @@ const RED: Vec3 = Vec3::X;
 const GREEN: Vec3 = Vec3::Y;
 const BLUE: Vec3 = Vec3::Z;
 
+/// Whether a beam's vertex shows `color`: it holds whole 255ths, cut down, so each channel is up to one of them under it and never over it.
+fn holds(vertex: Vec3, color: Vec3) -> bool {
+	(color - vertex).to_array().iter().all(|under| (-1e-5..1.01 / 255.0).contains(under))
+}
+
 /// Beam.Color: "Determines the color of the beam across its Segments": the sequence runs from Attachment0 to Attachment1.
 #[test]
 fn a_beams_color_runs_from_its_start_to_its_end() {
 	let rows = beam_rows(&beam(new_beam().with_property("Color", colors(&[(0.0, RED), (1.0, BLUE)]))));
 	for row in &rows {
 		let share = (middle(row).x + 4.0) / 8.0;
-		assert!(color(row).distance(RED.lerp(BLUE, share)) < 1e-3, "{share} along: {}", color(row));
+		assert!(holds(color(row), RED.lerp(BLUE, share)), "{share} along: {}", color(row));
 	}
 }
 
@@ -387,7 +378,7 @@ fn a_beams_color_runs_from_its_start_to_its_end() {
 fn a_beams_segment_shows_two_colors() {
 	let rows = beam_rows(&beam(new_beam().with_property("Segments", 1i32).with_property("Color", colors(&[(0.0, RED), (0.5, GREEN), (1.0, BLUE)]))));
 	assert_eq!(rows.len(), 2);
-	assert!(color(&rows[0]).distance(RED) < 1e-3 && color(&rows[1]).distance(BLUE) < 1e-3);
+	assert!(holds(color(&rows[0]), RED) && holds(color(&rows[1]), BLUE), "{} to {}", color(&rows[0]), color(&rows[1]));
 }
 
 /// Beam.Color: "a Beam will need to have at least `n-1` segments in order for the color to display correctly, where `n` is the number of
@@ -414,7 +405,7 @@ fn a_beam_facing_the_camera_shows_its_whole_width_from_everywhere() {
 			let mut vertices = Vec::new();
 			super::beams::triangles(&beam, eye, eye.normalize(), &mut vertices);
 			let side_on = vertices.chunks(6).map(|quad| {
-				let along = (Vec3::from(quad[2].position) - Vec3::from(quad[1].position)).normalize();
+				let along = (Vec3::from(quad[4].position) - Vec3::from(quad[1].position)).normalize();
 				let sight = (Vec3::from(quad[0].position) - eye).normalize();
 				along.cross(sight).length() / (vertices.len() / 6) as f32
 			});
@@ -502,11 +493,12 @@ fn a_beams_local_transparency_modifier_of_1_hides_it() {
 	assert_eq!(middle, background);
 }
 
-/// Beam.Segments: "The Segments property sets how many straight segments the beam is made up of, with a default value of 10."
+/// Beam.Segments: "The Segments property sets how many straight segments the beam is made up of, with a default value of 10." (On a curve
+/// whose rows all lie more than beams.rs ROW_GAP apart; nearer ones are left out.)
 #[test]
 fn a_beam_has_10_segments_unless_told() {
 	let count = |segments: Option<i32>| {
-		let builder = new_beam().with_property("CurveSize0", 4.0f32);
+		let builder = new_beam().with_property("CurveSize0", 4.0f32).with_property("CurveSize1", 4.0f32);
 		beam_rows(&beam(match segments {
 			Some(segments) => builder.with_property("Segments", segments),
 			None => builder,
@@ -522,7 +514,8 @@ fn a_beam_has_10_segments_unless_told() {
 fn a_segment_goes_from_one_transparency_to_the_next() {
 	let rows = beam_rows(&beam(new_beam().with_property("Segments", 1i32).with_property("Transparency", numbers(&[(0.0, 0.2), (0.5, 1.0), (1.0, 0.4)]))));
 	assert_eq!(rows.len(), 2);
-	assert!((rows[0][0].color[3] - 0.8).abs() < 1e-5 && (rows[1][0].color[3] - 0.6).abs() < 1e-5);
+	// a vertex holds whole 255ths, cut down
+	assert!((rows[0][0].color[3] - 0.8).abs() < 1.01 / 255.0 && (rows[1][0].color[3] - 0.6).abs() < 1.01 / 255.0);
 }
 
 /// Beam.Segments: "a Beam requires at least `n-1` segments to display correctly, where `n` is the number of keypoint associated with the
@@ -594,7 +587,8 @@ fn a_beams_transparency_can_fade_over_time() {
 	let fade = |at: f32, value: f32| Action { set: [("Transparency".to_string(), serde_json::json!([[0.0, value, 0.0], [1.0, value, 0.0]]))].into(), ..on_beam(at) };
 	let opacity = |time: f32| beam_rows(&beam_at(new_beam().with_property("Transparency", constant(0.0)), (1..=10).map(|step| fade(step as f32 * 0.1, step as f32 * 0.1)).collect(), time))[0][0].color[3];
 	let seen: Vec<f32> = [0.05, 0.35, 0.65, 0.95].iter().map(|&time| opacity(time)).collect();
-	assert!((seen[0] - 1.0).abs() < 1e-3 && (seen[1] - 0.7).abs() < 1e-3 && (seen[2] - 0.4).abs() < 1e-3 && (seen[3] - 0.1).abs() < 1e-3, "{seen:?}");
+	// a vertex holds whole 255ths, cut down
+	assert!(seen.iter().zip([1.0, 0.7, 0.4, 0.1]).all(|(seen, set)| (seen - set).abs() < 1.01 / 255.0), "{seen:?}");
 }
 
 /// Beam.Width0: "The width of the beam at its origin (Attachment0), in studs."
@@ -621,10 +615,10 @@ fn width1_is_the_width_at_the_end() {
 }
 
 /// Beam.Width1: "The beam's width will change linearly from Width0 studs at its origin (Attachment0)": along a curved beam too, by the
-/// distance along it.
+/// distance along it. (On a curve that never turns back, its rows 0.14 to 0.37 studs apart: none is left out, so they give its length.)
 #[test]
 fn a_curved_beams_width_goes_linearly_from_width0() {
-	let rows = beam_rows(&beam(new_beam().with_property("Width0", 2.0f32).with_property("Width1", 0.0f32).with_property("CurveSize0", 9.0f32).with_property("Segments", 40i32)));
+	let rows = beam_rows(&beam(new_beam().with_property("Width0", 2.0f32).with_property("Width1", 0.0f32).with_property("CurveSize0", 5.0f32).with_property("CurveSize1", 3.0f32).with_property("Segments", 40i32)));
 	let mut along = vec![0.0f32];
 	for pair in rows.windows(2) {
 		along.push(along[along.len() - 1] + middle(&pair[0]).distance(middle(&pair[1])));

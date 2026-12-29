@@ -1,0 +1,67 @@
+# Every outside library of this workspace with the features the whole build turns on, and no code: tools/ci/deps-crate.mjs writes it.
+# With `-p r-object-deps` beside another crate, a build of that crate takes the libraries the whole build has. Nothing depends on it.
+[package]
+name = "r-object-deps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[lib]
+path = "lib.rs"
+test = false
+doctest = false
+
+[features]
+default = []
+dhat-heap = ["dhat"]
+x264 = []
+
+[dependencies]
+anyhow = { workspace = true }
+ash = { workspace = true }
+blake3 = { workspace = true }
+bytemuck = { workspace = true }
+clap = { workspace = true }
+crc32fast = { workspace = true }
+dhat = { workspace = true, optional = true }
+draco-core = { version = "2.2.1", default-features = false, features = ["decoder", "edgebreaker_valence_decode", "legacy_bitstream_decode", "point_cloud_decode"] }
+flate2 = { version = "1.1" }
+foldhash = { workspace = true }
+glam = { workspace = true }
+image = { version = "0.25.8", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tga", "webp"] }
+libloading = { workspace = true }
+lz4_flex = { version = "0.13.1", default-features = false, features = ["checked-decode", "safe-decode", "safe-encode", "std"] }
+parking_lot = { workspace = true }
+png = { workspace = true }
+pollster = { workspace = true }
+rayon = { workspace = true }
+rbx_binary = { workspace = true }
+rbx_dom_weak = { workspace = true }
+rbx_reflection = { workspace = true }
+rbx_reflection_database = { workspace = true }
+rbx_xml = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+web-time = { workspace = true }
+wgpu = { workspace = true }
+zstd = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ash = { workspace = true }
+libloading = { workspace = true }
+ureq = { version = "3.4", default-features = false, features = ["gzip", "rustls"] }
+wgpu = { workspace = true, features = ["dx12", "noop", "vulkan"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["fragile-send-sync-non-atomic-wasm", "webgpu"] }
+
+[target.'cfg(target_vendor = "apple")'.dependencies]
+wgpu = { workspace = true, features = ["metal"] }
+
+[target.'cfg(windows)'.dependencies]
+libmimalloc-sys = { workspace = true }
+mimalloc = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_System_Ioctl", "Win32_System_Registry"] }

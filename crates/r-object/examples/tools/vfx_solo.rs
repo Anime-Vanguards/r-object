@@ -10,7 +10,8 @@ pub fn main() -> anyhow::Result<()> {
 	let camera: r_object::render::camera::CameraSpec = serde_json::from_str(&args.next().expect("camera JSON"))?;
 	let out = std::path::PathBuf::from(args.next().expect("out dir"));
 	let prefixes: Vec<String> = args.collect();
-	let mut document = r_object::scene::load::read_file(std::path::Path::new(&model))?;
+	let mut document = r_object::scene::load::read_bytes_as(&std::fs::read(&model)?, playback.play)?;
+	playback.played_on(&mut document);
 	let resolved = playback.resolve(&document)?;
 	resolved.apply_state(&mut document)?;
 	let mut scene = r_object::scene::extract::extract(&document);

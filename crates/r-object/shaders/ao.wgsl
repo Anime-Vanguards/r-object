@@ -1,9 +1,9 @@
-// Screen-space ambient occlusion in the manner of the open literature (a disk of samples against the pixel's plane with
-// a range falloff, a depth-aware blur, a joint bilateral upsampling), its figures fitted to Studio's pictures
+// Screen-space ambient occlusion in the manner of the open literature (a spiral of samples against the pixel's plane with
+// a range falloff, a depth-aware blur, a joint bilateral upsampling), its figures measured on Roblox's pictures
 // (render::ao). The opaque parts' depth, the farthest of a pixel's 4 samples, halved to the farthest of 2 x 2 pixels;
 // the occlusion of each half-resolution pixel by a spiral of samples turned per pixel; the results blurred at half
 // resolution; then each pixel's of the four round it, by their distance and depth. The surfaces' flat ambient and sky
-// light take it (mesh.wgsl).
+// light take its square (mesh.wgsl kept_light).
 
 struct AoParams {
 	// xyz the camera's forward, w its near plane
@@ -13,20 +13,21 @@ struct AoParams {
 	right: vec4<f32>,
 	// xyz what a unit of ndc y adds, w the strength
 	up: vec4<f32>,
-	// x the depth tolerance's factor (studs per stud^power) and y its power of the view depth, z the range (studs), w
-	// the sine a sample counts from
+	// x how much lower a sample counts than it is over the pixel's plane (studs a stud of view depth), y the reach (studs),
+	// z the cosine up to which one counts nothing, w the ways each place is seen: 4 quarter turns, 2 opposite ones or 1
 	params: vec4<f32>,
-	// x the blur's tolerance (studs at 50 studs of view depth, growing as its square), y the difference in depth that
-	// counts as none (a share of the depth), z the fade's view depth and w its width (studs)
+	// y the difference in depth that counts as none, z the fade's view depth and w its width (studs); x unused
 	extra: vec4<f32>,
-	// x what a sample past the range still counts, y the square of its reach (studs²), z what one within the range loses a stud, w 1 over
-	// the share of the disk's radius where the samples past the range end
-	tail: vec4<f32>,
+	// x the weight no occlusion has in the last pass (1 / stud); y and z how alike two steps in 1 / depth are over which the blur goes
+	// on (`runs_on`), y in 1 / stud^2; w unused
+	across: vec4<f32>,
+	// x the camera's near plane over its far one, 0 without one; y the frames of a Roblox client a result stands for, 1 or 24; z and w unused
+	planes: vec4<f32>,
 }
 
 // each pixel's surface depth (the prepass's, the farthest covered sample's with several; 0: none)
 @group(0) @binding(0) var depths: texture_2d<f32>;
-// the normals at the pass's resolution (fs_ao_half: the surfaces'; fs_ao: the half-resolution ones)
+// the half-resolution normals (fs_ao); the surfaces' for the kept occlusion's tiles (cs_ao_changed, cs_ao_keep)
 @group(0) @binding(1) var normals: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> ao: AoParams;
 // the half-resolution results: the disk's (fs_ao_blur), or the blurred ones (fs_ao_up)
@@ -35,12 +36,45 @@ struct AoParams {
 // fails to make any pipeline that reads a multisampled depth texture
 @group(0) @binding(5) var depth_samples: texture_multisampled_2d<f32>;
 @group(0) @binding(6) var normal_samples: texture_multisampled_2d<f32>;
-// the half-resolution depth, reversed as the surfaces' (0: none)
+// 1 over the half-resolution view depth (0: no surface)
 @group(0) @binding(7) var half_depths: texture_2d<f32>;
+@group(0) @binding(8) var nearest: sampler;
+
+// how deep a sample's point lies at most (studs): one among pixels no surface covers
+const FARTHEST: f32 = 5000.0;
 
 // the view depth of a reversed depth above 0
 fn view_depth(depth: f32) -> f32 {
 	return ao.forward.w / depth;
+}
+
+// the point `depth` deep that shows at `at` (pixels) in a picture of `size`, the eye at the origin
+fn point(at: vec2<f32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
+	return (ao.forward.xyz + ao.right.xyz * (at.x / size.x * 2.0 - 1.0) + ao.up.xyz * (1.0 - at.y / size.y * 2.0)) * depth;
+}
+
+// A number from 0 to 1 as a 16-bit float holds it: its first 11 bits, the rest cut off
+fn sixteen(a: f32) -> f32 {
+	return bitcast<f32>(bitcast<u32>(a) & 0xffffe000u);
+}
+
+// The planes of the depth the occlusion works on (studs): the documented Camera.NearPlaneZ, and the far one
+const NEAR_PLANE: f32 = 0.1;
+const FAR_PLANE: f32 = 100000.0;
+
+// An inverse view depth as the occlusion's passes hold it: the reversed depth between those planes cut to a 16-bit float's 10
+// bits, 0.05 studs apart at 50 studs and 0.35 at 540 (the stripes on the far floor of the scene board's camera/fov-1).
+fn held(inverse: f32) -> f32 {
+	let reversed = NEAR_PLANE * inverse - NEAR_PLANE / FAR_PLANE;
+	return (sixteen(reversed) + NEAR_PLANE / FAR_PLANE) / NEAR_PLANE;
+}
+
+// A view depth as the blur and the last pass hold it, in units of 1000 studs cut to a 16-bit float as well: 0.008 studs apart at 12
+// studs, 0.24 at 400. A half-resolution pixel's comes from the reversed depth it holds, a pixel's own from its whole one. On a surface that
+// faces the camera the two are the same at about half of all distances and a step apart at the others, which costs it some shade there:
+// by calculation 2 % at 12 studs, 6 % at 36, a third at 401, none at 400.
+fn stored(depth: f32) -> f32 {
+	return sixteen(depth / 1000.0) * 1000.0;
 }
 
 // The half-resolution depth and normal: the farthest of a half-resolution pixel's 2 x 2 pixels, with its normal
@@ -49,131 +83,256 @@ struct AoHalf {
 	@location(1) normal: vec4<f32>,
 }
 
+// The direction of the surface that `pixel` shows, at the point p: of the two neighbours on each diagonal the step to the one nearer to
+// it in depth, and the cross product of the two steps. (None where a diagonal has no surface: a pixel alone before the sky.)
+fn direction(pixel: vec2<i32>, size: vec2<i32>, p: vec3<f32>) -> vec3<f32> {
+	let own = textureLoad(depths, pixel, 0).x;
+	var steps = array<vec3<f32>, 2>(vec3<f32>(0.0), vec3<f32>(0.0));
+	for (var diagonal = 0; diagonal < 2; diagonal++) {
+		let way = vec2<i32>(1, 1 - diagonal * 2);
+		var least = 1e9;
+		for (var side = 1; side >= -1; side -= 2) {
+			let at = pixel + way * side;
+			if (any(at < vec2<i32>(0)) || any(at >= size)) {
+				continue;
+			}
+			let there = textureLoad(depths, at, 0).x;
+			if (there > 0.0 && abs(there - own) < least) {
+				least = abs(there - own);
+				steps[diagonal] = (point(vec2<f32>(at) + 0.5, vec2<f32>(size), view_depth(there)) - p) * f32(side);
+			}
+		}
+	}
+	return cross(steps[0], steps[1]);
+}
+
 @fragment
 fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
-	let at = vec2<i32>(input.clip.xy) * 2;
-	let last = vec2<i32>(textureDimensions(depths)) - 1;
-	// reversed depth: 0 uncovered, smaller further
-	var farthest = 2.0;
-	var chosen = at;
-	for (var y = 0; y < 2; y++) {
-		for (var x = 0; x < 2; x++) {
-			let q = min(at + vec2<i32>(x, y), last);
-			let d = textureLoad(depths, q, 0).x;
-			if (d < farthest) {
-				farthest = d;
-				chosen = q;
-			}
+	let size = vec2<i32>(textureDimensions(depths));
+	// (a half-resolution pixel stands for the second and third pixel from its start, not the first two)
+	let first = vec2<i32>(input.clip.xy) * 2 + 1;
+	// Lower left, lower right, upper right, upper left, as a gather returns them. Reversed depth: 0 uncovered, smaller further
+	var there = vec4<f32>(0.0);
+	for (var i = 0; i < 4; i++) {
+		there[i] = textureLoad(depths, min(first + vec2<i32>(i32(i == 1 || i == 2), i32(i < 2)), size - 1), 0).x;
+	}
+	let farthest = min(min(there.x, there.y), min(there.z, there.w));
+	// Of equally far ones, as beside each other on a level floor, the first counts: the direction is read round it. A graphics card draws a level
+	// row with one depth, the software renderer (SOFTWARE, set by render::pipelines) with depths up to a last bit apart, so there two last bits
+	// still count as equal. On a card too they would move a few pixels of many pictures.
+	let equally_far = farthest * select(1.0, 1.00000024, SOFTWARE);
+	var chosen = first;
+	for (var i = 3; i >= 0; i--) {
+		if (there[i] <= equally_far) {
+			chosen = min(first + vec2<i32>(i32(i == 1 || i == 2), i32(i < 2)), size - 1);
 		}
 	}
 	var output: AoHalf;
 	output.depth = vec4<f32>(0.0);
 	output.normal = vec4<f32>(0.0);
 	if (farthest > 0.0) {
-		output.depth.x = farthest;
-		output.normal = textureLoad(normals, chosen, 0);
+		let depth = view_depth(farthest);
+		let p = point(vec2<f32>(chosen) + 0.5, vec2<f32>(size), depth);
+		let n = direction(chosen, size, p);
+		output.depth.x = held(1.0 / depth);
+		output.normal = vec4<f32>(n / max(length(n), 1e-20), 1.0);
 	}
 	return output;
 }
 
-const SAMPLES: i32 = 16;
-// the cosine with the normal from which a sample past the range counts (render::ao TAIL)
-const TAIL_BIAS: f32 = 0.018;
-
-// the point a half-resolution pixel shows, the eye at the origin
-fn point(pixel: vec2<i32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
-	let at = vec2<f32>(pixel) + 0.5;
-	return (ao.forward.xyz + ao.right.xyz * (at.x / size.x * 2.0 - 1.0) + ao.up.xyz * (1.0 - at.y / size.y * 2.0)) * view_depth(depth);
+fn nearest_step(a: f32) -> f32 {
+	return floor(a * 255.0 + 0.5) / 255.0;
+}
+// Whether a result stands for a client's settled frames: then it and what each way of the blur makes of it are held as 16-bit floats, and only
+// what is shown lies on 8-bit steps, the nearest. In a view of one frame all of them do: a pixel's own on the nearest, so the last traces of a halo go,
+// the others cut, which makes up for some of what the settling darkens.
+fn is_settled() -> bool {
+	return ao.planes.y > 1.0;
+}
+// A result as it is shown
+fn cut(a: f32) -> f32 {
+	return select(floor(a * 255.0 + 0.001) / 255.0, nearest_step(a), is_settled());
+}
+// An average of results: one frame's, of equal results below 1, comes out a step lower too (grey walls behind bars and plates).
+fn cut_average(a: f32) -> f32 {
+	return select(select(floor(a * 255.0 - 0.002) / 255.0, 1.0, a > 0.99999), sixteen(a), is_settled());
+}
+// A half-resolution result into its 16-bit float and out of it: a settled one as the float holds it, one frame's the nearest 8-bit step
+fn unblurred(a: f32) -> f32 {
+	return select(nearest_step(a), sixteen(a), is_settled());
 }
 
+const SAMPLES: i32 = 16;
+// how close to its own point a pixel samples (half-resolution pixels): never on it, where a sample has no direction
+const CLOSEST: f32 = 0.005;
+// the order in which 4 x 4 pixels share a sample's step along the spiral (Bayer 1973)
+const ORDER: array<f32, 16> = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+// the angle from one place of the spiral to the next: half a turn less the golden angle, pi (3 - sqrt 5)
+const TURN: f32 = 0.7416294;
+// the angle of the spiral's start
+const START: f32 = 0.7058;
+
 // The occlusion of a half-resolution pixel C with normal n: each sample's point P counts as if t studs lower than it
-// is over the pixel's plane, t growing with the view depth, v = P - n t - C, c the cosine of v with n, d = |P - C|:
-// A = max(0, 1 - strength mean(max(0, c - bias) near (1 - slope d) + tail u (1 - u / disk) (1 - (d / reach)^4) max(0, c - TAIL_BIAS) (1 - near))),
-// near = 1 / (1 + (d / range)^12), u the sample's distance from the pixel over the disk's radius, a sample with c <= 0
-// left out, each bracket at least 0, faded out with the view depth.
+// is over the pixel's plane, t growing with the view depth, v = P - n t - C, c the cosine of v with n:
+// A = max(0, 1 - strength mean(w max(0, 1 - (|v| / reach)^2))), faded out with the view depth. In a client's settled frames w is c, and nothing where
+// c isn't over the bias; in a view of one frame it is max(0, c - bias). The samples lie at 16 places along a spiral, evenly further out, each seen in
+// `turns` ways, the places shifted per pixel. One shifted to before the spiral's start lies past the pixel, as far out on the other side; in a view of
+// one frame it stays at the start. A sample's depth is read between
+// the four half-resolution pixels round it, bilinearly in 1 over the depth (as a depth buffer's values lie). One past the right
+// or bottom edge lies at the last place inside, which is two half-resolution pixels before the picture ends (measured to a quarter of a
+// pixel on the right; why isn't known). One past the left or top edge stays where it is, at the depth of the outermost pixel beside it: a
+// surface that runs away towards that edge darkens along it.
+// `turns`: 4 quarter turns, 2 opposite ways, or 1.
+fn one_frame(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f32>, phase: f32, start: f32) -> f32 {
+	let turns = i32(ao.params.w);
+	let reach = 1.0 / (ao.params.y * ao.params.y);
+	let bias = ao.params.z;
+	let alone = !is_settled();
+	var sum = 0.0;
+	for (var i = 0; i < SAMPLES; i++) {
+		let place = f32(i) + phase;
+		let radius = select(abs(place), max(place, 0.0), alone) / f32(SAMPLES) * ao.right.w + CLOSEST;
+		let angle = TURN * place + start;
+		var offset = vec2<f32>(cos(angle), sin(angle)) * radius;
+		for (var turn = 0; turn < turns; turn++) {
+			let at = min(middle + offset, max(extent - 2.0, vec2<f32>(0.0)));
+			let read = clamp(at, vec2<f32>(0.5), extent - 0.5);
+			// the corner the four pixels round it share
+			let corner = floor(read - 0.5) + 1.0;
+			let part = read + 0.5 - corner;
+			let four = textureGather(0, half_depths, nearest, corner / extent);
+			let there = 1.0 / max(mix(mix(four.w, four.z, part.x), mix(four.x, four.y, part.x), part.y), 1.0 / FARTHEST);
+			let v = point(at, extent, there) - origin;
+			let d2 = max(dot(v, v), 1e-12);
+			let c = dot(v, n) * inverseSqrt(d2);
+			let counts = select(select(0.0, c, c > bias), max(0.0, c - bias), alone);
+			sum += counts * max(0.0, 1.0 - d2 * reach);
+			offset = select(vec2<f32>(-offset.y, offset.x), -offset, turns == 2);
+		}
+	}
+	return max(0.0, 1.0 - ao.up.w * sum / f32(turns * SAMPLES));
+}
+
+// A Roblox client's shade repeats every 24 frames (recorded frame by frame): here two turns of the samples, 90 degrees apart, by twelve even
+// shifts of their places, each place seen two opposite ways in a frame. The halo of a part far before a wall shows four copies of the part, a quarter
+// turn apart. Two other ways to share out 24 frames draw the recordings as well (notes/render.md), without those four copies; the order of the
+// frames in the cycle isn't known and changes nothing here. (`phase` holds the shifts' mean already.) A client keeps the results as 16-bit
+// floats, moves them 1/32 of the way to each new frame's and cuts what is past the last bit: 1/2048 from a half up, 1/4096 below. So a kept
+// result rises no more once a frame's is less than KEPT over it, and any frame's under it takes it down. It settles where the frames' whole KEPTs
+// over and under it even out: where one frame in many is darker, up to KEPT below the others. KEPT is 1.17 times those 32 bits, measured
+// (render::ao `SETTLED`; why it is more than the 32 isn't known): with 1.13 and with 1 the recorded shades are further off, and a part that one frame in
+// 24 sees must take 5 of 255 off beside it, which asks for 1.13 at least.
+const KEPT: f32 = 1.17 * 32.0 / 2048.0;
+const FRAMES: i32 = 24;
+fn settled(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f32>, phase: f32) -> f32 {
+	var frames: array<f32, FRAMES>;
+	var least = 1.0;
+	var most = 0.0;
+	for (var i = 0; i < FRAMES; i++) {
+		let a = one_frame(middle, extent, origin, n, phase + (f32(i / 2) + 0.5) / 12.0 - 0.5, START + f32(i % 2) * 1.5707963);
+		frames[i] = a;
+		least = min(least, a);
+		most = max(most, a);
+	}
+	if (least >= 1.0) {
+		return 1.0;
+	}
+	var low = least - KEPT;
+	var high = most;
+	for (var turn = 0; turn < 10; turn++) {
+		let half = 0.5 * (low + high);
+		let step = select(KEPT, 0.5 * KEPT, half < 0.5);
+		var over = 0.0;
+		for (var i = 0; i < FRAMES; i++) {
+			over += floor((frames[i] - half) / step);
+		}
+		if (over >= 0.0) {
+			low = half;
+		} else {
+			high = half;
+		}
+	}
+	return 0.5 * (low + high);
+}
+
 @fragment
 fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
-	let size = vec2<i32>(textureDimensions(half_depths));
-	let surface = textureLoad(half_depths, pixel, 0).x;
-	if (surface <= 0.0) {
+	let extent = vec2<f32>(textureDimensions(half_depths));
+	let inverse = textureLoad(half_depths, pixel, 0).x;
+	if (inverse <= 0.0) {
 		return vec4<f32>(1.0);
 	}
-	let depth = view_depth(surface);
-	let fade = 1.0 / (1.0 + exp((depth - ao.extra.z) / ao.extra.w));
+	let depth = 1.0 / inverse;
+	let fade = 1.0 / (1.0 + exp(min((depth - ao.extra.z) / ao.extra.w, 80.0)));
 	if (fade < 0.002) {
 		return vec4<f32>(1.0);
 	}
+	let middle = vec2<f32>(pixel) + 0.5;
 	let n = textureLoad(normals, pixel, 0).xyz;
-	let extent = vec2<f32>(size);
-	let centre = point(pixel, extent, surface);
-	let lower = n * (ao.params.x * pow(depth, ao.params.y));
-	let range2 = ao.params.z * ao.params.z;
-	// a golden-angle spiral, even along the radius, turned per pixel (interleaved gradient noise, Jimenez 2014); the blur
-	// averages the turns
-	let turn = fract(52.9829189 * fract(0.06711056 * f32(pixel.x) + 0.00583715 * f32(pixel.y))) * 6.2831853;
-	var sum = 0.0;
-	for (var i = 0; i < SAMPLES; i++) {
-		let share = (f32(i) + 0.5) / f32(SAMPLES);
-		let radius = share * ao.right.w;
-		let angle = f32(i) * 2.3999632 + turn;
-		let q = pixel + vec2<i32>(round(vec2<f32>(cos(angle), sin(angle)) * radius));
-		if (any(q < vec2<i32>(0)) || any(q >= size)) {
-			continue;
-		}
-		let d = textureLoad(half_depths, q, 0).x;
-		if (d <= 0.0) {
-			continue;
-		}
-		let w = point(q, extent, d) - centre;
-		let v = w - lower;
-		let c = dot(v, n) * inverseSqrt(max(dot(v, v), 1e-12));
-		if (c <= 0.0) {
-			continue;
-		}
-		let d2 = dot(w, w);
-		// (its sixth power within an f32's reach)
-		let ratio = min(d2 / range2, 1e5);
-		let cube = ratio * ratio * ratio;
-		let near = 1.0 / (1.0 + cube * cube);
-		let reach = d2 / ao.tail.y;
-		let past = ao.tail.x * share * max(0.0, 1.0 - share * ao.tail.w) * max(0.0, 1.0 - reach * reach) * max(0.0, c - TAIL_BIAS);
-		sum += max(0.0, c - ao.params.w) * near * max(0.0, 1.0 - ao.tail.z * sqrt(d2)) + past * (1.0 - near);
+	let origin = point(middle, extent, depth) + n * (ao.params.x * depth);
+	// interleaved gradient noise (Jimenez 2014), over the picture instead of its pixels
+	let noise = fract(52.9829189 * fract(dot(0.5 * middle / extent, vec2<f32>(0.06711056, 0.00583715))));
+	let phase = (ORDER[(pixel.y & 3) * 4 + (pixel.x & 3)] + 0.5) / 16.0 - 0.5 + noise;
+	var a = 1.0;
+	if (is_settled()) {
+		a = settled(middle, extent, origin, n, phase);
+	} else {
+		a = one_frame(middle, extent, origin, n, phase, START);
 	}
-	let a = max(0.0, 1.0 - ao.up.w * sum / f32(SAMPLES));
-	return vec4<f32>(1.0 - fade * (1.0 - a), 0.0, 0.0, 1.0);
+	// (faded once settled; whether a client fades each frame instead isn't measured, and only from about 550 to 590 studs could it show)
+	return vec4<f32>(unblurred(1.0 - fade * (1.0 - a)), 0.0, 0.0, 1.0);
 }
 
-// The half-resolution results blurred: the mean of the 5 x 5 round each, of those near its view depth
+// Whether a surface runs on over two steps in 1 / depth that follow each other, `one` and `two` (1 / stud): where both are small, or
+// alike in size and way
+fn runs_on(one: f32, two: f32) -> bool {
+	let both = one * two + ao.across.y;
+	return both * both > (one * one + ao.across.y) * (two * two + ao.across.y) * ao.across.z;
+}
+
+// Five results in a row blurred to the middle one's, 1 2 2 2 1 of 8, `inverse` 1 over their depths: as far as the surface runs on to either
+// side. The last one it reaches also stands for those past an edge.
+fn blurred(results: array<f32, 5>, inverse: array<f32, 5>) -> f32 {
+	let left = runs_on(inverse[1] - inverse[0], inverse[2] - inverse[1]);
+	let middle = runs_on(inverse[2] - inverse[1], inverse[3] - inverse[2]);
+	let right = runs_on(inverse[3] - inverse[2], inverse[4] - inverse[3]);
+	let b = select(results[2], results[1], left || middle);
+	let a = select(b, results[0], left);
+	let d = select(results[2], results[3], right || middle);
+	let e = select(d, results[4], right);
+	return cut_average(((a + e) * 0.5 + b + results[2] + d) * 0.25);
+}
+
+// The half-resolution results blurred over the 5 x 5 round each, along the rows and then along the columns (the blur and the
+// upsampling have the form of those in Microsoft's MiniEngine, AoBlurAndUpsampleCS, MIT)
 @fragment
 fn fs_ao_blur(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
-	let surface = textureLoad(half_depths, pixel, 0).x;
-	if (surface <= 0.0) {
+	if (textureLoad(half_depths, pixel, 0).x <= 0.0) {
 		return vec4<f32>(1.0);
 	}
-	let depth = view_depth(surface);
-	let tolerance = ao.extra.x * (depth / 50.0) * (depth / 50.0);
 	let last = vec2<i32>(textureDimensions(half_depths)) - 1;
-	var sum = 0.0;
-	var weights = 0.0;
-	for (var dy = -2; dy <= 2; dy++) {
-		for (var dx = -2; dx <= 2; dx++) {
-			let offset = vec2<i32>(dx, dy);
-			let q = clamp(pixel + offset, vec2<i32>(0), last);
-			let d = textureLoad(half_depths, q, 0).x;
-			// (its own always: half floats of a near surface may not tell it apart)
-			if (all(offset == vec2<i32>(0)) || (d > 0.0 && abs(view_depth(d) - depth) <= tolerance)) {
-				sum += textureLoad(occlusion, q, 0).x;
-				weights += 1.0;
-			}
+	var rows: array<f32, 5>;
+	var down: array<f32, 5>;
+	for (var y = 0; y < 5; y++) {
+		var row: array<f32, 5>;
+		var along: array<f32, 5>;
+		for (var x = 0; x < 5; x++) {
+			let q = clamp(pixel + vec2<i32>(x, y) - 2, vec2<i32>(0), last);
+			row[x] = unblurred(textureLoad(occlusion, q, 0).x);
+			let inverse = textureLoad(half_depths, q, 0).x;
+			along[x] = select(0.0, 1.0 / stored(1.0 / max(inverse, 1e-9)), inverse > 0.0);
 		}
+		rows[y] = blurred(row, along);
+		down[y] = along[2];
 	}
-	return vec4<f32>(sum / weights, 0.0, 0.0, 1.0);
+	return vec4<f32>(blurred(rows, down), 0.0, 0.0, 1.0);
 }
 
 // A pixel's occlusion: of the four half-resolution results round it, bilinearly, each over the difference between its
-// depth and the pixel's (joint bilateral upsampling, Kopf et al. 2007), so at a step in depth its own side's
+// depth and the pixel's (joint bilateral upsampling, Kopf et al. 2007), so at a step in depth its own side's. No occlusion counts
+// with a small weight of its own, `across.x`: what comes only from the other side of a step is the fainter the further off that is
 @fragment
 fn fs_ao_up(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let pixel = vec2<i32>(input.clip.xy);
@@ -181,25 +340,25 @@ fn fs_ao_up(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	if (surface <= 0.0) {
 		return vec4<f32>(1.0);
 	}
-	let depth = view_depth(surface);
+	let depth = stored(view_depth(surface));
 	let last = vec2<i32>(textureDimensions(half_depths)) - 1;
 	let texel = pixel / 2;
 	let side = (pixel & vec2<i32>(1)) * 2 - 1;
-	var sum = 0.0;
-	var weights = 0.0;
+	var sum = ao.across.x;
+	var weights = ao.across.x;
 	for (var i = 0; i < 4; i++) {
 		let step = vec2<i32>(i & 1, i >> 1u);
 		let q = clamp(texel + step * side, vec2<i32>(0), last);
-		let d = textureLoad(half_depths, q, 0).x;
-		if (d <= 0.0) {
+		let there = textureLoad(half_depths, q, 0).x;
+		if (there <= 0.0) {
 			continue;
 		}
 		let near = vec2<f32>(0.75) - 0.5 * vec2<f32>(step);
-		let w = near.x * near.y / (ao.extra.y * depth + abs(view_depth(d) - depth));
-		sum += w * textureLoad(occlusion, q, 0).x;
+		let w = near.x * near.y / (abs(stored(1.0 / there) - depth) + ao.extra.y);
+		sum += w * unblurred(textureLoad(occlusion, q, 0).x);
 		weights += w;
 	}
-	return vec4<f32>(select(1.0, sum / weights, weights > 0.0), 0.0, 0.0, 1.0);
+	return vec4<f32>(cut(sum / weights), 0.0, 0.0, 1.0);
 }
 
 // The multisampled prepass resolved to one sample per pixel: the farthest sample's depth and normal; a
@@ -228,16 +387,9 @@ fn fs_ao_resolve(input: FullscreenOutput) -> Resolved {
 		resolved.normal = vec4<f32>(0.0);
 		return resolved;
 	}
-	resolved.depth = vec4<f32>(farthest, 0.0, 0.0, 0.0);
+	// (near / distance, as mesh.wgsl ao_prepass_output gives it and common.wgsl near_over_distance works it out)
+	resolved.depth = vec4<f32>(farthest * (1.0 - ao.planes.x) + ao.planes.x, 0.0, 0.0, 0.0);
 	return resolved;
-}
-
-// The view's single-sampled depth of its opaque parts (render::Renderer::render_view's "scene depth"), from
-// the prepass's draws of them: each pixel's first sample, where that pass would draw its middle
-// (render::first_sample)
-@fragment
-fn fs_ao_first_sample(input: FullscreenOutput) -> @builtin(frag_depth) f32 {
-	return textureLoad(depth_samples, vec2<i32>(input.clip.xy), 0).x;
 }
 
 // A clip's occlusion kept from frame to frame while its camera holds still (render::ao::AoHistory). A

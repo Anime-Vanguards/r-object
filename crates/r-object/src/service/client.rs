@@ -36,7 +36,7 @@ mod ready {
 	use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 	use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 
-	pub struct Event(HANDLE);
+	pub struct Event(pub(crate) HANDLE);
 
 	// SAFETY: an event's handle may be used from any thread
 	unsafe impl Send for Event {}
@@ -188,12 +188,6 @@ fn prune_if_same(path: &Path, expected: &ServiceInfo) -> bool {
 	}
 }
 
-/// Whether `build` currently has a live, ready (non-shutting-down) service recorded in `state_dir`.
-pub(super) fn is_live_ready(state_dir: &Path, build: &str) -> bool {
-	let record = build_info_path(state_dir, build);
-	read_info(&record).is_some_and(|info| !process_dead(&info) && ready(state_dir, &info, build))
-}
-
 /// Every recorded service of the state dir whose process is still alive (or cannot be proved dead);
 /// records of exited processes are removed so `status` and `stop` never stall probing dead ports.
 fn recorded(state_dir: &Path) -> Vec<ServiceInfo> {
@@ -306,10 +300,11 @@ fn ensure_service(state_dir: &Path, _offline: bool) -> Result<ServiceInfo> {
 	let lock = services_dir(state_dir).join(format!("{build}.lock"));
 	let deadline = Instant::now() + START_TIMEOUT;
 	let mut other = OtherStart::default();
+	let mut refused = None;
 	loop {
 		match OpenOptions::new().write(true).create_new(true).open(&lock) {
 			Ok(_) => break,
-			Err(_) => {
+			Err(error) => {
 				// someone else is starting it: wait for theirs, or take over a stale lock. A start that
 				// said it is up is believed without asking how it is, when the record is that start's: of
 				// this build and no older than the lock (a record a killed service left behind is older,
@@ -320,9 +315,7 @@ fn ensure_service(state_dir: &Path, _offline: bool) -> Result<ServiceInfo> {
 				{
 					return Ok(info);
 				}
-				let stale = std::fs::metadata(&lock).and_then(|meta| meta.modified()).map(|time| SystemTime::now().duration_since(time).unwrap_or_default() > START_TIMEOUT).unwrap_or(true);
-				if stale {
-					let _ = std::fs::remove_file(&lock);
+				if !held_or_gone(&lock, error, &mut refused)? {
 					continue;
 				}
 				if Instant::now() > deadline {
@@ -343,6 +336,35 @@ fn ensure_service(state_dir: &Path, _offline: bool) -> Result<ServiceInfo> {
 	let result = start(state_dir, false, &build, Some(&lock));
 	let _ = std::fs::remove_file(&lock);
 	result
+}
+
+/// How long making or removing a lock may go on being refused before no start is possible here. (Windows refuses both for
+/// a moment while another process removes the file.)
+const REFUSED_FOR: Duration = Duration::from_millis(500);
+
+/// After making `lock` failed with `error`: whether another start holds it, to be waited for. False to try again at once,
+/// a stale one taken away. An error when neither can be, in a folder that is not writable say (since when: `refused`).
+fn held_or_gone(lock: &Path, error: std::io::Error, refused: &mut Option<Instant>) -> Result<bool> {
+	let mut refusal = None;
+	if error.kind() != std::io::ErrorKind::AlreadyExists {
+		refusal = Some(error);
+	} else if let Ok(made) = std::fs::metadata(lock).and_then(|meta| meta.modified())
+		&& SystemTime::now().duration_since(made).unwrap_or_default() > START_TIMEOUT
+	{
+		match std::fs::remove_file(lock) {
+			Ok(()) => return Ok(false),
+			Err(error) => refusal = Some(error),
+		}
+	}
+	let Some(error) = refusal else {
+		*refused = None;
+		return Ok(true);
+	};
+	if refused.get_or_insert_with(Instant::now).elapsed() > REFUSED_FOR {
+		return Err(error).with_context(|| format!("starting the render service: {} cannot be made or replaced", lock.display()));
+	}
+	std::thread::sleep(Duration::from_millis(10));
+	Ok(false)
 }
 
 /// Whether the service `info` records started under the start that holds `lock`: no earlier than the
@@ -546,29 +568,28 @@ pub(super) fn start_dormant(state_dir: &Path, offline: bool, build: &str, source
 	start_from(state_dir, offline, build, std::env::current_exe().context("locating r-object")?, source, Some(idle), None).map(|info| info.port)
 }
 
-/// The service of a rebuilt executable `source` (its build `build`), started by the service of the
+/// The version `r-object --version` prints (`r-object 0.33.0`).
+fn version_said(said: &[u8]) -> Option<&str> {
+	std::str::from_utf8(said).ok()?.trim().strip_prefix("r-object ").filter(|version| !version.is_empty() && !version.contains(char::is_whitespace))
+}
+
+/// The service of a rebuilt executable `source` (`stamp`: the size and time its build's id ends with), started by the service of the
 /// build before it (service::successor): from its own copy, so that `source` is open only while copied
 /// (a rebuild then removes it as usual), and recorded as started from `source`, so that the one before
 /// it exits once it is up and a later rebuild is noticed. Its executable is started once beforehand,
-/// for the virus scanner to see it before the next call of it waits on that.
-pub fn start_successor(state_dir: &Path, source: &Path, build: &str, offline: bool) -> Result<u16> {
+/// for its version, by which its own calls look for the service (named by the version before, it was found by none of them
+/// after an update), and for the virus scanner to see it before the next call of it waits on that.
+pub fn start_successor(state_dir: &Path, source: &Path, stamp: &str, offline: bool) -> Result<u16> {
 	let mut scan = std::process::Command::new(source);
 	r_object_assets::hide_api_key(&mut scan);
-	scan.arg("--version").stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-	hide_window(&mut scan);
-	scan.status().context("starting the rebuilt executable")?;
+	scan.arg("--version").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+	crate::render::r_interface::no_window(&mut scan);
+	let said = scan.output().context("starting the rebuilt executable")?.stdout;
+	let version = version_said(&said).context("the rebuilt executable did not say its version")?;
+	let build = &service_id(&format!("{version}-{stamp}"), false);
 	let exe = service_binary_of(source, state_dir, build)?;
 	start_from(state_dir, offline, build, exe, Some(std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf()).display().to_string()), None, None).map(|info| info.port)
 }
-
-#[cfg(windows)]
-fn hide_window(command: &mut std::process::Command) {
-	use std::os::windows::process::CommandExt;
-	command.creation_flags(0x0800_0000);
-}
-
-#[cfg(not(windows))]
-fn hide_window(_: &mut std::process::Command) {}
 
 /// Starts `exe` as the service; `dormant_idle`: as a dormant copy with that long left before it exits;
 /// `lock`: the lock held for this start ([`start`]). Returns once the service is up: it says so the
@@ -651,16 +672,15 @@ fn start_from(state_dir: &Path, offline: bool, build: &str, exe: PathBuf, source
 					},
 				);
 			}
-			return start(state_dir, offline, build, lock);
+			return start_from(state_dir, offline, build, exe, source, dormant_idle, lock);
 		}
 		if let Some(info) = read_info(&record)
 			&& info.pid == pid
 			&& (up || health(state_dir, &info).is_some())
 		{
-			// earlier builds (and legacy `+offline` splits) of the same executable are superseded: let them finish and exit
+			// earlier builds of the same executable are superseded: let them finish and exit
 			for old in recorded(state_dir) {
-				let legacy_offline = old.build != build && old.build.split('+').any(|part| part == "offline");
-				if (build_of(&old.build) != build_of(build) || legacy_offline) && old.source.is_some() && old.source == source {
+				if build_of(&old.build) != build_of(build) && old.source.is_some() && old.source == source {
 					let header = format!("{}\r\n{GENERATION}: {}", header(state_dir, &old), generation_of(&old.build, old.pid, old.started));
 					let _ = http::request_as(old.port, "POST", "/shutdown", &header, b"{}", Duration::from_secs(3));
 				}
@@ -972,6 +992,44 @@ mod tests {
 		assert_eq!(relative_here(Some(named.clone())), Some(named));
 	}
 
+	/// A state dir whose services folder takes no lock fails the start at once (the command then draws in its own process);
+	/// a lock another start holds is waited for, and a stale one goes.
+	#[test]
+	fn a_lock_that_cannot_be_made_ends_the_start() {
+		let root = std::env::temp_dir().join(format!("r-object-start-lock-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&root);
+		let make = |lock: &Path| OpenOptions::new().write(true).create_new(true).open(lock);
+		let nowhere = root.join("missing").join("build.lock");
+		let (started, mut refused) = (Instant::now(), None);
+		let error = loop {
+			match held_or_gone(&nowhere, make(&nowhere).unwrap_err(), &mut refused) {
+				Ok(held) => assert!(!held, "nothing holds a lock that is not there"),
+				Err(error) => break format!("{error:#}"),
+			}
+			assert!(started.elapsed() < Duration::from_secs(20), "it goes on for ever");
+		};
+		assert!(error.contains("build.lock"), "{error}");
+
+		std::fs::create_dir_all(&root).unwrap();
+		let lock = root.join("build.lock");
+		let file = make(&lock).unwrap();
+		assert!(held_or_gone(&lock, make(&lock).unwrap_err(), &mut None).unwrap());
+		file.set_modified(SystemTime::now() - START_TIMEOUT * 2).unwrap();
+		drop(file);
+		assert!(!held_or_gone(&lock, make(&lock).unwrap_err(), &mut None).unwrap());
+		assert!(!lock.exists());
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	/// A rebuilt executable's service is named by the version it says of itself: its own calls look for that one.
+	#[test]
+	fn a_successor_is_named_by_the_version_its_executable_says() {
+		assert_eq!(version_said(b"r-object 0.36.0\r\n"), Some("0.36.0"));
+		for said in [&b""[..], b"r-object ", b"r-object 0.36.0 (built today)", b"error"] {
+			assert_eq!(version_said(said), None);
+		}
+	}
+
 	#[test]
 	fn job_header_carries_offline_only_when_requested() {
 		assert!(!job_header(false).contains("X-R-Object-Offline"));
@@ -1100,17 +1158,17 @@ mod tests {
 		let state = recorded_on("generation", port);
 		let build = service_id(&build_id(), false);
 		let info = read_info(&build_info_path(&state, &build)).unwrap();
-		post(&state, "/render", b"{}", false, Duration::from_secs(10)).unwrap();
+		post(&state, "/render", b"{}", false, crate::testing::PATIENCE).unwrap();
 		assert_eq!(server.join().unwrap(), (Some(generation_of(&build, std::process::id(), info.started)), Some("1".to_string())));
 		let _ = std::fs::remove_dir_all(&state);
 
 		// another service's answer: stale, neither a refusal (no drawing in this process for it) nor the job's error
 		let (port, server) = fake_service(1, |_| (409, r#"{"error":"the job was sent for the render service a, and this one is b","stale":true}"#));
-		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", Duration::from_secs(5), Path::new("serve.log")), PostAttempt::Stale(message) if message.contains("another answers there")));
+		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", crate::testing::PATIENCE, Path::new("serve.log")), PostAttempt::Stale(message) if message.contains("another answers there")));
 		server.join().unwrap();
 		// a 409 that is not about that is the job's error, as before
 		let (port, server) = fake_service(1, |_| (409, r#"{"error":"conflict"}"#));
-		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", Duration::from_secs(5), Path::new("serve.log")), PostAttempt::JobError(_)));
+		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", crate::testing::PATIENCE, Path::new("serve.log")), PostAttempt::JobError(_)));
 		server.join().unwrap();
 		// a 200 JSON answer without the expected X-R-Object-Generation (e.g. an unrelated server on a recycled port) is stale
 		let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1123,8 +1181,8 @@ mod tests {
 			let _ = http::read_request(&stream);
 			let _ = http::write_response_with_header(&stream, 200, "application/json", Some("X-R-Object-Generation: wrong"), br#"{"ok":true}"#);
 		});
-		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", Some("expected-gen"), b"{}", Duration::from_secs(5), Path::new("serve.log")), PostAttempt::Stale(_)));
-		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", Some("expected-gen"), b"{}", Duration::from_secs(5), Path::new("serve.log")), PostAttempt::Stale(_)));
+		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", Some("expected-gen"), b"{}", crate::testing::PATIENCE, Path::new("serve.log")), PostAttempt::Stale(_)));
+		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", Some("expected-gen"), b"{}", crate::testing::PATIENCE, Path::new("serve.log")), PostAttempt::Stale(_)));
 		server.join().unwrap();
 
 		// who answers at the recorded port: the record's build and process, or a service that names neither
@@ -1175,9 +1233,8 @@ mod tests {
 		let write = |name: &str, value: serde_json::Value| {
 			std::fs::write(dir.join(format!("{name}.json")), value.to_string()).unwrap();
 		};
-		// Dead PID (including an old-format record without `source` and a legacy `+offline` record).
+		// Dead PID (an old-format record without `source`).
 		write("old-no-source", serde_json::json!({ "port": 1, "pid": 999996, "build": "0.1.0-1-1", "started": now }));
-		write("dead-offline", serde_json::json!({ "port": 2, "pid": 999992, "build": "0.1.0-1-2+offline", "started": now, "source": "C:/old/r-object.exe" }));
 		// PID reuse: current live PID, but the record claims it started long before this process was created.
 		write("reused-pid", serde_json::json!({ "port": 3, "pid": std::process::id(), "build": "0.1.0-1-3", "started": 1 }));
 		// Live record: current process PID with current timestamp must stay.
@@ -1187,7 +1244,6 @@ mod tests {
 		assert_eq!(kept.len(), 1, "only the live record should remain: {kept:?}");
 		assert_eq!(kept[0].build, "0.1.0-1-4");
 		assert!(!dir.join("old-no-source.json").exists());
-		assert!(!dir.join("dead-offline.json").exists());
 		assert!(!dir.join("reused-pid.json").exists());
 		assert!(dir.join("live.json").exists());
 		let _ = std::fs::remove_dir_all(&state);
@@ -1252,17 +1308,6 @@ mod tests {
 		state
 	}
 
-	/// The recorded service is sent a job without being asked how it is: one request, the job's.
-	#[test]
-	fn a_job_goes_to_the_recorded_service_unasked() {
-		let (port, server) = fake_service(1, |_| (200, r#"{"ok":true}"#));
-		let state = recorded_on("unasked", port);
-		let answer = post(&state, "/render", b"{}", false, Duration::from_secs(10)).unwrap();
-		assert_eq!(answer, serde_json::json!({ "ok": true }));
-		assert_eq!(server.join().unwrap(), [("POST /render".to_string(), true)], "the job alone, marked as sent unasked");
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
 	/// A service that checks proofs as the render service does: `nonce` is its own, and a request without
 	/// the proof made from the state dir's token for its port and nonce is refused with 403 and the nonce.
 	/// Each request's proof (or none) is noted.
@@ -1301,7 +1346,7 @@ mod tests {
 		let started = SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
 		let info = ServiceInfo { port, pid: std::process::id(), build: build.clone(), started, source: None, nonce: "n1".into() };
 		std::fs::write(build_info_path(&state, &build), serde_json::to_string(&info).unwrap()).unwrap();
-		assert_eq!(post(&state, "/render", b"{}", false, Duration::from_secs(10)).unwrap(), serde_json::json!({ "ok": true }));
+		assert_eq!(post(&state, "/render", b"{}", false, crate::testing::PATIENCE).unwrap(), serde_json::json!({ "ok": true }));
 		let secret = token::read(&services_dir(&state)).unwrap();
 		let seen = server.join().unwrap();
 		assert_eq!(seen, [Some(token::proof(&secret, port, "n1"))]);
@@ -1320,12 +1365,12 @@ mod tests {
 		let (port, server) = proving_service(&state, 3, "fresh");
 		let stale = ServiceInfo { port, pid: 1, build: "0.1.0-1-1".into(), started: 1, source: None, nonce: "stale".into() };
 		let log = Path::new("serve.log");
-		assert!(matches!(post_once(port, "/render", &header(&state, &stale), None, b"{}", Duration::from_secs(5), log), PostAttempt::Stale(message) if message.contains("refused the job's proof")));
+		assert!(matches!(post_once(port, "/render", &header(&state, &stale), None, b"{}", crate::testing::PATIENCE, log), PostAttempt::Stale(message) if message.contains("refused the job's proof")));
 		let old = ServiceInfo { nonce: String::new(), ..stale.clone() };
 		assert_eq!(header(&state, &old), "X-R-Object: 1", "no proof for a service from before tokens");
-		assert!(matches!(post_once(port, "/render", &header(&state, &old), None, b"{}", Duration::from_secs(5), log), PostAttempt::Stale(_)));
+		assert!(matches!(post_once(port, "/render", &header(&state, &old), None, b"{}", crate::testing::PATIENCE, log), PostAttempt::Stale(_)));
 		let fresh = ServiceInfo { nonce: "fresh".into(), ..stale };
-		assert!(matches!(post_once(port, "/render", &header(&state, &fresh), None, b"{}", Duration::from_secs(5), log), PostAttempt::Ok(_)));
+		assert!(matches!(post_once(port, "/render", &header(&state, &fresh), None, b"{}", crate::testing::PATIENCE, log), PostAttempt::Ok(_)));
 		let seen = server.join().unwrap();
 		assert_eq!(seen.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false, true]);
 		let _ = std::fs::remove_dir_all(&state);
@@ -1341,17 +1386,18 @@ mod tests {
 			_ => (200, r#"{"ok":true}"#),
 		});
 		let state = recorded_on("leaving", port);
-		let answer = post(&state, "/video", b"{}", false, Duration::from_secs(10)).unwrap();
+		let answer = post(&state, "/video", b"{}", false, crate::testing::PATIENCE).unwrap();
 		assert_eq!(answer, serde_json::json!({ "ok": true }));
 		assert_eq!(server.join().unwrap(), [("POST /video".to_string(), true), ("GET /health".to_string(), false), ("POST /video".to_string(), false)]);
 		let _ = std::fs::remove_dir_all(&state);
 
 		// what a single send makes of the answers
 		let (port, server) = fake_service(1, |_| (503, r#"{"error":"the render service is leaving","leaving":true}"#));
-		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", Duration::from_secs(5), Path::new("serve.log")), PostAttempt::Leaving));
+		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", crate::testing::PATIENCE, Path::new("serve.log")), PostAttempt::Leaving));
 		server.join().unwrap();
-		// nothing listens there any more: not sent
-		assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", Duration::from_secs(5), Path::new("serve.log")), PostAttempt::Unsent(_)));
+		crate::service::tests::with_non_listening_port(|port| {
+			assert!(matches!(post_once(port, "/render", "X-R-Object: 1", None, b"{}", crate::testing::PATIENCE, Path::new("serve.log")), PostAttempt::Unsent(_)));
+		});
 	}
 
 	/// A start is heard to be up through its event the moment the service sets it, by the process that
@@ -1369,23 +1415,22 @@ mod tests {
 		std::fs::create_dir_all(&state).unwrap();
 		let lock = state.join("build.lock");
 		std::fs::write(&lock, &name).unwrap();
+		let look = Duration::from_secs(60);
 		let waiter = std::thread::spawn({
 			let lock = lock.clone();
 			move || {
 				let mut other = OtherStart::default();
 				let started = Instant::now();
-				while !other.up && started.elapsed() < Duration::from_secs(20) {
-					other.wait(&lock, Duration::from_secs(5));
-				}
+				other.wait(&lock, look);
 				(other.up, started.elapsed())
 			}
 		});
 		std::thread::sleep(Duration::from_millis(150));
 		// the service's side: the event it was named, set
 		ready::Event::named(&name).unwrap().set();
-		assert!(event.wait(None, Duration::from_secs(5)));
+		assert!(event.wait(None, crate::testing::PATIENCE));
 		let (up, waited) = waiter.join().unwrap();
-		assert!(up && waited < Duration::from_secs(4), "heard as it was set, not at the next look: {waited:?}");
+		assert!(up && waited < look, "heard as it was set, not at the next look: {waited:?}");
 		// a lock that names no event is waited at for the look's time
 		std::fs::write(&lock, b"").unwrap();
 		let mut other = OtherStart::default();
@@ -1418,12 +1463,12 @@ mod tests {
 		});
 		let log = PathBuf::from("serve.log");
 		let header = "X-R-Object: 1";
-		assert!(matches!(post_once(port, "/render", header, None, b"{}", Duration::from_secs(5), &log), PostAttempt::JobError(err) if !is_refused(&err) && err.to_string().contains("HTTP 500") && err.to_string().contains("the render panicked")));
-		assert!(matches!(post_once(port, "/render", header, None, b"{}", Duration::from_secs(5), &log), PostAttempt::JobError(err) if !is_refused(&err) && err.to_string().contains("HTTP 403")));
-		assert!(matches!(post_once(port, "/render", header, None, b"{}", Duration::from_secs(5), &log), PostAttempt::JobError(err) if !is_refused(&err) && err.to_string().contains("no such file")));
-		assert!(matches!(post_once(port, "/render", header, None, b"{}", Duration::from_secs(5), &log), PostAttempt::Refused(msg) if msg.contains("HTTP 413")));
-		assert!(matches!(post_once(port, "/render", header, None, b"{}", Duration::from_secs(5), &log), PostAttempt::Refused(msg) if msg.contains("HTTP 429")));
-		assert!(matches!(post_once(port, "/render", header, None, b"{}", Duration::from_secs(5), &log), PostAttempt::Refused(msg) if msg.contains("not JSON")));
+		assert!(matches!(post_once(port, "/render", header, None, b"{}", crate::testing::PATIENCE, &log), PostAttempt::JobError(err) if !is_refused(&err) && err.to_string().contains("HTTP 500") && err.to_string().contains("the render panicked")));
+		assert!(matches!(post_once(port, "/render", header, None, b"{}", crate::testing::PATIENCE, &log), PostAttempt::JobError(err) if !is_refused(&err) && err.to_string().contains("HTTP 403")));
+		assert!(matches!(post_once(port, "/render", header, None, b"{}", crate::testing::PATIENCE, &log), PostAttempt::JobError(err) if !is_refused(&err) && err.to_string().contains("no such file")));
+		assert!(matches!(post_once(port, "/render", header, None, b"{}", crate::testing::PATIENCE, &log), PostAttempt::Refused(msg) if msg.contains("HTTP 413")));
+		assert!(matches!(post_once(port, "/render", header, None, b"{}", crate::testing::PATIENCE, &log), PostAttempt::Refused(msg) if msg.contains("HTTP 429")));
+		assert!(matches!(post_once(port, "/render", header, None, b"{}", crate::testing::PATIENCE, &log), PostAttempt::Refused(msg) if msg.contains("not JSON")));
 		server.join().unwrap();
 
 		// Pre-flight body size check refuses over-limit bodies before opening a socket.

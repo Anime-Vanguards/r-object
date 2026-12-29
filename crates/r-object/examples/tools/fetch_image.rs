@@ -5,7 +5,7 @@ pub fn main() -> anyhow::Result<()> {
 	let out = std::path::PathBuf::from(args.next().expect("out dir"));
 	std::fs::create_dir_all(&out)?;
 	let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { repo_dir: Some(std::env::current_dir()?), ..r_object_assets::AssetConfig::new(r_object::output::state_dir()) });
-	for uri in args {
+	for uri in args.map(|uri| r_object_assets::typed_uri(&uri)) {
 		let fetched = assets.fetch(&uri).map_err(|error| anyhow::anyhow!("{uri}: {error}"))?;
 		let image = r_object_image::decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{uri}: {error} ({} bytes, starting {:02x?})", fetched.bytes.len(), &fetched.bytes[..fetched.bytes.len().min(24)]))?;
 		let rgba = r_object_image::to_rgba8(&image);

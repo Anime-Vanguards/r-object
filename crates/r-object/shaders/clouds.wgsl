@@ -77,15 +77,16 @@ fn clouds(direction: vec3<f32>) -> vec4<f32> {
 	let density = sky.clouds.z * saturate((below - camera.y) / (0.25 * below));
 	let extinction = sky.cloud_sky.w;
 	let sun = frame.sun_direction.xyz;
+	let sun_color = frame.sun_color.rgb * sky.cloud_sky.xyz;
 	let towards = dot(direction, sun);
 	// the sun's light: through the phase function (4π of it: an even scattering lights the cloud as a
 	// white surface facing the sun), as strong as Lighting makes it
-	let sun_light = frame.sun_color.rgb * sky.cloud_light.x * cloud_phase(towards) * 4.0 * CLOUD_PI;
+	let sun_light = sun_color * sky.cloud_light.x * cloud_phase(towards) * 4.0 * CLOUD_PI;
 	// what every point of the cloud gets: an even share of the sun, and over it the sky's light on a surface
 	// facing along the ray, less of it the higher the sun, never under the flat ambient
 	let taken = 1.0 + sky.cloud_light.y * saturate(sun.y);
 	let flat_ambient = max(frame.ambient.rgb, frame.outdoor_ambient.rgb);
-	let even_light = frame.sun_color.rgb * sky.cloud_light.z + max(sky_light(frame, direction) / (taken * taken), flat_ambient);
+	let even_light = sun_color * sky.cloud_light.z + max(sky_light(frame, direction) / (taken * taken), flat_ambient);
 	// towards the sun from a point: up through the rest of the layer, kept at least 0.3 off level
 	var sun_up = sun;
 	sun_up.y = max(sun.y, 0.3);

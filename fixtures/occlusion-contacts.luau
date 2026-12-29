@@ -226,6 +226,8 @@ return function(Context)
 		Look("books", Vector3.new(0, -1, 9), Vector3.new(0, -1, 0), 70)
 		Look("shingles", Vector3.new(-9, -8, 6), Vector3.new(-9, -8, 0), 60)
 		Look("slant", Vector3.new(10, 6, 12), Vector3.new(0, 4, 0), 45)
+	else
+		error(`unknown Context.Phase "{Phase}"`)
 	end
 	Root.Parent = workspace
 	return Layout

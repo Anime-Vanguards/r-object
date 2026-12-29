@@ -20,13 +20,17 @@ mod encode;
 mod etc;
 mod ktx2;
 mod layout;
+mod material;
 mod mips;
 mod pixel;
 mod raster;
+mod relief;
 
-pub use encode::{LevelEncoder, encode_bc3, encode_bc4, encode_bc5};
+pub use encode::{LevelEncoder, encode_bc3, encode_bc4, encode_bc5, encode_bc7};
+pub use material::{MaterialChain, linear};
 pub use mips::Space as MipSpace;
-pub use raster::{PngRows, png_rows};
+pub use raster::PngRows;
+pub use relief::{normal_level, rough_level};
 
 /// Pixel storage of an [`Image`]'s levels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -198,13 +202,97 @@ fn is_bmp(bytes: &[u8]) -> bool {
 	matches!(dib, 12 | 16 | 40 | 52 | 56 | 64 | 108 | 124)
 }
 
-/// Decodes any supported image container.
+/// Where an image comes from, which says how large a side it may claim. Anything larger is refused by its header, before
+/// memory is taken for its texels. A render service goes by the same: a picture is the same whoever draws it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Origin {
+	/// A file of the user's, or of an install on their machine.
+	File,
+	/// A download, whoever uploaded it. Also what comes inside a request or a place file, not by a path on this machine.
+	Download,
+}
+
+impl Origin {
+	pub fn of(downloaded: bool) -> Origin {
+		if downloaded { Origin::Download } else { Origin::File }
+	}
+
+	/// The largest side an image may have: for a file 16,384, the largest texture r-object asks a GPU for; for a download
+	/// 8,192, as Roblox takes no upload of 8,000 or more a side.
+	pub fn largest_side(self) -> u32 {
+		match self {
+			Origin::File => 16_384,
+			Origin::Download => 8_192,
+		}
+	}
+
+	fn limit(self) -> layout::Limit {
+		layout::Limit { side: self.largest_side() }
+	}
+
+	/// [`decode`] of an image from here.
+	pub fn decode(self, bytes: &[u8]) -> Result<Image, ImageError> {
+		match sniff(bytes) {
+			Some(Container::Dds) => dds::decode(bytes, Container::Dds, self.limit()),
+			Some(Container::Ktx2) => ktx2::decode(bytes, self.limit()),
+			Some(container) => raster::decode(bytes, container, self.limit()),
+			None => Err(ImageError::Unrecognised),
+		}
+	}
+
+	/// [`decode_with_extension`] of an image from here.
+	pub fn decode_with_extension(self, bytes: &[u8], extension: &str) -> Result<Image, ImageError> {
+		let sniffed = sniff(bytes);
+		if extension.eq_ignore_ascii_case("tex") && sniffed == Some(Container::Dds) {
+			return dds::decode(bytes, Container::RobloxTex, self.limit());
+		}
+		if extension.eq_ignore_ascii_case("tga") && sniffed.is_none() {
+			return raster::decode(bytes, Container::Tga, self.limit());
+		}
+		self.decode(bytes)
+	}
+
+	/// [`png_rows`] of an image from here.
+	pub fn png_rows(self, bytes: &[u8]) -> Option<PngRows<'_>> {
+		raster::png_rows(bytes, self.limit())
+	}
+}
+
+/// Decodes any supported image container, as a file of the user's ([`Origin::File`]).
 pub fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
-	match sniff(bytes) {
-		Some(Container::Dds) => dds::decode(bytes, Container::Dds),
-		Some(Container::Ktx2) => ktx2::decode(bytes),
-		Some(container) => raster::decode(bytes, container),
-		None => Err(ImageError::Unrecognised),
+	Origin::File.decode(bytes)
+}
+
+/// [`PngRows`] of a PNG [`decode`] would read as 8 bits a channel, not interlaced (the `png` decoder
+/// the `image` crate uses, with its transformation: palettes and transparency expanded, bit depths
+/// under 8 widened); `None` for anything else, which [`decode`] reads whole (16-bit and interlaced
+/// PNGs, other containers) or reports.
+pub fn png_rows(bytes: &[u8]) -> Option<PngRows<'_>> {
+	Origin::File.png_rows(bytes)
+}
+
+/// What an image says it is, read from its header alone ([`declared`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Declared {
+	pub width: u32,
+	pub height: u32,
+	/// Slices of a volume texture (1 for 2D)
+	pub depth: u32,
+	/// Array layers, a cube map's faces among them (1 for a plain texture)
+	pub layers: u32,
+	/// The most it takes once drawn: every level down to one texel, of every layer and slice, as RGBA8 (blocks become that
+	/// where a device takes none, or not at their size), and what a decoder holds past that (16 bits a channel).
+	pub bytes: u64,
+}
+
+/// What [`decode`] would read `bytes` as, before anything of it is unpacked. `None` where it would read nothing, whatever
+/// the header says. By the widest limit any origin has, so whatever a decoder takes is counted here.
+pub fn declared(bytes: &[u8]) -> Option<Declared> {
+	let limit = Origin::File.limit();
+	match sniff(bytes)? {
+		Container::Dds | Container::RobloxTex => dds::declared(bytes, limit),
+		Container::Ktx2 => ktx2::declared(bytes, limit),
+		container => raster::declared(bytes, container, limit),
 	}
 }
 
@@ -212,14 +300,7 @@ pub fn decode(bytes: &[u8]) -> Result<Image, ImageError> {
 /// `.tex` file reports [`Container::RobloxTex`], and `.tga` files are decoded as TGA even when the
 /// header heuristic of [`sniff`] does not recognise them.
 pub fn decode_with_extension(bytes: &[u8], extension: &str) -> Result<Image, ImageError> {
-	let sniffed = sniff(bytes);
-	if extension.eq_ignore_ascii_case("tex") && sniffed == Some(Container::Dds) {
-		return dds::decode(bytes, Container::RobloxTex);
-	}
-	if extension.eq_ignore_ascii_case("tga") && sniffed.is_none() {
-		return raster::decode(bytes, Container::Tga);
-	}
-	decode(bytes)
+	Origin::File.decode_with_extension(bytes, extension)
 }
 
 /// Expands a block-compressed image to RGBA8 (all levels, layers and slices); RGBA8 images are
@@ -246,6 +327,19 @@ pub fn to_rgba8(image: &Image) -> Image {
 		levels.push(out);
 	}
 	Image { format: PixelFormat::Rgba8, levels, ..image.clone_without_levels() }
+}
+
+/// One level of a flat BC1 image as RGBA8 in the colours a card draws its blocks in, up to a few of 255 beside [`to_rgba8`]'s in green
+/// (NVIDIA's published blend): for what a Roblox client reads from an image on the card. `None` for an image in another format, with
+/// layers or depth, or without that level whole.
+pub fn bc1_level_as_drawn(image: &Image, level: usize) -> Option<Vec<u8>> {
+	if image.format != PixelFormat::Bc1 || image.layers > 1 || image.depth > 1 {
+		return None;
+	}
+	let data = image.levels.get(level)?;
+	let (width, height, _) = image.level_size(level);
+	let mut out = vec![0u8; width as usize * height as usize * 4];
+	bc::decode_bc1_as_drawn(data, width, height, &mut out, image.has_alpha).then_some(out)
 }
 
 impl Image {
@@ -312,10 +406,10 @@ pub fn generate_mips_with(image: &mut Image, filter: MipFilter, linear_light: bo
 
 /// The chain [`generate_mips_with`] makes of `image`'s first level (filtered in `space`, which also
 /// says how the levels are stored: [`MipSpace::Gamma2`] stores every level, the first too, as the
-/// square root of linear light), then [`encode_bc3`], [`encode_bc4`] or [`encode_bc5`] of it (`format`;
+/// square root of linear light), then [`encode_bc3`], [`encode_bc4`], [`encode_bc5`] or [`encode_bc7`] of it (`format`;
 /// RGBA8 keeps the levels as made), bit for bit, made a few rows at a time: each level is encoded as
 /// its rows are made, so no level below the first is held whole, nor the float copy of a level a
-/// chain is filtered through (a 4096² colour map in linear light: its 22 MB of BC3 and a few rows,
+/// chain is filtered through (a 4096² colour map in linear light: its 22 MB of blocks and a few rows,
 /// where the whole chain took 64 MB of floats for its second level, 128 MB while filtering it, and
 /// its 21 MB of levels before the 22 MB of blocks). Taken by value: its first level goes once
 /// encoded. A size BC does not take (not whole 4 x 4 blocks) keeps RGBA8; other images than one 2D
@@ -332,6 +426,7 @@ pub fn generate_mips_encoded(mut image: Image, filter: MipFilter, space: MipSpac
 			PixelFormat::Bc3 => encode_bc3(&image),
 			PixelFormat::Bc4 => encode_bc4(&image),
 			PixelFormat::Bc5 => encode_bc5(&image),
+			PixelFormat::Bc7 => encode_bc7(&image),
 			_ => None,
 		};
 		return encoded.unwrap_or(image);
@@ -429,7 +524,7 @@ mod tests {
 		let (width, height) = (32u32, 16u32);
 		let pixels: Vec<u8> = (0..width * height * 4).map(|i| (i * 97 % 251) as u8).collect();
 		for (filter, space) in [(MipFilter::Triangle, MipSpace::Linear), (MipFilter::Triangle, MipSpace::Gamma2), (MipFilter::Box, MipSpace::Stored)] {
-			for format in [PixelFormat::Rgba8, PixelFormat::Bc3, PixelFormat::Bc4] {
+			for format in [PixelFormat::Rgba8, PixelFormat::Bc3, PixelFormat::Bc4, PixelFormat::Bc7] {
 				let whole = generate_mips_encoded(Image::from_rgba8(width, height, pixels.clone()), filter, space, format);
 				let mut chain = ChainEncoder::new(width, height, filter, space, format, true).unwrap();
 				for row in pixels.chunks_exact(width as usize * 4) {
@@ -459,6 +554,19 @@ mod tests {
 
 		// Truncated data errors
 		assert!(decode(&png[..png.len() / 2]).is_err());
+	}
+
+	/// Refused of a download and decoded of a file: were it not declared, it would count as its few bytes.
+	#[test]
+	fn an_image_between_the_two_limits_is_declared_by_its_decoded_size() {
+		for format in [image::ImageFormat::Png, image::ImageFormat::Bmp, image::ImageFormat::Tga] {
+			let mut file = Vec::new();
+			image::DynamicImage::new_rgb8(9000, 1).write_to(&mut std::io::Cursor::new(&mut file), format).unwrap();
+			assert!(Origin::Download.decode(&file).is_err(), "{format:?}");
+			assert_eq!(Origin::File.decode(&file).unwrap().levels[0].len(), 9000 * 4, "{format:?}");
+			// (9000, 4500, 2250, 1125, 562 ... 2 and 1 texels)
+			assert_eq!(declared(&file).unwrap().bytes, 17_995 * 4, "{format:?}");
+		}
 	}
 
 	#[test]

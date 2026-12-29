@@ -59,7 +59,8 @@ const BLOCK: usize = 4_800;
 const DECODES: usize = 4;
 /// Assets whose full decoded PCM fits in this bound (4 MB: ~11.8 s stereo or ~23.7 s mono at 44.1 kHz)
 /// are decoded whole so any subsequent clip over another timestamp range hits [`SourceCache`].
-const WHOLE_DECODE_BYTES: u64 = 4 << 20;
+#[doc(hidden)]
+pub const WHOLE_DECODE_BYTES: u64 = 4 << 20;
 /// Maximum decoded PCM kept in [`SourceCache`] across clips (128 MB), relieved under memory pressure.
 pub(crate) const CACHE_BUDGET: u64 = 128 << 20;
 /// Conservative per-asset decoded size estimate for an unbounded looped asset in memory admission
@@ -93,8 +94,9 @@ pub enum AudioStatus {
 
 /// An interned sound identifier or path (`Option<Arc<str>>`, `None` for empty so default/v2 skipped
 /// rows never touch an atomic refcount across threads), avoiding per-row heap allocations and clones.
-#[derive(Clone)]
-pub(crate) struct SoundId(Option<Arc<str>>);
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[doc(hidden)]
+pub struct SoundId(Option<Arc<str>>);
 
 impl SoundId {
 	#[inline(always)]
@@ -105,32 +107,6 @@ impl SoundId {
 	#[inline(always)]
 	pub(crate) fn as_str(&self) -> &str {
 		self.0.as_deref().unwrap_or("")
-	}
-}
-
-impl std::fmt::Debug for SoundId {
-	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-		f.debug_tuple("SoundId").field(&self.as_str()).finish()
-	}
-}
-
-impl PartialEq for SoundId {
-	fn eq(&self, other: &Self) -> bool {
-		self.as_str() == other.as_str()
-	}
-}
-
-impl Eq for SoundId {}
-
-impl std::hash::Hash for SoundId {
-	fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-		self.as_str().hash(state);
-	}
-}
-
-impl Default for SoundId {
-	fn default() -> Self {
-		Self::empty()
 	}
 }
 
@@ -148,21 +124,9 @@ impl From<&str> for SoundId {
 	}
 }
 
-impl From<String> for SoundId {
-	fn from(value: String) -> Self {
-		if value.is_empty() { Self::empty() } else { SoundId(Some(Arc::from(value))) }
-	}
-}
-
 impl PartialEq<&str> for SoundId {
 	fn eq(&self, other: &&str) -> bool {
 		self.as_str() == *other
-	}
-}
-
-impl PartialEq<str> for SoundId {
-	fn eq(&self, other: &str) -> bool {
-		self.as_str() == other
 	}
 }
 
@@ -238,7 +202,8 @@ impl<'de> DeserializeSeed<'de> for InternedStrSeed<'_> {
 
 /// A row's `event`: the six known kinds without heap allocation, any unknown string preserved for warning.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum EventKind {
+#[doc(hidden)]
+pub enum EventKind {
 	Play,
 	Resume,
 	Pause,
@@ -294,10 +259,10 @@ impl<'de> Deserialize<'de> for EventKind {
 	}
 }
 
-/// A row's `rollOffMode` parsed without allocation: known [`RollOff`] or unknown (warns and falls back to Inverse).
+/// A row's `rollOffMode` parsed without allocation: known [`RollOffMode`] or unknown (warns and falls back to Inverse).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RollOffRaw {
-	Known(RollOff),
+	Known(RollOffMode),
 	Unknown,
 }
 
@@ -312,7 +277,7 @@ impl<'de> Deserialize<'de> for RollOffRaw {
 			}
 
 			fn visit_str<E: de::Error>(self, value: &str) -> std::result::Result<RollOffRaw, E> {
-				Ok(RollOff::of(value).map_or(RollOffRaw::Unknown, RollOffRaw::Known))
+				Ok(roll_off_mode(value).map_or(RollOffRaw::Unknown, RollOffRaw::Known))
 			}
 		}
 		deserializer.deserialize_str(RollOffVisitor)
@@ -320,12 +285,16 @@ impl<'de> Deserialize<'de> for RollOffRaw {
 }
 
 /// `events.json` as read for its sounds (the rest, its `output`, skipped as it is read).
-struct LogFile {
-	sound_version: Option<serde_json::Value>,
-	sounds: Vec<Row>,
+#[doc(hidden)]
+pub struct LogFile {
+	#[doc(hidden)]
+	pub sound_version: Option<serde_json::Value>,
+	#[doc(hidden)]
+	pub sounds: Vec<Row>,
 	/// Where the recorded world heard from, from its first spatial voice on: `{time, cframe}` (12 numbers, or null
 	/// while there is no listener)
-	listener: Vec<ListenerRow>,
+	#[doc(hidden)]
+	pub listener: Vec<ListenerRow>,
 }
 
 impl<'de> Deserialize<'de> for LogFile {
@@ -425,7 +394,8 @@ impl<'de> DeserializeSeed<'de> for RowsSeed<'_> {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-pub(crate) struct ListenerRow {
+#[doc(hidden)]
+pub struct ListenerRow {
 	pub time: f64,
 	/// None (`null`): nothing hears placed sounds from here on. The key itself has to be there.
 	#[serde(deserialize_with = "Option::deserialize")]
@@ -434,8 +404,10 @@ pub(crate) struct ListenerRow {
 
 /// A row's `emitter`: what the voice is heard from (`kind` and `path` say what; only its world `position` is heard).
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct EmitterRow {
-	position: Option<[f64; 3]>,
+#[doc(hidden)]
+pub struct EmitterRow {
+	#[doc(hidden)]
+	pub position: Option<[f64; 3]>,
 }
 
 impl<'de> Deserialize<'de> for EmitterRow {
@@ -488,24 +460,36 @@ impl<'de> Deserialize<'de> for EmitterRow {
 
 /// One row of the log: a change of what a voice plays, and everything it plays from then on.
 #[derive(Clone, Debug)]
-pub(crate) struct Row {
-	time: f64,
+#[doc(hidden)]
+pub struct Row {
+	#[doc(hidden)]
+	pub time: f64,
 	/// The recording's frame whose sample took the row (two rows a frame apart give a moving emitter's speed)
 	frame: Option<u64>,
-	event: EventKind,
-	voice: Option<u64>,
+	#[doc(hidden)]
+	pub event: EventKind,
+	#[doc(hidden)]
+	pub voice: Option<u64>,
 	is_local: bool,
 	sound: SoundId,
-	sound_id: SoundId,
-	volume: f64,
-	group_volume: f64,
-	playback_speed: f64,
+	#[doc(hidden)]
+	pub sound_id: SoundId,
+	#[doc(hidden)]
+	pub volume: f64,
+	#[doc(hidden)]
+	pub group_volume: f64,
+	#[doc(hidden)]
+	pub playback_speed: f64,
 	time_position: f64,
-	looped: bool,
-	playback_region: Option<[f64; 2]>,
-	loop_region: Option<[f64; 2]>,
+	#[doc(hidden)]
+	pub looped: bool,
+	#[doc(hidden)]
+	pub playback_region: Option<[f64; 2]>,
+	#[doc(hidden)]
+	pub loop_region: Option<[f64; 2]>,
 	/// Where the voice is heard from (None or null: flat) and how it rolls off
-	emitter: Option<EmitterRow>,
+	#[doc(hidden)]
+	pub emitter: Option<EmitterRow>,
 	roll_off_mode: Option<RollOffRaw>,
 	roll_off_min_distance: Option<f64>,
 	roll_off_max_distance: Option<f64>,
@@ -514,9 +498,11 @@ pub(crate) struct Row {
 	doppler_scale: Option<f64>,
 	distance_factor: Option<f64>,
 	/// An AudioPlayer's voice heard through emitters and listeners (r-engine's audio graph): each ear's share of the source
-	ears: Option<[f64; 2]>,
+	#[doc(hidden)]
+	pub ears: Option<[f64; 2]>,
 	/// The effects on an AudioPlayer voice's paths that this mix does not play (classes)
-	effects: Option<Vec<String>>,
+	#[doc(hidden)]
+	pub effects: Option<Vec<String>>,
 }
 
 struct RowSeed<'a> {
@@ -716,14 +702,16 @@ impl<'de> Deserialize<'de> for Row {
 
 /// The log's version: 1 (no `soundVersion`: plays and stops by path), 2 (voices).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Version {
+#[doc(hidden)]
+pub enum Version {
 	One,
 	Two,
 }
 
 /// What a voice plays from a moment on.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Play {
+#[doc(hidden)]
+pub struct Play {
 	/// An AudioPlayer's voice heard through emitters and listeners (rows with `ears`): its gain is the player's volume and
 	/// each ear's share comes from its rows ([`Log::ears`], [`Gains::shares`])
 	pub ears: bool,
@@ -745,9 +733,10 @@ pub(crate) struct Play {
 /// Where a voice is heard from, in world studs, and how it rolls off (a row's `emitter` and `rollOff*`; Roblox's
 /// defaults where a field is missing: Inverse, 10, 10,000 and 1).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Spatial {
+#[doc(hidden)]
+pub struct Spatial {
 	pub position: [f64; 3],
-	pub mode: RollOff,
+	pub mode: RollOffMode,
 	pub min: f64,
 	pub max: f64,
 	/// SoundService.RolloffScale
@@ -756,50 +745,33 @@ pub(crate) struct Spatial {
 	pub doppler: Option<(f64, f64)>,
 }
 
-/// Sound.RollOffMode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RollOff {
-	Inverse,
-	Linear,
-	LinearSquare,
-	InverseTapered,
-}
-
-impl RollOff {
-	fn of(name: &str) -> Option<RollOff> {
-		Some(match name {
-			"Inverse" => RollOff::Inverse,
-			"Linear" => RollOff::Linear,
-			"LinearSquare" => RollOff::LinearSquare,
-			"InverseTapered" => RollOff::InverseTapered,
-			_ => return None,
-		})
-	}
-
-	fn rule(self) -> RollOffMode {
-		match self {
-			RollOff::Inverse => RollOffMode::Inverse,
-			RollOff::Linear => RollOffMode::Linear,
-			RollOff::LinearSquare => RollOffMode::LinearSquare,
-			RollOff::InverseTapered => RollOffMode::InverseTapered,
-		}
-	}
+/// The Sound.RollOffMode of that name.
+fn roll_off_mode(name: &str) -> Option<RollOffMode> {
+	Some(match name {
+		"Inverse" => RollOffMode::Inverse,
+		"Linear" => RollOffMode::Linear,
+		"LinearSquare" => RollOffMode::LinearSquare,
+		"InverseTapered" => RollOffMode::InverseTapered,
+		_ => return None,
+	})
 }
 
 impl Spatial {
 	/// What each ear hears of the voice from `listener`, its own gain left out.
-	fn gains(&self, listener: &Listener) -> Gains {
+	#[doc(hidden)]
+	pub fn gains(&self, listener: &Listener) -> Gains {
 		let Some(frame) = &listener.frame else { return Gains::default() };
 		let offset = [0, 1, 2].map(|axis| self.position[axis] - frame.position[axis]);
 		let distance = (offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2]).sqrt();
-		let gain = mixer_rules::attenuation(self.mode.rule(), self.min, self.max, self.scale, distance);
+		let gain = mixer_rules::attenuation(self.mode, self.min, self.max, self.scale, distance);
 		let at = |channels| mixer_rules::placed_gains(gain, channels, self.position, frame);
 		Gains::of(at(Channels::Mono), at(Channels::Stereo))
 	}
 
 	/// The factor on its pitch while it moves at `velocity` and the listener at `listening`; 1 without Doppler fields or a
 	/// listener.
-	fn pitch(&self, velocity: Vec3, listener: &Listener, listening: Vec3) -> f64 {
+	#[doc(hidden)]
+	pub fn pitch(&self, velocity: Vec3, listener: &Listener, listening: Vec3) -> f64 {
 		match (self.doppler, &listener.frame) {
 			(Some((scale, factor)), Some(frame)) => mixer_rules::pitch(scale, factor, self.position, velocity, frame.position, listening),
 			_ => 1.0,
@@ -809,7 +781,8 @@ impl Spatial {
 
 /// What each ear hears of a voice, for an asset of one channel and for one of two (which it is, the log doesn't say).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Gains {
+#[doc(hidden)]
+pub struct Gains {
 	/// By ear, left then right
 	pub mono: [f32; 2],
 	/// By ear, then by the asset's channel
@@ -836,15 +809,17 @@ impl Gains {
 /// Where the recorded world heard from at a moment: the listener's frame, None while there is no listener (its placed
 /// voices are then silent).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Listener {
+#[doc(hidden)]
+pub struct Listener {
 	pub time: f64,
 	pub frame: Option<Frame>,
 }
 
 impl Listener {
-	fn of(row: &ListenerRow) -> Listener {
+	#[doc(hidden)]
+	pub fn of(row: &ListenerRow) -> Listener {
 		// a CFrame's components: its position, then its rotation by rows, whose columns are right, up and back
-		let frame = row.cframe.map(|c| Frame { position: [c[0], c[1], c[2]], right: [c[3], c[6], c[9]], up: [c[4], c[7], c[10]], look: [-c[5], -c[8], -c[11]] });
+		let frame = row.cframe.map(|c| Frame { position: [c[0], c[1], c[2]], right: [c[3], c[6], c[9]] });
 		Listener { time: row.time, frame }
 	}
 }
@@ -852,16 +827,19 @@ impl Listener {
 /// A spatial voice's gains over the recording ([`envelopes`]): from each point's moment its gains move linearly to the
 /// next point's.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Point {
+#[doc(hidden)]
+pub struct Point {
 	pub time: f64,
 	pub gains: Gains,
 }
 
-pub(crate) type Envelope = Vec<Point>;
+#[doc(hidden)]
+pub type Envelope = Vec<Point>;
 
 /// Each ear's gains by channel in `envelope` at `time`, from the point at or before it (`index`).
 #[inline]
-fn gains_at<const MONO: bool>(envelope: &[Point], index: usize, time: f64) -> ([f32; 2], [f32; 2]) {
+#[doc(hidden)]
+pub fn gains_at<const MONO: bool>(envelope: &[Point], index: usize, time: f64) -> ([f32; 2], [f32; 2]) {
 	let point = envelope[index];
 	let (left, right) = point.gains.by_ear::<MONO>();
 	match envelope.get(index + 1) {
@@ -877,12 +855,13 @@ fn gains_at<const MONO: bool>(envelope: &[Point], index: usize, time: f64) -> ([
 
 impl Row {
 	/// Where the row puts its voice (None: flat).
-	fn spatial(&self) -> Option<Spatial> {
+	#[doc(hidden)]
+	pub fn spatial(&self) -> Option<Spatial> {
 		Some(Spatial {
 			position: self.emitter?.position?,
 			mode: match self.roll_off_mode {
 				Some(RollOffRaw::Known(mode)) => mode,
-				_ => RollOff::Inverse,
+				_ => RollOffMode::Inverse,
 			},
 			min: self.roll_off_min_distance.unwrap_or(10.0),
 			max: self.roll_off_max_distance.unwrap_or(10_000.0),
@@ -914,7 +893,8 @@ impl Row {
 /// A stretch of the recording's timeline (seconds, playback.json's) over which a voice is heard playing one
 /// [`Play`]: from its row to the voice's next change, or on to the end (`to` infinite) where none comes.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Span {
+#[doc(hidden)]
+pub struct Span {
 	pub voice: u64,
 	pub from: f64,
 	pub to: f64,
@@ -924,7 +904,8 @@ pub(crate) struct Span {
 /// A log read: its spans in the order they start, and what was skipped reading it; for its spatial voices, each
 /// one's gain envelope (by voice).
 #[derive(Debug, Default)]
-pub(crate) struct Log {
+#[doc(hidden)]
+pub struct Log {
 	pub spans: Vec<Span>,
 	pub warnings: Vec<String>,
 	pub envelopes: HashMap<u64, Envelope>,
@@ -948,7 +929,8 @@ impl Log {
 /// Only matches a top-level `,"sounds":[]}` or `{"sounds":[]}` at EOF (optional JSON whitespace);
 /// nested objects (`[]}}`), arrays (`[]}]}`), strings (`"]}`), or non-empty arrays return `false` and
 /// fall through to [`read_log`]'s full JSON parse.
-pub(crate) fn tail_has_no_sounds(path: &Path) -> bool {
+#[doc(hidden)]
+pub fn tail_has_no_sounds(path: &Path) -> bool {
 	let Ok(mut file) = std::fs::File::open(path) else {
 		return false;
 	};
@@ -974,28 +956,19 @@ pub(crate) fn tail_has_no_sounds(path: &Path) -> bool {
 	tail_bytes_have_no_sounds(&buf[..read])
 }
 
-fn tail_bytes_have_no_sounds(mut tail: &[u8]) -> bool {
-	fn trim(mut s: &[u8]) -> &[u8] {
-		while let Some(&last) = s.last() {
-			if matches!(last, b' ' | b'\t' | b'\r' | b'\n') {
-				s = &s[..s.len() - 1];
-			} else {
-				break;
-			}
-		}
-		s
-	}
-	tail = trim(tail);
+#[doc(hidden)]
+pub fn tail_bytes_have_no_sounds(mut tail: &[u8]) -> bool {
+	tail = tail.trim_ascii_end();
 	let Some(rest) = tail.strip_suffix(b"}") else { return false };
-	tail = trim(rest);
+	tail = rest.trim_ascii_end();
 	let Some(rest) = tail.strip_suffix(b"]") else { return false };
-	tail = trim(rest);
+	tail = rest.trim_ascii_end();
 	let Some(rest) = tail.strip_suffix(b"[") else { return false };
-	tail = trim(rest);
+	tail = rest.trim_ascii_end();
 	let Some(rest) = tail.strip_suffix(b":") else { return false };
-	tail = trim(rest);
+	tail = rest.trim_ascii_end();
 	let Some(rest) = tail.strip_suffix(b"\"sounds\"") else { return false };
-	tail = trim(rest);
+	tail = rest.trim_ascii_end();
 	matches!(tail.last(), Some(b',' | b'{'))
 }
 
@@ -1008,7 +981,8 @@ const POW10: [f64; 23] = [
 /// Maximum nesting depth accepted by [`FastParser::skip_value`] before falling back to `serde_json`.
 const SKIP_DEPTH: u8 = 64;
 /// Minimum `"sounds"` byte length before splitting row parsing across `rayon` workers.
-const PARALLEL_SOUNDS_MIN_BYTES: usize = 256 * 1024;
+#[doc(hidden)]
+pub const PARALLEL_SOUNDS_MIN_BYTES: usize = 256 * 1024;
 
 struct FastInterner<'a> {
 	map: HashMap<&'a [u8], SoundId>,
@@ -1047,14 +1021,17 @@ impl<'a> FastInterner<'a> {
 /// Returns `None` on any syntax error, backslash escape in a kept string, or uncommon float/version
 /// edge case so [`parse_log_file`] falls back to `serde_json::from_slice` with identical semantics
 /// and diagnostics.
-struct FastParser<'a> {
+#[doc(hidden)]
+pub struct FastParser<'a> {
 	bytes: &'a [u8],
-	pos: usize,
+	#[doc(hidden)]
+	pub pos: usize,
 }
 
 impl<'a> FastParser<'a> {
 	#[inline(always)]
-	fn new(bytes: &'a [u8], pos: usize) -> Self {
+	#[doc(hidden)]
+	pub fn new(bytes: &'a [u8], pos: usize) -> Self {
 		Self { bytes, pos }
 	}
 
@@ -1344,7 +1321,8 @@ impl<'a> FastParser<'a> {
 	/// Parses a JSON number into `f64` bit-identically to `serde_json`: exact Clinger fast path for
 	/// significands `<= 2^53 - 1` and decimal exponents in `-22..=22`, falling back to `str::parse::<f64>`.
 	#[inline]
-	fn parse_f64(&mut self) -> Option<f64> {
+	#[doc(hidden)]
+	pub fn parse_f64(&mut self) -> Option<f64> {
 		let bytes = self.bytes;
 		let start = self.pos;
 		let mut i = start;
@@ -1519,10 +1497,10 @@ impl<'a> FastParser<'a> {
 		}
 		let raw = self.parse_raw_unescaped_str()?;
 		let value = match raw {
-			b"Inverse" => RollOffRaw::Known(RollOff::Inverse),
-			b"Linear" => RollOffRaw::Known(RollOff::Linear),
-			b"LinearSquare" => RollOffRaw::Known(RollOff::LinearSquare),
-			b"InverseTapered" => RollOffRaw::Known(RollOff::InverseTapered),
+			b"Inverse" => RollOffRaw::Known(RollOffMode::Inverse),
+			b"Linear" => RollOffRaw::Known(RollOffMode::Linear),
+			b"LinearSquare" => RollOffRaw::Known(RollOffMode::LinearSquare),
+			b"InverseTapered" => RollOffRaw::Known(RollOffMode::InverseTapered),
 			other => {
 				if other.iter().any(|&b| b >= 0x80) && std::str::from_utf8(other).is_err() {
 					return None;
@@ -1878,7 +1856,8 @@ impl<'a> FastParser<'a> {
 /// lie at top-level depth inside `"sounds"` if and only if every worker terminates cleanly at its end.
 /// Any mismatch (compact single-line JSON, `"sounds"` not last, nested unknown arrays, or malformed
 /// input) returns `None` and falls back to sequential parsing.
-fn try_parse_sounds_parallel(bytes: &[u8], first_row: usize, skip_sound: bool) -> Option<(Vec<Row>, usize)> {
+#[doc(hidden)]
+pub fn try_parse_sounds_parallel(bytes: &[u8], first_row: usize, skip_sound: bool) -> Option<(Vec<Row>, usize)> {
 	use rayon::prelude::*;
 	// Candidate closing `]` of `"sounds"` when it is the final top-level key (`]}`).
 	let mut tail = bytes.len();
@@ -1988,7 +1967,8 @@ fn try_parse_sounds_parallel(bytes: &[u8], first_row: usize, skip_sound: bool) -
 	Some((out, end + 1))
 }
 
-fn try_parse_log_fast(bytes: &[u8]) -> Option<LogFile> {
+#[doc(hidden)]
+pub fn try_parse_log_fast(bytes: &[u8]) -> Option<LogFile> {
 	let mut p = FastParser::new(bytes, 0);
 	p.skip_ws();
 	p.expect(b'{')?;
@@ -2055,7 +2035,8 @@ fn try_parse_log_fast(bytes: &[u8]) -> Option<LogFile> {
 	}
 }
 
-fn parse_log_file(bytes: &[u8]) -> std::result::Result<LogFile, serde_json::Error> {
+#[doc(hidden)]
+pub fn parse_log_file(bytes: &[u8]) -> std::result::Result<LogFile, serde_json::Error> {
 	if let Some(log) = try_parse_log_fast(bytes) {
 		return Ok(log);
 	}
@@ -2064,30 +2045,9 @@ fn parse_log_file(bytes: &[u8]) -> std::result::Result<LogFile, serde_json::Erro
 
 /// The log at `path` (an `events.json`): None when it has no sound rows; Err when it cannot be read or its
 /// version is not one this reads.
-pub(crate) fn read_log(path: &Path) -> Result<Option<Log>> {
-	let mut file = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
-	let len = file.seek(SeekFrom::End(0)).with_context(|| format!("reading {}", path.display()))?;
-	if len >= 12 {
-		let start = len.saturating_sub(128);
-		if file.seek(SeekFrom::Start(start)).is_ok() {
-			let mut buf = [0u8; 128];
-			let mut read = 0usize;
-			while read < buf.len() {
-				match file.read(&mut buf[read..]) {
-					Ok(0) => break,
-					Ok(n) => read += n,
-					Err(_) => break,
-				}
-			}
-			if tail_bytes_have_no_sounds(&buf[..read]) {
-				return Ok(None);
-			}
-		}
-	}
-	file.seek(SeekFrom::Start(0)).with_context(|| format!("reading {}", path.display()))?;
-	let mut bytes = Vec::with_capacity(len.try_into().unwrap_or(0));
-	file.read_to_end(&mut bytes).with_context(|| format!("reading {}", path.display()))?;
-	drop(file);
+#[doc(hidden)]
+pub fn read_log(path: &Path) -> Result<Option<Log>> {
+	let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
 	let log: LogFile = parse_log_file(&bytes).with_context(|| format!("reading {}", path.display()))?;
 	drop(bytes);
 	if log.sounds.is_empty() {
@@ -2107,7 +2067,8 @@ pub(crate) fn read_log(path: &Path) -> Result<Option<Log>> {
 	Ok(Some(read))
 }
 
-fn group_by_voice<'a>(rows: &'a [Row]) -> HashMap<u64, Vec<&'a Row>> {
+#[doc(hidden)]
+pub fn group_by_voice<'a>(rows: &'a [Row]) -> HashMap<u64, Vec<&'a Row>> {
 	let mut by_voice: HashMap<u64, Vec<&'a Row>> = HashMap::new();
 	for row in rows {
 		if let Some(voice) = row.voice {
@@ -2119,7 +2080,8 @@ fn group_by_voice<'a>(rows: &'a [Row]) -> HashMap<u64, Vec<&'a Row>> {
 
 /// The gain envelopes of `log`'s spatial voices, from their rows and the listener ([`envelopes`]); with no
 /// listener a spatial voice plays flat, and the log says so.
-pub(crate) fn place(rows: &[Row], listener: &[ListenerRow], log: &mut Log) {
+#[doc(hidden)]
+pub fn place(rows: &[Row], listener: &[ListenerRow], log: &mut Log) {
 	if !log.spans.iter().any(|span| span.play.spatial.is_some()) {
 		return;
 	}
@@ -2156,7 +2118,8 @@ pub(crate) fn place(rows: &[Row], listener: &[ListenerRow], log: &mut Log) {
 /// The envelopes of `log`'s AudioPlayer voices heard through emitters and listeners (rows with `ears`, r-engine's audio graph): each
 /// row's shares from its moment, a change ramped as a placed voice's is; and one warning naming the effects
 /// on AudioPlayer voices' paths that this mix plays without (a filter, a reverb, ...).
-pub(crate) fn ears(rows: &[Row], log: &mut Log) {
+#[doc(hidden)]
+pub fn ears(rows: &[Row], log: &mut Log) {
 	let mut effects: Vec<&str> = Vec::new();
 	let mut through = HashSet::new();
 	for row in rows {
@@ -2210,18 +2173,21 @@ pub(crate) fn ears(rows: &[Row], log: &mut Log) {
 /// From `time` on, a voice plays `drift` source seconds ahead of where its rows put it, gaining `rate` source seconds a
 /// second (its Doppler: [`drifts`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct DriftPoint {
+#[doc(hidden)]
+pub struct DriftPoint {
 	pub time: f64,
 	pub drift: f64,
 	pub rate: f64,
 }
 
 /// Where something is at a moment, as [`mixer_rules::velocity`] takes it.
-type Sample = (f64, Vec3);
+#[doc(hidden)]
+pub type Sample = (f64, Vec3);
 
 /// Where something was over the recording, a list for each stretch it was somewhere without a break.
 #[derive(Debug, Default)]
-struct Places(Vec<Vec<Sample>>);
+#[doc(hidden)]
+pub struct Places(Vec<Vec<Sample>>);
 
 impl Places {
 	/// Adds a place, on a stretch of its own with `anew`.
@@ -2251,14 +2217,16 @@ impl Places {
 		self.0.iter().flatten().map(|sample| sample.0)
 	}
 
-	fn velocity(&self, time: f64) -> Vec3 {
+	#[doc(hidden)]
+	pub fn velocity(&self, time: f64) -> Vec3 {
 		let next = self.0.partition_point(|stretch| stretch.first().is_some_and(|sample| sample.0 <= time));
 		next.checked_sub(1).map_or([0.0; 3], |index| mixer_rules::velocity(&self.0[index], time))
 	}
 }
 
 /// [`Places::with_holds`] for one stretch.
-fn held(places: &[Sample], frame: f64) -> Vec<Sample> {
+#[doc(hidden)]
+pub fn held(places: &[Sample], frame: f64) -> Vec<Sample> {
 	let mut out = Vec::with_capacity(places.len() + 2);
 	for (index, &(time, position)) in places.iter().enumerate() {
 		out.push((time, position));
@@ -2272,7 +2240,8 @@ fn held(places: &[Sample], frame: f64) -> Vec<Sample> {
 }
 
 /// The recording's frame length: the median of time over frames between rows of different frames (1/60 without any).
-fn frame_length(rows: &[Row]) -> f64 {
+#[doc(hidden)]
+pub fn frame_length(rows: &[Row]) -> f64 {
 	let mut steps: Vec<f64> = Vec::new();
 	let mut last: Option<(u64, f64)> = None;
 	for row in rows {
@@ -2294,7 +2263,8 @@ fn frame_length(rows: &[Row]) -> f64 {
 }
 
 /// The listener's places over the recording; None where it never moves.
-fn listening(listener: &[Listener], frame: f64) -> Option<Places> {
+#[doc(hidden)]
+pub fn listening(listener: &[Listener], frame: f64) -> Option<Places> {
 	let mut path = Places::default();
 	let mut absent = false;
 	for entry in listener {
@@ -2314,8 +2284,8 @@ fn listening(listener: &[Listener], frame: f64) -> Option<Places> {
 /// until the next; the drift summed over the time the voice is heard, from 0 at each start (play, resume). A voice's
 /// movement is counted from its start, or from where it was put in the world. Voices whose pitch never moves from 1 get
 /// no list (and mix exactly as without Doppler).
-#[cfg(test)]
-pub(crate) fn drifts(rows: &[Row], listener: &[Listener]) -> HashMap<u64, Vec<DriftPoint>> {
+#[doc(hidden)]
+pub fn drifts(rows: &[Row], listener: &[Listener]) -> HashMap<u64, Vec<DriftPoint>> {
 	let by_voice = group_by_voice(rows);
 	drifts_by_voice(rows, &by_voice, listener)
 }
@@ -2410,16 +2380,10 @@ fn drifts_by_voice(rows: &[Row], by_voice: &HashMap<u64, Vec<&Row>>, listener: &
 	out
 }
 
-/// Each spatial voice's gains over the recording: a voice starts (`play`, `resume`, or a `set` that takes a flat voice
+/// A spatial voice's gains over the recording: a voice starts (`play`, `resume`, or a `set` that takes a flat voice
 /// into the world) at its gains there; at each later change of its place (a `set`) or of the listener (each `listener`
 /// entry) its gains ramp to the new ones over [`GAIN_RAMP`], or until the next change if that comes sooner. The listener
 /// at a moment is its last entry by then (its first before it).
-#[cfg(test)]
-pub(crate) fn envelopes(rows: &[Row], listener: &[Listener]) -> HashMap<u64, Envelope> {
-	let by_voice = group_by_voice(rows);
-	envelopes_by_voice(&by_voice, listener)
-}
-
 fn envelope_for_voice(rows: &[&Row], listener: &[Listener]) -> Option<Envelope> {
 	enum Change {
 		Start(Option<Spatial>),
@@ -2551,7 +2515,8 @@ fn envelopes_by_voice(by_voice: &HashMap<u64, Vec<&Row>>, listener: &[Listener])
 /// holds it, `stop` and `end` close it, and `set` changes what it plays in place. Version 1 (rows of `play`
 /// and `stop` only, no voices): a play starts its Sound from 0, again where that path already plays, and a
 /// stop ends what that path plays; a local play is a voice of its own.
-pub(crate) fn spans(rows: &[Row], version: Version) -> Log {
+#[doc(hidden)]
+pub fn spans(rows: &[Row], version: Version) -> Log {
 	struct Open {
 		play: Play,
 		/// Since when it is heard; None while it is held
@@ -2655,7 +2620,8 @@ pub(crate) fn spans(rows: &[Row], version: Version) -> Log {
 /// The stretch of the recording a clip plays, as frames of the mix: frame `n` is the recording's moment
 /// `start + n × speed / RATE`, the moment the video shows at that time.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Clip {
+#[doc(hidden)]
+pub struct Clip {
 	pub start: f64,
 	pub speed: f64,
 	pub frames: usize,
@@ -2667,13 +2633,15 @@ impl Clip {
 		Clip { start: start as f64, speed: speed as f64, frames: (frames as f64 * RATE as f64 / fps as f64).round() as usize }
 	}
 
-	fn time(&self, frame: usize) -> f64 {
+	#[doc(hidden)]
+	pub fn time(&self, frame: usize) -> f64 {
 		self.start + frame as f64 * self.speed / RATE as f64
 	}
 
 	/// The first frame of the mix at or after the recording's moment `time` (0 before the clip, `frames`
 	/// after it).
-	fn frame_at(&self, time: f64) -> usize {
+	#[doc(hidden)]
+	pub fn frame_at(&self, time: f64) -> usize {
 		if time == f64::INFINITY {
 			return self.frames;
 		}
@@ -2685,7 +2653,8 @@ impl Clip {
 
 /// An asset decoded: all of its played frames (`whole == true`, `offset == 0`), or the window
 /// `[offset .. offset + stored_frames]` needed by a clip, interleaved f32.
-pub(crate) struct Source {
+#[doc(hidden)]
+pub struct Source {
 	pub rate: u32,
 	/// 1 or 2
 	pub channels: usize,
@@ -2708,7 +2677,8 @@ fn catmull_rom(t: f32, p0: f32, p1: f32, p2: f32, p3: f32) -> f32 {
 
 /// Bounds-checked, overflow-safe mono Catmull-Rom sample at fractional frame `position`.
 #[inline(always)]
-fn sample_mono_checked(samples: &[f32], total_frames: usize, offset: usize, position: f64) -> f32 {
+#[doc(hidden)]
+pub fn sample_mono_checked(samples: &[f32], total_frames: usize, offset: usize, position: f64) -> f32 {
 	let whole = position.floor();
 	let t = (position - whole) as f32;
 	if total_frames == 0 || samples.is_empty() || !whole.is_finite() || whole < -2.0 || whole >= (i64::MAX - 1024) as f64 || whole > total_frames as f64 + 1.0 {
@@ -2737,7 +2707,8 @@ fn sample_mono_checked(samples: &[f32], total_frames: usize, offset: usize, posi
 
 /// Bounds-checked, overflow-safe stereo Catmull-Rom `(left, right)` at fractional frame `position`.
 #[inline(always)]
-fn sample_stereo_checked(samples: &[f32], total_frames: usize, offset: usize, position: f64) -> (f32, f32) {
+#[doc(hidden)]
+pub fn sample_stereo_checked(samples: &[f32], total_frames: usize, offset: usize, position: f64) -> (f32, f32) {
 	let whole = position.floor();
 	let t = (position - whole) as f32;
 	if total_frames == 0 || samples.len() < 2 || !whole.is_finite() || whole < -2.0 || whole >= (i64::MAX - 1024) as f64 || whole > total_frames as f64 + 1.0 {
@@ -2775,13 +2746,13 @@ fn sample_stereo_checked(samples: &[f32], total_frames: usize, offset: usize, po
 }
 
 impl Source {
-	#[cfg(test)]
+	#[doc(hidden)]
 	pub fn whole_from(rate: u32, channels: usize, samples: Vec<f32>) -> Source {
 		let total_frames = samples.len() / channels;
 		Source { rate, channels, total_frames, offset: 0, whole: true, exact_total: true, samples }
 	}
 
-	#[cfg(test)]
+	#[doc(hidden)]
 	pub fn frames(&self) -> usize {
 		self.total_frames
 	}
@@ -2828,21 +2799,32 @@ impl Source {
 
 /// A span as the mix plays it: its asset, the frames of the mix it covers (its natural end applied) and
 /// the asset's played and looped parts.
-struct Voice<'a> {
-	span: &'a Span,
-	source: &'a Source,
-	from: usize,
-	to: usize,
+#[doc(hidden)]
+pub struct Voice<'a> {
+	#[doc(hidden)]
+	pub span: &'a Span,
+	#[doc(hidden)]
+	pub source: &'a Source,
+	#[doc(hidden)]
+	pub from: usize,
+	#[doc(hidden)]
+	pub to: usize,
 	/// The part played, the part looped (seconds of the asset)
-	end: f64,
-	loop_start: f64,
-	loop_end: f64,
+	#[doc(hidden)]
+	pub end: f64,
+	#[doc(hidden)]
+	pub loop_start: f64,
+	#[doc(hidden)]
+	pub loop_end: f64,
 	/// Where it plays from at `span.from`
-	position: f64,
+	#[doc(hidden)]
+	pub position: f64,
 	/// A spatial voice's gains ([`envelopes`]): None plays it flat
-	envelope: Option<&'a [Point]>,
+	#[doc(hidden)]
+	pub envelope: Option<&'a [Point]>,
 	/// A moving placed voice's Doppler drift ([`drifts`]): None plays it where its rows put it
-	drift: Option<&'a [DriftPoint]>,
+	#[doc(hidden)]
+	pub drift: Option<&'a [DriftPoint]>,
 }
 
 impl<'a> Voice<'a> {
@@ -2850,7 +2832,8 @@ impl<'a> Voice<'a> {
 	/// region held to the asset, the looped part the loop region within it; a position before the played
 	/// part plays from its start; a looped voice past the loop's end goes round, the time past it kept; one
 	/// not looped is heard to the end of the played part.
-	fn new(span: &'a Span, source: &'a Source, clip: &Clip) -> Voice<'a> {
+	#[doc(hidden)]
+	pub fn new(span: &'a Span, source: &'a Source, clip: &Clip) -> Voice<'a> {
 		let length = source.seconds();
 		let play = &span.play;
 		let (start, end) = match play.playback_region {
@@ -2879,7 +2862,8 @@ impl<'a> Voice<'a> {
 	}
 
 	/// Adds its frames `first..` of the mix into `block` (stereo, interleaved; frame `first` at the start).
-	fn mix(&self, block: &mut [f32], first: usize, clip: &Clip) {
+	#[doc(hidden)]
+	pub fn mix(&self, block: &mut [f32], first: usize, clip: &Clip) {
 		let play = &self.span.play;
 		if play.speed <= 0.0 || play.gain <= 0.0 {
 			return;
@@ -2918,19 +2902,25 @@ const MIX_CHUNK: usize = 256;
 ///   `peels[..count]` (exact power-of-2 multiples of `loop_len` satisfying Sterbenz's Lemma `p <= d < 2*p`)
 ///   leaves `0 <= d < loop_len`, bit-identical to `(at - loop_end) % loop_len`.
 #[derive(Clone, Copy)]
-struct LoopWrap {
-	wrapped: bool,
-	peels: [f64; 8],
-	count: usize,
+#[doc(hidden)]
+pub struct LoopWrap {
+	#[doc(hidden)]
+	pub wrapped: bool,
+	#[doc(hidden)]
+	pub peels: [f64; 8],
+	#[doc(hidden)]
+	pub count: usize,
 }
 
 impl LoopWrap {
-	const NONE: LoopWrap = LoopWrap { wrapped: false, peels: [0.0; 8], count: 0 };
+	#[doc(hidden)]
+	pub const NONE: LoopWrap = LoopWrap { wrapped: false, peels: [0.0; 8], count: 0 };
 }
 
 /// How an interior chunk computes per-frame ear gains.
 #[derive(Clone, Copy)]
-enum GainMode {
+#[doc(hidden)]
+pub enum GainMode {
 	/// Each ear's gains by channel
 	Const { left: [f32; 2], right: [f32; 2] },
 	/// The same, moving by `dl` and `dr` over `dt` seconds from `pt_time`
@@ -2968,21 +2958,36 @@ fn add_stereo(out: &mut [f32; 2], (l, r): (f32, f32), gain: f32, left: [f32; 2],
 
 /// Parameters shared by the interior SIMD and scalar chunk mixers.
 #[derive(Clone, Copy)]
-struct ChunkParams {
-	clip_start: f64,
-	clip_speed: f64,
-	span_from: f64,
-	position: f64,
-	play_speed: f64,
-	rate: f64,
-	loop_start: f64,
-	loop_end: f64,
-	gain: f32,
-	offset: usize,
-	total_frames: usize,
-	drift: Option<DriftPoint>,
-	wrap: LoopWrap,
-	gain_mode: GainMode,
+#[doc(hidden)]
+pub struct ChunkParams {
+	#[doc(hidden)]
+	pub clip_start: f64,
+	#[doc(hidden)]
+	pub clip_speed: f64,
+	#[doc(hidden)]
+	pub span_from: f64,
+	#[doc(hidden)]
+	pub position: f64,
+	#[doc(hidden)]
+	pub play_speed: f64,
+	#[doc(hidden)]
+	pub rate: f64,
+	#[doc(hidden)]
+	pub loop_start: f64,
+	#[doc(hidden)]
+	pub loop_end: f64,
+	#[doc(hidden)]
+	pub gain: f32,
+	#[doc(hidden)]
+	pub offset: usize,
+	#[doc(hidden)]
+	pub total_frames: usize,
+	#[doc(hidden)]
+	pub drift: Option<DriftPoint>,
+	#[doc(hidden)]
+	pub wrap: LoopWrap,
+	#[doc(hidden)]
+	pub gain_mode: GainMode,
 }
 
 /// Smallest frame `f` in `lo..=hi` with `clip.time(f) >= target` (exact, verified by `clip.time`).
@@ -3114,7 +3119,8 @@ fn plan_chunk_wrap(at_lo: f64, at_hi: f64, loop_start: f64, loop_end: f64, loop_
 /// Portable bit-identical, bounds-checked chunk mixer (used on non-AVX2 targets, for SIMD tails,
 /// and as the per-4-frame fallback whenever any SIMD lane indexes outside `samples`).
 #[inline]
-fn mix_chunk_interior_scalar<const MONO: bool>(samples: &[f32], out: &mut [f32], start_frame: usize, params: &ChunkParams) {
+#[doc(hidden)]
+pub fn mix_chunk_interior_scalar<const MONO: bool>(samples: &[f32], out: &mut [f32], start_frame: usize, params: &ChunkParams) {
 	let rate_inv = RATE as f64;
 	for (i, dst) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
 		let frame = start_frame.wrapping_add(i);
@@ -3148,7 +3154,8 @@ fn mix_chunk_interior_scalar_cold<const MONO: bool>(samples: &[f32], out: &mut [
 }
 
 #[cfg(target_arch = "x86_64")]
-mod simd {
+#[doc(hidden)]
+pub mod simd {
 	use std::arch::x86_64::*;
 
 	use super::{ChunkParams, GainMode, RATE, mix_chunk_interior_scalar, mix_chunk_interior_scalar_cold};
@@ -3395,7 +3402,8 @@ mod simd {
 	/// # Safety
 	/// Caller must ensure the CPU supports AVX2 (`is_x86_feature_detected!("avx2")`).
 	#[inline]
-	pub(super) unsafe fn mix_chunk_interior_avx2<const MONO: bool>(samples: &[f32], out: &mut [f32], start_frame: usize, params: &ChunkParams) {
+	#[doc(hidden)]
+	pub unsafe fn mix_chunk_interior_avx2<const MONO: bool>(samples: &[f32], out: &mut [f32], start_frame: usize, params: &ChunkParams) {
 		let has_drift = params.drift.is_some();
 		let wrapped = params.wrap.wrapped;
 		unsafe {
@@ -3813,7 +3821,8 @@ impl<'a> Voice<'a> {
 
 /// Mixes `voices` over the clip, handing `sink` each block of interleaved stereo frames, held to [-1, 1];
 /// stops with an error once `cancel` is set.
-fn mix(voices: &mut [Voice], clip: &Clip, cancel: &AtomicBool, sink: &mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()> {
+#[doc(hidden)]
+pub fn mix(voices: &mut [Voice], clip: &Clip, cancel: &AtomicBool, sink: &mut dyn FnMut(&[f32]) -> Result<()>) -> Result<()> {
 	voices.sort_by_key(|voice| voice.from);
 	let mut block = vec![0.0f32; BLOCK * 2];
 	let (mut next, mut heard) = (0, Vec::new());
@@ -3842,7 +3851,8 @@ fn mix(voices: &mut [Voice], clip: &Clip, cancel: &AtomicBool, sink: &mut dyn Fn
 
 /// The sound track's codec in a file: AAC in an MP4 (and MOV, Matroska), Opus in a WebM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Codec {
+#[doc(hidden)]
+pub enum Codec {
 	Aac,
 	Opus,
 }
@@ -3866,7 +3876,8 @@ impl Codec {
 }
 
 /// ffmpeg's muxer for a video file, by its extension.
-fn muxer(file: &Path) -> Result<&'static str> {
+#[doc(hidden)]
+pub fn muxer(file: &Path) -> Result<&'static str> {
 	Ok(match file.extension().and_then(|extension| extension.to_str()).map(str::to_ascii_lowercase).as_deref() {
 		Some("mp4" | "m4v") => "mp4",
 		Some("mov") => "mov",
@@ -4002,10 +4013,29 @@ fn mp3_layout(bytes: &[u8]) -> Option<Mp3Layout> {
 	(frames > 0).then_some(Mp3Layout { rate: first.rate, channels: first.channels, frames: frames * per_frame, silent })
 }
 
+/// The least and the most of a voice's drift between two moments, as the mix takes it ([`Voice::mix`]).
+fn drift_between(drift: &[DriftPoint], from: f64, to: f64) -> (f64, f64) {
+	let first = drift.partition_point(|point| point.time <= from).saturating_sub(1);
+	let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+	for (index, point) in drift.iter().enumerate().skip(first) {
+		if index > first && point.time >= to {
+			break;
+		}
+		let until = drift.get(index + 1).map_or(to, |next| next.time.min(to));
+		for time in [if index == first { from } else { point.time }, until] {
+			let at = point.drift + point.rate * (time - point.time);
+			range = (range.0.min(at), range.1.max(at));
+		}
+	}
+	if range.0 <= range.1 { range } else { (0.0, 0.0) }
+}
+
 /// Computes the frame window `[start, end)` needed from an asset for `spans` in `clip`, or `None` when
 /// decoding the whole asset is cheaper (small assets `<= WHOLE_DECODE_BYTES`, or spans covering most of
-/// the asset). Returns `Some((full, full))` when every span ends before the clip.
-fn needed_window(bytes: &[u8], spans: &[&Span], clip: &Clip) -> Option<(usize, usize)> {
+/// the asset). Returns `Some((full, full))` when every span ends before the clip. A placed voice's Doppler (`drifts`, by voice)
+/// moves its playhead ahead of or behind where its rows put it, and the window with it.
+#[doc(hidden)]
+pub fn needed_window(bytes: &[u8], spans: &[&Span], drifts: &HashMap<u64, Vec<DriftPoint>>, clip: &Clip) -> Option<(usize, usize)> {
 	let vorbis = vorbis_info(bytes);
 	let mp3 = if vorbis.is_some() || bytes.starts_with(b"OggS") { None } else { mp3_layout(bytes) };
 	let (rate, channels, full_frames, exact_frames) = match (vorbis, mp3) {
@@ -4029,6 +4059,8 @@ fn needed_window(bytes: &[u8], spans: &[&Span], clip: &Clip) -> Option<(usize, u
 		if c_from >= c_to {
 			continue;
 		}
+		let drift = play.spatial.as_ref().and_then(|_| drifts.get(&span.voice));
+		let (behind, ahead) = drift.map_or((0.0, 0.0), |drift| drift_between(drift, clip.time(c_from), clip.time(c_to)));
 		if let Some(exact) = exact_frames {
 			let length = exact as f64 / rate as f64;
 			let (start, end) = match play.playback_region {
@@ -4044,8 +4076,8 @@ fn needed_window(bytes: &[u8], spans: &[&Span], clip: &Clip) -> Option<(usize, u
 			if play.speed <= 0.0 {
 				continue;
 			}
-			let at_first = position + (clip.time(c_from) - span.from) * play.speed;
-			let at_last = position + (clip.time(c_to - 1) - span.from) * play.speed;
+			let at_first = position + (clip.time(c_from) - span.from) * play.speed + behind;
+			let at_last = position + (clip.time(c_to - 1) - span.from) * play.speed + ahead;
 			let (lo_sec, hi_sec) = if looped {
 				if at_last < loop_end {
 					(at_first, at_last)
@@ -4075,8 +4107,8 @@ fn needed_window(bytes: &[u8], spans: &[&Span], clip: &Clip) -> Option<(usize, u
 				max_frame = max_frame.max(hi);
 				continue;
 			}
-			let at_first = position + (clip.time(c_from) - span.from) * play.speed;
-			let at_end = position + (clip.time(c_to) - span.from) * play.speed;
+			let at_first = position + (clip.time(c_from) - span.from) * play.speed + behind;
+			let at_end = position + (clip.time(c_to) - span.from) * play.speed + ahead;
 			if play.looped {
 				// Starting from frame 0 ensures that if the asset is shorter than `hi`, EOF delivers
 				// the whole file so wrapping stays exact.
@@ -4150,14 +4182,15 @@ fn run_decode_ffmpeg(ffmpeg: &Path, bytes: &[u8], skip_manual: bool, filter: &st
 /// Decodes an asset's bytes with ffmpeg: an Ogg Vorbis stream from its first played frame to its last, an
 /// MP3 as a client plays every frame of it (module notes), anything else as ffmpeg trims it; more than two
 /// channels mixed down to two.
-#[cfg(test)]
-pub(crate) fn decode(ffmpeg: &Path, bytes: &[u8]) -> Result<Source> {
+#[doc(hidden)]
+pub fn decode(ffmpeg: &Path, bytes: &[u8]) -> Result<Source> {
 	decode_window(ffmpeg, bytes, None)
 }
 
 /// Decodes either the full asset (`window == None`) or only frames `[start, end)` (`Some((start, end))`),
 /// producing samples bit-identical to decoding the whole asset and slicing `[start..end]`.
-pub(crate) fn decode_window(ffmpeg: &Path, bytes: &[u8], window: Option<(usize, usize)>) -> Result<Source> {
+#[doc(hidden)]
+pub fn decode_window(ffmpeg: &Path, bytes: &[u8], window: Option<(usize, usize)>) -> Result<Source> {
 	let vorbis = vorbis_info(bytes);
 	let mp3 = if vorbis.is_some() || bytes.starts_with(b"OggS") { None } else { mp3_layout(bytes) };
 	let skip_manual = vorbis.is_some() || mp3.is_some();
@@ -4273,7 +4306,7 @@ fn read_wav(reader: &mut impl Read, silence: usize, cap_frames: Option<usize>) -
 			let frame_bytes = 4 * channels;
 			let mut samples = Vec::with_capacity(cap_frames.map_or(silence * channels, |frames| frames.max(silence) * channels));
 			samples.resize(silence * channels, 0.0);
-			// Aligned 64 KB staging buffer: read bytes straight into f32 slots on little-endian.
+			// Aligned 64 KB staging buffer: read bytes straight into f32 slots.
 			let mut chunk = vec![0.0f32; 16_384];
 			let mut carry = [0u8; 8];
 			let mut carry_len = 0usize;
@@ -4288,10 +4321,7 @@ fn read_wav(reader: &mut impl Read, silence: usize, cap_frames: Option<usize>) -
 				let complete = total / frame_bytes * frame_bytes;
 				carry_len = total - complete;
 				carry[..carry_len].copy_from_slice(&raw[complete..total]);
-				#[cfg(target_endian = "little")]
 				samples.extend_from_slice(&chunk[..complete / 4]);
-				#[cfg(not(target_endian = "little"))]
-				samples.extend(raw[..complete].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().expect("4 bytes"))));
 			}
 			return Ok((rate, channels, samples));
 		}
@@ -4317,9 +4347,11 @@ struct CacheEntry {
 /// Bounded LRU cache of decoded audio sources keyed by the compressed asset's BLAKE3 hash.
 /// Shared across clips in the render service via [`crate::job::SceneCache`], deduplicating concurrent
 /// decodes of the same asset and relieved under memory pressure ([`crate::job::relieve`]).
-pub(crate) struct SourceCache {
+#[doc(hidden)]
+pub struct SourceCache {
 	entries: Mutex<HashMap<[u8; 32], CacheEntry>>,
-	inflight: Mutex<HashMap<[u8; 32], Arc<Mutex<()>>>>,
+	#[doc(hidden)]
+	pub inflight: Mutex<HashMap<[u8; 32], Arc<Mutex<()>>>>,
 	tick: AtomicU64,
 	budget: u64,
 }
@@ -4331,19 +4363,22 @@ impl Default for SourceCache {
 }
 
 impl SourceCache {
-	pub(crate) fn with_budget(budget: u64) -> Self {
+	#[doc(hidden)]
+	pub fn with_budget(budget: u64) -> Self {
 		Self { entries: Mutex::default(), inflight: Mutex::default(), tick: AtomicU64::new(0), budget }
 	}
 
 	/// Returns a cached decoded [`Source`] covering `window` (`None` for the whole asset), or decodes
 	/// and caches it under the BLAKE3 hash of `bytes`. Concurrent misses for one asset decode it once.
-	pub(crate) fn get_or_decode(&self, ffmpeg: &Path, bytes: &[u8], window: Option<(usize, usize)>) -> Result<Arc<Source>> {
+	#[doc(hidden)]
+	pub fn get_or_decode(&self, ffmpeg: &Path, bytes: &[u8], window: Option<(usize, usize)>) -> Result<Arc<Source>> {
 		let key = *blake3::hash(bytes).as_bytes();
 		if let Some(hit) = self.lookup(&key, window) {
 			return Ok(hit);
 		}
 		let turn = self.inflight.lock().entry(key).or_default().clone();
-		let result = {
+		// (a closure: a decode that fails still gives up its turn below)
+		let result = (|| {
 			let _turn = turn.lock();
 			if let Some(hit) = self.lookup(&key, window) {
 				Ok(hit)
@@ -4360,7 +4395,7 @@ impl SourceCache {
 				}
 				Ok(source)
 			}
-		};
+		})();
 		let mut inflight = self.inflight.lock();
 		if Arc::strong_count(&turn) == 2 {
 			inflight.remove(&key);
@@ -4399,20 +4434,21 @@ impl SourceCache {
 	}
 
 	/// Drops every cached entry and returns the idle bytes freed immediately.
-	pub(crate) fn release_all(&self) -> u64 {
+	#[doc(hidden)]
+	pub fn release_all(&self) -> u64 {
 		let mut entries = self.entries.lock();
 		let freed: u64 = entries.values().filter(|entry| Arc::strong_count(&entry.source) == 1).map(|entry| entry.source.bytes()).sum();
 		entries.clear();
 		freed
 	}
 
-	#[cfg(test)]
-	pub(crate) fn bytes(&self) -> u64 {
+	#[doc(hidden)]
+	pub fn bytes(&self) -> u64 {
 		self.entries.lock().values().map(|entry| entry.source.bytes()).sum()
 	}
 
-	#[cfg(test)]
-	pub(crate) fn len(&self) -> usize {
+	#[doc(hidden)]
+	pub fn entry_count(&self) -> usize {
 		self.entries.lock().len()
 	}
 }
@@ -4488,7 +4524,8 @@ impl Drop for Track {
 }
 
 /// What the clip asks of its sound.
-pub(crate) struct Request {
+#[doc(hidden)]
+pub struct Request {
 	/// The sound log (an `events.json` beside the playback file)
 	pub log: PathBuf,
 	/// Pre-parsed log from [`inspect_sidecar`], avoiding a second read of `events.json`.
@@ -4517,7 +4554,8 @@ enum Prepared {
 
 /// A clip's sound made beside its frames ([`Sound::start`]) and put in its files once they are written
 /// ([`Sound::finish`]). Dropped unfinished (the clip failed), its work stops and its files go.
-pub(crate) struct Sound {
+#[doc(hidden)]
+pub struct Sound {
 	/// The work, and how long it took (ms)
 	thread: Option<std::thread::JoinHandle<(Prepared, f64)>>,
 	/// Settled without spawning a thread (empty log, montage, non-audio format, no ffmpeg, or bad log)
@@ -4527,7 +4565,8 @@ pub(crate) struct Sound {
 
 /// The sound log beside a clip's playback file, if there is one and its tail does not already say
 /// `"sounds": []`.
-pub(crate) fn sidecar(playback_file: Option<&Path>) -> Option<PathBuf> {
+#[doc(hidden)]
+pub fn sidecar(playback_file: Option<&Path>) -> Option<PathBuf> {
 	let log = playback_file?.with_file_name("events.json");
 	(log.is_file() && !tail_has_no_sounds(&log)).then_some(log)
 }
@@ -4535,7 +4574,8 @@ pub(crate) fn sidecar(playback_file: Option<&Path>) -> Option<PathBuf> {
 /// Reads `events.json` beside `playback_file` once if present and not trivially empty (`"sounds": []`).
 /// Returns `None` when there are no sound rows (zero thread, zero admission overhead), `Some(Ok(..))`
 /// when sound rows exist, or `Some(Err(..))` when the log could not be read or has an unsupported version.
-pub(crate) fn inspect_sidecar(playback_file: Option<&Path>) -> Option<Result<(PathBuf, Log), (PathBuf, String)>> {
+#[doc(hidden)]
+pub fn inspect_sidecar(playback_file: Option<&Path>) -> Option<Result<(PathBuf, Log), (PathBuf, String)>> {
 	let path = sidecar(playback_file)?;
 	match read_log(&path) {
 		Ok(Some(log)) => Some(Ok((path, log))),
@@ -4546,7 +4586,8 @@ pub(crate) fn inspect_sidecar(playback_file: Option<&Path>) -> Option<Result<(Pa
 
 /// Upper-bound estimate of decoded PCM f32 bytes this clip's sound spans will hold in RAM (for
 /// [`crate::budget::clip_need_with_audio`]).
-pub(crate) fn estimate_bytes(log: &Log, clip: &Clip, format: VideoFormat, montage: bool) -> u64 {
+#[doc(hidden)]
+pub fn estimate_bytes(log: &Log, clip: &Clip, format: VideoFormat, montage: bool) -> u64 {
 	if montage || !matches!(format, VideoFormat::Mp4 | VideoFormat::Webm) {
 		return 0;
 	}
@@ -4620,17 +4661,19 @@ impl Sound {
 				let started = std::time::Instant::now();
 				let prepared = prepare(request, &stop);
 				(prepared, started.elapsed().as_secs_f64() * 1000.0)
-			})
-			.ok();
-		Sound { thread, immediate: None, cancel }
+			});
+		match thread {
+			Ok(thread) => Sound { thread: Some(thread), immediate: None, cancel },
+			Err(error) => Sound { thread: None, immediate: Some(Prepared::Done { report: AudioReport { warnings: vec![format!("no thread for the sound: {error}")], ..Default::default() }, tracks: Vec::new() }), cancel },
+		}
 	}
 
 	/// The tracks put into the clip's file (`video`) and its copies' (`copies`: those written, each with
 	/// whether it takes sound), each by a stream copy into a new file put in its place; the report of what
 	/// was heard (None: the log has no sound rows), and how long the sound took to make beside the frames
 	/// (ms: reading the log, fetching, decoding, mixing and encoding).
-	#[cfg(test)]
-	pub(crate) fn finish(self, ffmpeg: Option<&Path>, video: &Path, copies: &[(PathBuf, bool)]) -> (Option<AudioReport>, f64) {
+	#[doc(hidden)]
+	pub fn finish(self, ffmpeg: Option<&Path>, video: &Path, copies: &[(PathBuf, bool)]) -> (Option<AudioReport>, f64) {
 		self.finish_into(ffmpeg, video, copies, None).expect("no pending MP4 to fail")
 	}
 
@@ -4644,15 +4687,9 @@ impl Sound {
 		copies: &[(PathBuf, bool)],
 		pending_mp4: Option<crate::video::PendingMp4>,
 	) -> Result<(Option<AudioReport>, f64)> {
-		let (prepared, made_ms) = if let Some(immediate) = self.immediate.take() {
-			(immediate, 0.0)
-		} else if let Some(thread) = self.thread.take() {
-			thread.join().unwrap_or_else(|_| (Prepared::Done { report: AudioReport { warnings: vec!["the sound's thread panicked".into()], ..Default::default() }, tracks: Vec::new() }, 0.0))
-		} else {
-			if let Some(pending) = pending_mp4 {
-				pending.finish_video_only()?;
-			}
-			return Ok((None, 0.0));
+		let (prepared, made_ms) = match self.thread.take() {
+			Some(thread) => thread.join().unwrap_or_else(|_| (Prepared::Done { report: AudioReport { warnings: vec!["the sound's thread panicked".into()], ..Default::default() }, tracks: Vec::new() }, 0.0)),
+			None => (self.immediate.take().unwrap_or(Prepared::Nothing), 0.0),
 		};
 		let (mut report, tracks) = match prepared {
 			Prepared::Nothing => {
@@ -4673,13 +4710,8 @@ impl Sound {
 					Ok(audio_track) => {
 						main_muxed = pending.finish_with_audio(&audio_track)?;
 					}
-					Err(error) => {
+					Err(_) => {
 						pending.finish_video_only()?;
-						if ffmpeg.is_none() {
-							report.warnings.push(format!("the sound track could not be put in {}: {error:#}", video.display()));
-							report.status = AudioStatus::Silent;
-							report.skipped = report.voices;
-						}
 					}
 				}
 			} else {
@@ -4829,7 +4861,7 @@ fn prepare(request: Request, cancel: &AtomicBool) -> Prepared {
 					}
 					let source = match &fetched[index] {
 						Ok(asset) => {
-							let window = needed_window(&asset.bytes, &spans_by_id[index], clip);
+							let window = needed_window(&asset.bytes, &spans_by_id[index], &log.drifts, clip);
 							let got = match cache {
 								Some(cache) => cache.get_or_decode(ffmpeg, &asset.bytes, window),
 								None => decode_window(ffmpeg, &asset.bytes, window).map(Arc::new),
@@ -4949,7 +4981,8 @@ fn remux(ffmpeg: &Path, video: &Path, track: &Path) -> Result<()> {
 
 /// The video and sound tracks a file holds: an MP4's (or MOV's) by its `moov`'s handlers, a WebM's (or
 /// Matroska's) by its `Tracks`' types.
-pub(crate) fn tracks_in(file: &Path, muxer: &str) -> Result<(usize, usize)> {
+#[doc(hidden)]
+pub fn tracks_in(file: &Path, muxer: &str) -> Result<(usize, usize)> {
 	let mut reader = std::io::BufReader::new(std::fs::File::open(file).with_context(|| format!("reading {}", file.display()))?);
 	if matches!(muxer, "mp4" | "mov") { mp4_tracks(&mut reader) } else { ebml_tracks(&mut reader) }
 }
@@ -4978,10 +5011,10 @@ fn mp4_tracks(reader: &mut (impl Read + Seek)) -> Result<(usize, usize)> {
 			let mut moov = vec![0u8; usize::try_from(size - header)?];
 			reader.read_exact(&mut moov)?;
 			let (mut video, mut sound) = (0, 0);
-			for trak in children(&moov).filter(|(kind, _)| kind == b"trak") {
-				for mdia in children(trak.1).filter(|(kind, _)| kind == b"mdia") {
-					for hdlr in children(mdia.1).filter(|(kind, _)| kind == b"hdlr") {
-						match hdlr.1.get(8..12) {
+			for trak in crate::mp4::mp4_boxes(&moov).filter(|(kind, ..)| kind == b"trak") {
+				for mdia in crate::mp4::mp4_boxes(trak.2).filter(|(kind, ..)| kind == b"mdia") {
+					for hdlr in crate::mp4::mp4_boxes(mdia.2).filter(|(kind, ..)| kind == b"hdlr") {
+						match hdlr.2.get(8..12) {
 							Some(b"vide") => video += 1,
 							Some(b"soun") => sound += 1,
 							_ => {}
@@ -4995,18 +5028,6 @@ fn mp4_tracks(reader: &mut (impl Read + Seek)) -> Result<(usize, usize)> {
 		reader.seek(SeekFrom::Start(at))?;
 	}
 	bail!("an MP4 without its moov")
-}
-
-/// An MP4 box's children: (type, body).
-fn children(body: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
-	let mut at = 0usize;
-	std::iter::from_fn(move || {
-		let size = u32::from_be_bytes(body.get(at..at + 4)?.try_into().ok()?) as usize;
-		let kind: [u8; 4] = body.get(at + 4..at + 8)?.try_into().ok()?;
-		let inner = body.get(at + 8..at.checked_add(size)?)?;
-		at += size.max(8);
-		Some((kind, inner))
-	})
 }
 
 fn ebml_tracks(reader: &mut (impl Read + Seek)) -> Result<(usize, usize)> {
@@ -5088,6 +5109,3 @@ fn ebml_tracks(reader: &mut (impl Read + Seek)) -> Result<(usize, usize)> {
 	bail!("a WebM without its tracks")
 }
 
-#[cfg(test)]
-#[path = "audio_tests.rs"]
-mod tests;

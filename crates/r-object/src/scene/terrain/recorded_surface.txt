@@ -1,0 +1,1434 @@
+# Terrain surfaces read with Workspace:Raycast (studio-automation fl-terrain/g6 noise-a and g9 water-sand, 24 December 2026).
+# cell: x y z material occupancy (of 256). ray: where it met the surface x y z, the surface's normal there x y z, and the material said to be hit.
+field noise-a
+cell 0 0 1 Asphalt 28
+cell 0 0 3 Ground 95
+cell 0 0 4 Glacier 212
+cell 0 0 5 WoodPlanks 166
+cell 0 0 9 Mud 161
+cell 0 0 10 Cobblestone 184
+cell 0 1 0 Sandstone 182
+cell 0 1 2 Grass 201
+cell 0 1 3 Ground 63
+cell 0 1 6 Brick 166
+cell 0 1 8 Pavement 214
+cell 0 1 9 Cobblestone 33
+cell 0 2 2 Salt 159
+cell 0 2 3 Glacier 28
+cell 0 2 5 Brick 206
+cell 0 2 6 Concrete 51
+cell 0 2 9 Snow 26
+cell 0 2 10 WoodPlanks 97
+cell 0 2 11 Pavement 203
+cell 0 3 0 Ground 6
+cell 0 3 2 Glacier 192
+cell 0 3 5 Cobblestone 14
+cell 0 3 7 Brick 255
+cell 0 3 9 Sand 165
+cell 0 3 10 Limestone 112
+cell 0 4 0 Brick 201
+cell 0 4 1 LeafyGrass 75
+cell 0 4 2 Sand 115
+cell 0 4 3 Cobblestone 184
+cell 0 4 4 Sand 173
+cell 0 4 7 Brick 144
+cell 0 4 9 Snow 16
+cell 0 4 10 Cobblestone 57
+cell 0 4 11 Snow 97
+cell 0 5 3 Ground 161
+cell 0 5 6 Glacier 13
+cell 0 5 7 Sandstone 44
+cell 1 0 3 Asphalt 249
+cell 1 0 4 Grass 81
+cell 1 0 7 Ground 151
+cell 1 0 11 Concrete 191
+cell 1 1 3 Cobblestone 162
+cell 1 1 5 LeafyGrass 63
+cell 1 1 6 Limestone 175
+cell 1 1 8 Grass 8
+cell 1 1 9 Asphalt 20
+cell 1 1 10 Limestone 65
+cell 1 1 11 Concrete 198
+cell 1 2 2 WoodPlanks 196
+cell 1 2 3 Salt 249
+cell 1 2 4 Cobblestone 102
+cell 1 2 7 Concrete 233
+cell 1 2 9 Sand 204
+cell 1 2 10 Asphalt 36
+cell 1 3 0 Concrete 188
+cell 1 3 1 Salt 123
+cell 1 3 2 Brick 187
+cell 1 3 3 Glacier 170
+cell 1 3 4 Salt 232
+cell 1 3 6 LeafyGrass 51
+cell 1 3 7 Salt 230
+cell 1 3 10 Asphalt 245
+cell 1 3 11 Ground 218
+cell 1 4 2 Cobblestone 132
+cell 1 4 4 Pavement 62
+cell 1 4 6 Pavement 114
+cell 1 4 7 Snow 28
+cell 1 4 8 Concrete 24
+cell 1 4 9 Cobblestone 13
+cell 1 4 10 Snow 204
+cell 1 4 11 Glacier 82
+cell 1 5 1 Cobblestone 141
+cell 1 5 4 WoodPlanks 133
+cell 1 5 5 Salt 66
+cell 1 5 7 WoodPlanks 196
+cell 1 5 8 Ground 170
+cell 1 5 9 Concrete 231
+cell 1 5 11 LeafyGrass 110
+cell 2 0 0 LeafyGrass 41
+cell 2 0 2 WoodPlanks 95
+cell 2 0 4 LeafyGrass 238
+cell 2 0 6 Salt 205
+cell 2 0 8 Glacier 56
+cell 2 0 9 Ground 155
+cell 2 1 0 Sand 66
+cell 2 1 2 Sand 176
+cell 2 1 3 Glacier 55
+cell 2 1 5 Sand 54
+cell 2 1 7 Salt 215
+cell 2 1 8 Grass 201
+cell 2 1 9 LeafyGrass 8
+cell 2 1 10 Sandstone 189
+cell 2 2 1 Sandstone 229
+cell 2 2 4 Sandstone 92
+cell 2 2 8 Pavement 163
+cell 2 3 0 Concrete 135
+cell 2 3 1 LeafyGrass 81
+cell 2 3 2 Cobblestone 44
+cell 2 3 4 Grass 1
+cell 2 3 5 LeafyGrass 119
+cell 2 3 6 Sand 68
+cell 2 3 8 Grass 63
+cell 2 3 9 Ground 222
+cell 2 3 10 Mud 194
+cell 2 4 6 Limestone 23
+cell 2 4 8 WoodPlanks 94
+cell 2 4 10 Snow 184
+cell 2 5 0 Salt 61
+cell 2 5 2 LeafyGrass 218
+cell 2 5 6 LeafyGrass 58
+cell 2 5 8 Grass 197
+cell 2 5 9 Mud 241
+cell 2 5 10 Brick 203
+cell 2 5 11 Pavement 238
+cell 3 0 1 Grass 115
+cell 3 0 2 LeafyGrass 255
+cell 3 0 3 Cobblestone 59
+cell 3 0 8 Salt 182
+cell 3 0 10 Sandstone 93
+cell 3 1 0 WoodPlanks 44
+cell 3 1 1 Sandstone 92
+cell 3 1 2 Ground 152
+cell 3 1 3 Glacier 221
+cell 3 1 4 WoodPlanks 181
+cell 3 1 6 Sand 246
+cell 3 1 7 Mud 222
+cell 3 2 0 Concrete 131
+cell 3 2 2 Snow 148
+cell 3 2 4 Glacier 37
+cell 3 2 6 Sandstone 17
+cell 3 2 8 LeafyGrass 63
+cell 3 2 10 Snow 217
+cell 3 2 11 Sand 20
+cell 3 3 3 Sandstone 192
+cell 3 3 6 Concrete 242
+cell 3 3 8 Pavement 106
+cell 3 3 9 Sandstone 12
+cell 3 3 10 LeafyGrass 220
+cell 3 4 2 Limestone 114
+cell 3 4 5 Grass 148
+cell 3 4 6 WoodPlanks 9
+cell 3 4 8 Brick 129
+cell 3 4 9 Mud 152
+cell 3 4 11 Brick 104
+cell 3 5 1 Asphalt 9
+cell 3 5 3 LeafyGrass 143
+cell 3 5 6 Sandstone 146
+cell 3 5 7 Grass 163
+cell 3 5 10 Sand 91
+cell 4 0 0 Sandstone 107
+cell 4 0 2 LeafyGrass 158
+cell 4 0 3 Sandstone 212
+cell 4 0 5 LeafyGrass 24
+cell 4 0 9 Ground 222
+cell 4 0 11 Sand 249
+cell 4 1 2 LeafyGrass 26
+cell 4 1 4 Sandstone 200
+cell 4 1 6 Ground 233
+cell 4 1 9 Cobblestone 67
+cell 4 1 11 Salt 104
+cell 4 2 0 Sandstone 253
+cell 4 2 3 Mud 93
+cell 4 2 4 Cobblestone 6
+cell 4 2 7 Limestone 185
+cell 4 2 9 Brick 143
+cell 4 3 0 WoodPlanks 205
+cell 4 3 3 Snow 150
+cell 4 3 5 Glacier 6
+cell 4 3 8 Sand 163
+cell 4 3 9 Limestone 90
+cell 4 3 11 Brick 175
+cell 4 4 2 Glacier 158
+cell 4 4 4 Grass 172
+cell 4 4 5 Snow 133
+cell 4 4 8 Sandstone 140
+cell 4 4 9 Concrete 73
+cell 4 4 10 Cobblestone 90
+cell 4 5 3 Limestone 142
+cell 4 5 5 Ground 154
+cell 4 5 6 Limestone 117
+cell 4 5 8 LeafyGrass 201
+cell 4 5 10 Concrete 148
+cell 4 5 11 Sand 138
+cell 5 0 0 Glacier 9
+cell 5 0 3 Glacier 187
+cell 5 0 4 Asphalt 178
+cell 5 0 5 Limestone 152
+cell 5 0 6 Asphalt 72
+cell 5 0 10 Pavement 65
+cell 5 1 0 Glacier 139
+cell 5 1 1 LeafyGrass 93
+cell 5 1 2 Pavement 248
+cell 5 1 4 Sand 188
+cell 5 1 7 Snow 135
+cell 5 1 8 Snow 64
+cell 5 1 10 WoodPlanks 156
+cell 5 2 1 Sandstone 38
+cell 5 2 4 Grass 236
+cell 5 2 5 LeafyGrass 222
+cell 5 2 7 Salt 71
+cell 5 2 8 Salt 30
+cell 5 2 9 Limestone 223
+cell 5 2 11 Sandstone 215
+cell 5 3 4 Cobblestone 111
+cell 5 3 5 Concrete 112
+cell 5 3 6 Limestone 36
+cell 5 3 8 WoodPlanks 42
+cell 5 3 9 Sandstone 75
+cell 5 3 11 Limestone 26
+cell 5 4 0 Glacier 149
+cell 5 4 2 Pavement 207
+cell 5 4 4 WoodPlanks 159
+cell 5 4 5 Brick 29
+cell 5 4 6 Snow 2
+cell 5 4 7 Ground 41
+cell 5 4 9 Sand 105
+cell 5 4 11 WoodPlanks 149
+cell 5 5 1 Ground 57
+cell 5 5 4 Asphalt 122
+cell 5 5 6 Snow 94
+cell 5 5 7 Brick 102
+cell 5 5 8 Salt 12
+cell 5 5 10 Grass 56
+cell 6 0 0 Limestone 125
+cell 6 0 2 Ground 246
+cell 6 0 6 Sand 27
+cell 6 0 8 Ground 98
+cell 6 0 10 Sandstone 210
+cell 6 1 5 Sand 98
+cell 6 1 6 Brick 194
+cell 6 1 7 Cobblestone 236
+cell 6 1 9 Ground 90
+cell 6 1 10 Ground 72
+cell 6 2 0 WoodPlanks 171
+cell 6 2 3 Ground 113
+cell 6 2 5 Brick 143
+cell 6 2 8 Sand 188
+cell 6 2 10 Brick 130
+cell 6 3 0 WoodPlanks 91
+cell 6 3 1 Brick 125
+cell 6 3 4 Snow 246
+cell 6 3 5 Grass 75
+cell 6 3 6 Ground 86
+cell 6 3 9 Salt 135
+cell 6 4 4 Grass 90
+cell 6 4 6 Grass 151
+cell 6 4 7 Limestone 235
+cell 6 4 11 Asphalt 99
+cell 6 5 0 Pavement 165
+cell 6 5 1 Concrete 217
+cell 6 5 8 LeafyGrass 21
+cell 6 5 11 LeafyGrass 20
+cell 7 0 2 Snow 22
+cell 7 0 5 Asphalt 238
+cell 7 0 7 Mud 135
+cell 7 0 8 Grass 243
+cell 7 0 10 Sand 30
+cell 7 1 1 Sand 247
+cell 7 1 2 Concrete 22
+cell 7 1 3 Grass 208
+cell 7 1 5 Ground 187
+cell 7 1 6 Glacier 30
+cell 7 1 7 Limestone 84
+cell 7 1 9 Brick 253
+cell 7 2 1 Sandstone 75
+cell 7 2 2 LeafyGrass 92
+cell 7 2 3 Glacier 117
+cell 7 2 4 Brick 11
+cell 7 2 5 Glacier 188
+cell 7 2 6 Asphalt 189
+cell 7 2 8 LeafyGrass 8
+cell 7 2 9 Glacier 165
+cell 7 2 10 WoodPlanks 96
+cell 7 3 1 Cobblestone 176
+cell 7 3 2 Cobblestone 131
+cell 7 3 3 Pavement 8
+cell 7 3 4 Limestone 214
+cell 7 3 5 Sand 154
+cell 7 3 8 Salt 24
+cell 7 3 10 WoodPlanks 237
+cell 7 3 11 Ground 231
+cell 7 4 0 Salt 185
+cell 7 4 2 Ground 214
+cell 7 4 3 Grass 213
+cell 7 4 4 WoodPlanks 210
+cell 7 4 6 Cobblestone 187
+cell 7 4 7 Brick 177
+cell 7 4 10 Asphalt 183
+cell 7 4 11 LeafyGrass 162
+cell 7 5 0 Cobblestone 239
+cell 7 5 3 Cobblestone 75
+cell 7 5 8 Glacier 109
+cell 7 5 9 Cobblestone 23
+cell 8 0 0 Sand 117
+cell 8 0 1 Snow 3
+cell 8 0 2 Snow 250
+cell 8 0 4 LeafyGrass 49
+cell 8 0 5 Sand 238
+cell 8 0 6 Glacier 255
+cell 8 0 8 Mud 59
+cell 8 1 1 Glacier 129
+cell 8 1 3 Sandstone 243
+cell 8 1 6 Limestone 194
+cell 8 1 7 Ground 42
+cell 8 1 8 Limestone 241
+cell 8 1 11 Brick 72
+cell 8 2 0 Limestone 131
+cell 8 2 2 Concrete 132
+cell 8 2 3 LeafyGrass 124
+cell 8 2 4 Asphalt 79
+cell 8 2 9 Sand 246
+cell 8 2 11 Asphalt 112
+cell 8 3 1 Snow 88
+cell 8 3 6 Sandstone 70
+cell 8 3 8 Limestone 212
+cell 8 3 9 Pavement 243
+cell 8 3 11 Limestone 58
+cell 8 4 1 Mud 103
+cell 8 4 4 WoodPlanks 144
+cell 8 4 6 Pavement 111
+cell 8 4 7 Salt 112
+cell 8 4 10 Brick 152
+cell 8 4 11 LeafyGrass 199
+cell 8 5 4 Sandstone 182
+cell 8 5 9 Snow 62
+cell 8 5 11 Grass 114
+cell 9 0 1 Ground 129
+cell 9 0 2 Concrete 223
+cell 9 0 3 Limestone 210
+cell 9 0 4 Snow 147
+cell 9 0 6 WoodPlanks 69
+cell 9 0 9 Brick 217
+cell 9 0 10 Brick 232
+cell 9 1 0 LeafyGrass 116
+cell 9 1 1 WoodPlanks 106
+cell 9 1 4 Concrete 92
+cell 9 1 6 Brick 113
+cell 9 1 7 Asphalt 162
+cell 9 1 10 LeafyGrass 200
+cell 9 2 2 Brick 68
+cell 9 2 3 LeafyGrass 217
+cell 9 2 5 Asphalt 106
+cell 9 2 8 Grass 76
+cell 9 2 10 Salt 54
+cell 9 3 0 Concrete 214
+cell 9 3 4 WoodPlanks 76
+cell 9 3 5 Asphalt 213
+cell 9 3 6 LeafyGrass 160
+cell 9 3 10 Asphalt 150
+cell 9 4 1 Sandstone 49
+cell 9 4 2 Asphalt 68
+cell 9 4 3 LeafyGrass 192
+cell 9 4 5 Ground 69
+cell 9 4 7 Sandstone 74
+cell 9 5 2 Pavement 7
+cell 9 5 3 Asphalt 27
+cell 9 5 4 Pavement 38
+cell 9 5 5 WoodPlanks 185
+cell 9 5 6 Mud 121
+cell 9 5 7 Sand 6
+cell 9 5 10 LeafyGrass 40
+cell 10 0 2 Sandstone 64
+cell 10 0 3 Pavement 251
+cell 10 0 4 Cobblestone 54
+cell 10 0 5 Salt 237
+cell 10 0 7 Pavement 240
+cell 10 0 8 Ground 168
+cell 10 1 0 Cobblestone 130
+cell 10 1 1 Salt 88
+cell 10 1 2 Limestone 236
+cell 10 1 3 Cobblestone 212
+cell 10 1 6 Snow 84
+cell 10 2 1 Brick 174
+cell 10 2 5 Glacier 253
+cell 10 2 7 Sand 9
+cell 10 2 9 Sandstone 68
+cell 10 2 11 Ground 79
+cell 10 3 0 Pavement 2
+cell 10 3 2 Sandstone 80
+cell 10 3 3 Sandstone 141
+cell 10 3 4 Cobblestone 218
+cell 10 3 7 Salt 162
+cell 10 3 8 Asphalt 49
+cell 10 3 10 Brick 102
+cell 10 4 0 Limestone 58
+cell 10 4 2 Limestone 229
+cell 10 4 3 Mud 12
+cell 10 4 5 Ground 106
+cell 10 4 7 Pavement 83
+cell 10 4 10 Cobblestone 188
+cell 10 4 11 WoodPlanks 2
+cell 10 5 0 Glacier 182
+cell 10 5 1 Limestone 63
+cell 10 5 2 Cobblestone 65
+cell 10 5 3 Asphalt 212
+cell 10 5 4 Concrete 70
+cell 10 5 5 Glacier 99
+cell 10 5 6 Pavement 236
+cell 10 5 10 Concrete 220
+cell 11 0 1 Glacier 237
+cell 11 0 4 Grass 176
+cell 11 0 7 Sandstone 100
+cell 11 0 9 Concrete 130
+cell 11 0 10 Concrete 176
+cell 11 0 11 Mud 201
+cell 11 1 1 Sand 231
+cell 11 1 6 Limestone 127
+cell 11 1 11 Brick 141
+cell 11 2 0 Pavement 168
+cell 11 2 2 Sandstone 242
+cell 11 2 4 Pavement 77
+cell 11 2 5 Concrete 244
+cell 11 2 7 Ground 142
+cell 11 2 10 Snow 26
+cell 11 2 11 Snow 49
+cell 11 3 0 LeafyGrass 41
+cell 11 3 4 Salt 26
+cell 11 3 5 Brick 190
+cell 11 3 6 Grass 10
+cell 11 3 9 Brick 193
+cell 11 3 11 LeafyGrass 104
+cell 11 4 1 Ground 18
+cell 11 4 6 Brick 229
+cell 11 4 7 Brick 124
+cell 11 4 10 Mud 234
+cell 11 4 11 Cobblestone 113
+cell 11 5 2 Concrete 238
+cell 11 5 4 Mud 39
+cell 11 5 5 Limestone 59
+cell 11 5 7 Sand 79
+cell 11 5 9 Limestone 134
+cell 11 5 10 Ground 183
+ray 0.237 11.263 28 -0 0 1 Brick
+ray 0.737 15.2396 1.263 -0.7181 -0.696 0 Brick
+ray 0.7143 15.263 0.737 -0.7181 -0.696 0 Brick
+ray 0.737 3.864 38.763 -0.9904 -0.0969 -0.099 Cobblestone
+ray 1.237 20 11.763 0 1 0 Cobblestone
+ray 1.237 3.9621 25.263 -0.0306 -0.9995 -0 Brick
+ray 9.6963 2.763 1.737 -0.9958 -0.092 0 LeafyGrass
+ray 1.737 21.4372 15.763 -0.3467 0.4131 0.8421 Ground
+ray 1.737 4.5 33.763 -0.3015 -0.9045 -0.3015 Pavement
+ray 2.237 19.5454 6.763 -0.2698 0.891 0.365 Sand
+ray 0 19.263 2.237 -1 -0 -0 Brick
+ray 2.237 0.8706 41.263 0 -0.9778 0.2095 Cobblestone
+ray 12 10.263 2.737 -1 0 0 Concrete
+ray 2.737 14.4008 23.263 -0.5613 0.7484 0.3534 Cobblestone
+ray 3.237 14.7135 1.263 0.0217 -0.7069 -0.7069 Concrete
+ray 3.237 22.8122 14.263 0.0176 0.9997 0.0176 Ground
+ray 3.237 12 29.763 0 -1 -0 Concrete
+ray 1.3736 4.263 3.737 -0.9929 0 0.1189 Sandstone
+ray 3.737 20.4423 17.263 -0.1731 0.9811 0.0864 Cobblestone
+ray 3.737 10.1098 35.763 -0.4135 0.4473 -0.7931 Pavement
+ray 4.237 10.5783 7.263 0.2334 -0.3285 -0.9152 Salt
+ray 4.237 19.763 46.9207 -0.0267 0.0906 0.9955 LeafyGrass
+ray 4.237 3.7096 41.263 0.9468 -0.3011 0.1139 Cobblestone
+ray 4.737 20 9.763 0 1 0 Cobblestone
+ray 6.2803 22.263 4.737 -0.3939 -0 -0.9192 Cobblestone
+ray 4.737 21.2289 46.263 -0.8896 0.4568 0 LeafyGrass
+ray 7.781 11.763 5.237 -0.4338 -0.8676 -0.243 Concrete
+ray 5.237 4.0407 24.763 0.0747 -0.9935 -0.0865 Limestone
+ray 11.8775 1.263 5.737 -0.9706 -0.2407 -0.0059 Grass
+ray 5.737 15.9101 14.263 0.0096 0.9987 0.0492 Glacier
+ray 5.737 1.2108 29.263 -0.0142 -0.9953 0.0954 Ground
+ray 6.237 16 3.763 -0 1 0 Concrete
+ray 0.501 16.263 6.237 -0.9679 0.1542 0.1986 Glacier
+ray 6.237 3.9146 33.763 -0.1326 -0.9901 0.045 Pavement
+ray 6.737 12.1377 5.763 -0.4338 -0.8676 -0.243 Concrete
+ray 6.737 18.263 47.0936 0.021 0.0386 0.999 Pavement
+ray 6.737 3.767 37.763 -0.0343 -0.9963 -0.0784 Grass
+ray 7.237 11.1519 7.763 -0.0182 -0.8047 -0.5934 Sandstone
+ray 7.237 20.263 46.9813 -0.0246 0 0.9997 Pavement
+ray 7.237 3.9534 41.763 -0.2849 -0.9514 0.117 Sandstone
+ray 7.737 20.6845 9.763 -0.9681 0.1795 0.1749 Cobblestone
+ray 7.0959 22.263 7.737 -0.3565 0.2907 0.8879 LeafyGrass
+ray 7.737 23.3151 45.763 -0.331 0.8952 0.2984 Pavement
+ray 8.237 11.263 36.4164 -0.1634 -0.1899 0.9681 Ground
+ray 8.237 4.3097 24.263 0.0747 -0.9935 -0.0865 Salt
+ray 8.1994 1.263 8.737 -0.9398 0.2704 -0.2091 WoodPlanks
+ray 8.737 14.004 14.263 0.9121 0.41 0.0007 Salt
+ray 8.737 17.0749 29.263 0.9697 0.2443 0 Salt
+ray 9.237 3.763 42.2283 -0.0238 -0.9929 0.1162 Concrete
+ray 9.237 0.6321 16.763 0.2393 -0.9566 0.1661 Asphalt
+ray 9.237 24.3361 34.763 0.3712 0.8794 -0.298 Mud
+ray 9.737 6.763 43.8191 0.1036 0 0.9946 Concrete
+ray 9.737 2.4071 19.763 0.0025 -0.3008 0.9537 LeafyGrass
+ray 9.737 23.9617 40.763 0.0913 0.9929 -0.0756 Mud
+ray 10.237 22.9663 10.263 0.0798 0.9945 -0.0673 LeafyGrass
+ray 8.481 22.763 10.237 -0.9194 0.2795 0.2767 LeafyGrass
+ray 10.237 19.9925 46.763 0 -0.9995 0.0315 Pavement
+ray 0.8052 13.263 10.737 -0.993 -0.084 -0.0834 Glacier
+ray 10.737 8.3226 28.263 -0.1173 0.9931 0.0023 Sand
+ray 11.237 3.763 42.638 -0.0238 -0.9929 0.1162 Sandstone
+ray 11.237 1.0705 16.763 0.0017 -0.9922 -0.1242 LeafyGrass
+ray 11.237 0.9748 34.763 -0.0828 -0.9922 -0.0933 Salt
+ray 0.3791 7.263 11.737 -0.9831 -0.1513 -0.1026 Grass
+ray 11.737 7.9493 20.263 -0 0.9819 0.1894 WoodPlanks
+ray 11.737 23.8539 41.763 0.0913 0.9929 -0.0756 Mud
+ray 12.237 0.6661 10.763 -0.0477 -0.9977 0.0482 LeafyGrass
+ray 12.237 12.474 23.763 0 -0.4472 -0.8944 Concrete
+ray 3.7356 0.763 12.737 -0.4196 -0.4381 -0.795 Asphalt
+ray 2.1082 13.763 12.737 -0.3434 -0.029 0.9387 Glacier
+ray 12.737 23.081 29.763 -0.0459 0.9976 0.0528 Grass
+ray 13.237 3.763 36.1482 0.0355 -0.0068 0.9993 Grass
+ray 13.237 3.7464 16.763 0.0229 -0.9957 -0.0902 LeafyGrass
+ray 13.237 20.1219 35.763 -0.2443 0.9618 0.1231 Mud
+ray 1.4188 6.763 13.737 -0.9799 0.1964 -0.0352 Ground
+ray 13.737 11.2921 19.763 -0.0246 0.0847 0.9961 LeafyGrass
+ray 13.737 1.2525 41.263 -0.0486 -0.9986 -0.0226 Ground
+ray 14.237 0.516 9.763 -0.3313 -0.9162 -0.2254 LeafyGrass
+ray 14.237 15.9047 22.763 -0.1284 -0.9579 0.2568 Concrete
+ray 14.237 18.1045 47.263 0 0.3305 0.9438 Sand
+ray 2.6588 12.263 14.737 -0.9279 0.2241 0.2979 Salt
+ray 14.737 3.5349 26.263 0.0306 -0.9936 0.109 Sand
+ray 1.0131 1.763 15.237 -0.9621 -0.0041 -0.2728 Glacier
+ray 15.237 23.0109 14.763 -0.1331 0.9911 0 LeafyGrass
+ray 15.237 3.854 30.763 0.0433 -0.9984 0.0371 Mud
+ray 0.8628 3.763 15.737 -0.9621 -0.0041 -0.2728 Glacier
+ray 15.737 11.4365 16.763 -0.1145 0.9905 -0.0759 Sandstone
+ray 15.737 8.1882 34.763 0.0069 -0.9884 -0.1518 Brick
+ray 16.237 4.8517 6.263 0.9177 0.2852 -0.2766 LeafyGrass
+ray 0.6408 18.763 16.237 -0.9855 0 0.1695 Cobblestone
+ray 16.237 20.1575 39.263 0.0066 0.9842 0.1769 Mud
+ray 16.737 20.1543 9.763 -0.0091 0.9969 0.078 Glacier
+ray 4.0359 22.263 16.737 -0.999 0.0346 -0.0294 Ground
+ray 16.737 21.5885 46.263 -0.8984 0.4389 -0.0155 Sand
+ray 3.5002 13.263 17.237 -0.956 0.2277 0.1851 Salt
+ray 17.237 12.0181 28.263 -0.038 0.9932 0.1101 Concrete
+ray 17.737 16 2.763 0 1 0 WoodPlanks
+ray 17.737 20.3335 17.263 -0.1699 0.9835 -0.0619 Grass
+ray 17.737 21.2451 35.763 0.1036 0.406 0.908 LeafyGrass
+ray 4.0275 8.263 18.237 -0.9982 -0.0542 -0.0237 Brick
+ray 18.237 22.8843 21.263 -0.0642 0.976 -0.208 Ground
+ray 18.237 23.763 43.763 0 0.7071 -0.7071 Concrete
+ray 18.737 20.5737 12.263 0.0042 0.4183 -0.9083 Pavement
+ray 18.737 23.1211 25.763 0.0373 0.9984 0.042 Ground
+ray 19.237 16 1.763 0 1 0 WoodPlanks
+ray 19.237 20.5326 16.263 -0.2306 0.9656 -0.1203 Grass
+ray 19.237 22.9439 33.763 0.0739 0.9959 0.0515 LeafyGrass
+ray 19.737 6.763 46.512 0.9707 -0.0522 0.2346 Sandstone
+ray 19.737 1.4368 20.263 -0.9814 -0.1892 0.0325 Asphalt
+ray 19.737 16.0878 41.763 -0.0693 -0.9971 -0.031 Sand
+ray 0 9.763 20.237 -1 0 0 Brick
+ray 20.237 21.3444 22.763 0.9956 0.093 -0.0089 Ground
+ray 20.237 20 46.763 0 1 0 WoodPlanks
+ray 20.737 0.3415 12.263 0.1661 -0.9844 -0.0582 Sandstone
+ray 20.737 23.2211 26.263 -0.2525 0.9667 0.0407 Limestone
+ray 21.237 1.5251 2.263 -0.0176 -0.9999 -0 Sandstone
+ray 21.237 14.763 47.7912 0 -0.1664 0.986 Brick
+ray 21.237 5.0007 31.263 -0.3693 -0.8918 0.2614 Snow
+ray 4.3642 4.763 21.737 -0.9444 0.1102 -0.3097 Glacier
+ray 21.737 22.6537 17.763 0.0285 0.9996 -0.0083 Asphalt
+ray 21.737 20.1904 36.763 -0.1227 0.9915 0.0434 LeafyGrass
+ray 22.237 7.263 44.0679 0.157 0.0537 0.9861 Sandstone
+ray 22.237 0.7872 20.263 -0.041 -0.9915 0.1234 Asphalt
+ray 22.237 1.0862 41.763 -0.0906 -0.9959 -0 Sandstone
+ray 22.737 19.2457 10.263 -0 0.9487 0.3162 Pavement
+ray 3.9107 22.763 22.737 -0.998 -0.0391 -0.0502 Salt
+ray 22.737 20 47.263 0 1 0 WoodPlanks
+ray 23.237 12.263 46.4795 0.8694 -0.3279 0.3696 Sandstone
+ray 23.237 1.52 25.763 -0.0331 -0.9817 0.1873 Asphalt
+ray 23.737 1.763 43.3446 0.1011 -0.2768 0.9556 Sandstone
+ray 23.737 2.915 14.763 0.9917 -0.0777 0.1024 Sand
+ray 23.737 3.8161 30.263 -0.2525 -0.9528 0.1682 Cobblestone
+ray 24.237 24 4.263 -0 1 0 Concrete
+ray 24.237 20 17.763 -0 1 0 WoodPlanks
+ray 24.237 15.6626 36.263 0.2814 0.955 -0.0941 Salt
+ray 24.737 6.763 43.598 0.2546 0.0602 0.9652 Sandstone
+ray 24.737 7.8202 19.763 0.8376 -0.5212 -0.164 Grass
+ray 24.737 11.5055 40.763 -0.1391 0.9902 -0.011 Limestone
+ray 25.237 0.7871 9.263 0.0667 -0.9959 0.0615 Ground
+ray 25.237 21.763 45.371 -0.7446 0.0033 0.6675 LeafyGrass
+ray 25.237 22.141 45.263 0.0246 0.9994 0.0246 LeafyGrass
+ray 25.737 4.0423 11.763 -0.0243 0.9997 0 Pavement
+ray 25.737 19.8165 24.763 0.137 0.9033 -0.4064 Grass
+ray 26.237 1.263 43.0733 0.0423 -0.278 0.9596 Sandstone
+ray 26.237 8.3359 14.263 -0.0837 -0.9928 0.0858 Grass
+ray 26.237 3.3289 29.763 -0.1467 -0.9782 0.1467 Cobblestone
+ray 0 4.263 26.737 -1 0 0 Brick
+ray 26.737 20.0427 17.263 -0.0289 0.9992 0.0289 Grass
+ray 26.737 4.0863 35.763 -0.1958 -0.3482 0.9168 Brick
+ray 0 7.263 27.237 -1 -0 -0 Brick
+ray 27.237 19.3184 20.263 -0 0.36 0.933 WoodPlanks
+ray 27.237 11.8828 41.763 -0.1518 0.9884 0 WoodPlanks
+ray 27.737 0.948 10.263 0.0194 -0.9998 0 Ground
+ray 27.737 22.763 8 0 0 1 Concrete
+ray 27.737 15.6827 47.263 -0.8919 -0.3339 0.305 Ground
+ray 28.237 19.9317 13.263 -0.9802 0.1524 -0.1267 Ground
+ray 28.237 20.768 27.763 0.2074 0.8921 -0.4014 Limestone
+ray 28.737 16.0526 3.263 0.2056 -0.9545 -0.2162 Salt
+ray 28.737 15.763 47.6912 -0.2223 -0.2804 0.9338 Ground
+ray 28.737 0.5902 33.263 0.0286 -0.9984 0.0477 Grass
+ray 29.237 3.8288 5.763 -0.0045 -0.9973 0.0736 Sand
+ray 29.237 18.263 47.5386 -0.2198 0.1572 0.9628 LeafyGrass
+ray 29.237 4 38.263 0 -1 0 Brick
+ray 29.737 8.263 43.9725 0.1503 -0.9771 0.1503 Brick
+ray 29.737 0.5181 21.263 -0.1615 -0.9745 -0.156 Asphalt
+ray 29.737 20.6742 44.263 -0.1979 0.9787 0.0556 Asphalt
+ray 30.237 1.7855 11.263 -0.0047 -0.2394 0.9709 Snow
+ray 30.237 17.1533 24.263 0 0.1483 -0.9889 Cobblestone
+ray 30.737 16.9364 1.263 0.2056 -0.9545 -0.2162 Salt
+ray 30.737 13.763 47.5667 -0.2223 -0.2804 0.9338 Ground
+ray 30.737 20.2935 29.763 0.2264 0.974 0 Cobblestone
+ray 4.9489 3.763 31.237 -0.9709 -0.2023 0.1279 Pavement
+ray 31.237 20 16.763 0 1 0 WoodPlanks
+ray 31.237 0.7632 34.763 0.0404 -0.9972 0.0629 Grass
+ray 31.737 16.5437 6.763 -0.167 0.9858 -0.0182 Cobblestone
+ray 0 19.263 31.737 -1 -0 -0 Brick
+ray 31.737 3.6924 40.763 0.76 -0.6499 0 Brick
+ray 32.237 0.8764 10.763 -0.3913 -0.9119 -0.1238 Snow
+ray 32.237 13.4032 23.763 0.9212 0.373 0.1106 Asphalt
+ray 32.737 0.263 25.6335 0.1156 -0.9468 0.3002 Glacier
+ray 32.737 14.263 47.6559 0.4405 -0.2514 0.8619 LeafyGrass
+ray 32.737 3.9373 30.763 -0.0984 -0.9339 0.3438 Grass
+ray 33.237 4.763 47.7556 0 0.305 0.9523 Brick
+ray 33.237 2.591 17.763 -0.8574 -0.5146 0.0079 LeafyGrass
+ray 33.237 22.4193 37.263 0.0396 0.9911 0.1268 Snow
+ray 33.737 12.0074 8.263 0 0.9996 -0.0283 Cobblestone
+ray 4 20.763 33.737 -1 0 0 WoodPlanks
+ray 33.737 14.1623 43.263 0.4711 -0.5991 -0.6474 LeafyGrass
+ray 34.237 0.2766 11.263 -0.2859 -0.9577 0.0333 Snow
+ray 34.237 19.7273 24.263 -0.1712 0.1712 -0.9702 WoodPlanks
+ray 34.737 1.263 35.7188 -0.1966 0.0217 0.9802 Brick
+ray 34.737 4.1533 14.263 0.1677 -0.9852 -0.0367 Sandstone
+ray 34.737 19.9688 29.763 0.0114 0.9999 0 Salt
+ray 1 4.263 35.237 -1 0 0 Pavement
+ray 35.237 22.9558 17.263 -0.2278 0.9292 -0.291 Sandstone
+ray 35.237 0.1445 35.263 0.617 -0.3462 -0.7067 Brick
+ray 35.737 19.5322 7.263 0.2998 0.8679 -0.3962 Mud
+ray 4 19.763 35.737 -1 0 0 Concrete
+ray 35.737 20.2142 40.763 0.1447 0.9645 -0.2208 Brick
+ray 36.237 8.763 44.1128 0.0293 0.017 0.9994 LeafyGrass
+ray 36.237 0.4701 21.763 0.0783 -0.9923 -0.0962 Sand
+ray 36 0.263 36.737 -1 0 0 Brick
+ray 36.737 21.0442 13.263 -0.8272 0.3939 -0.4007 LeafyGrass
+ray 36.737 21.0096 27.263 -0.9003 0.4295 0.0704 Mud
+ray 37.237 1.1756 4.763 0.2962 -0.7884 -0.5391 Ground
+ray 37.237 17.263 31.4926 -0.0025 0.1795 0.9838 Limestone
+ray 37.237 3.7782 36.263 -0.088 0.9922 -0.088 Limestone
+ray 37.737 -0.5213 9.263 0.0878 -0.9664 -0.2416 Snow
+ray 37.737 21.763 43.6026 -0.173 0 0.9849 LeafyGrass
+ray 38.237 0.763 44 0 0 1 Brick
+ray 38.237 -0.6414 13.763 -0.1993 -0.9799 -0 Pavement
+ray 38.237 3.2849 28.263 0.3481 -0.5901 0.7284 Pavement
+ray 38.737 1.4297 5.263 0.3541 -0.6549 -0.6676 Ground
+ray 38.737 17.763 31.4051 -0.0025 0.1795 0.9838 Salt
+ray 38.737 0 36.763 0 -1 0 Brick
+ray 39.237 9.263 44.0692 -0.0019 0.0584 0.9983 LeafyGrass
+ray 39.237 7.8216 22.263 -0.2745 -0.9609 0.0374 Glacier
+ray 0.652 0.763 39.737 -0.981 0 -0.194 Cobblestone
+ray 39.737 23.1434 13.763 -0.4522 0.8914 -0.0313 Asphalt
+ray 39.737 0.9517 27.763 0.0359 -0.9863 0.161 Pavement
+ray 40.237 4.763 28.1032 0.1568 -0.18 0.9711 Pavement
+ray 40.237 -0.302 17.763 -0.0251 -0.9283 0.3709 Pavement
+ray 40.237 9.6255 36.263 0.2611 -0.9372 -0.2313 Grass
+ray 40.737 3.9369 7.263 -0.2177 -0.954 0.2061 Limestone
+ray 40.737 19.763 44.379 -0.3788 0.2481 0.8916 Concrete
+ray 40.737 24 41.263 0 1 0 Concrete
+ray 41.237 0.3839 9.763 0.5431 -0.8146 -0.2036 Concrete
+ray 41.237 22.263 44 -0 0 1 Concrete
+ray 41.237 19.4433 46.263 0.4104 0.9119 0 WoodPlanks
+ray 41.737 12.263 43.9028 0.1279 -0.1543 0.9797 Asphalt
+ray 41.737 3.9018 26.263 0 -0.9984 0.0565 Salt
+ray 42.237 22.9532 2.763 0 1 -0.0031 Glacier
+ray 0.8977 15.263 42.237 -0.9899 0.0483 0.1331 Limestone
+ray 42.237 15.8832 32.263 0.0362 0.9982 -0.0483 Salt
+ray 42.737 5.263 28.0359 0 -0.0284 0.9996 Pavement
+ray 42.737 -0.0674 18.263 0.2412 -0.9647 0.1059 Salt
+ray 42.737 10.1934 37.763 0.8196 -0.573 0 Sandstone
+ray 43.237 1.1064 8.763 0.325 -0.9457 -0.0073 Glacier
+ray 43.237 21.263 44.8752 -0.3756 0.3756 0.8472 Mud
+ray 43.237 8.1334 44.263 -0.1722 -0.9851 -0 Brick
+ray 43.737 2.0649 11.763 0.8283 -0.5522 0.0946 Pavement
+ray 43.737 4.3037 24.763 -0.0245 -0.9955 -0.0914 Salt
+ray 15.8116 1.763 44.237 -0.9564 0.0332 0.2902 Sand
+ray 44.237 23.2212 14.763 0.8933 0.4467 0.0493 Asphalt
+ray 44.237 20.3598 30.763 -0.8351 0.5501 0 Brick
+ray 44.737 1.0098 6.763 0 -0.9926 0.1214 Glacier
+ray 44.737 19.263 46.1061 -0.2551 0.2592 0.9315 Cobblestone
+ray 44.737 21.4284 44.763 0.4237 0.3671 0.8281 Mud
+ray 45.237 18.5988 11.763 0.8764 -0.481 0.0222 Concrete
+ray 45.237 20 27.263 -0 1 0 Pavement
+ray 45.737 17.6046 5.263 0.3669 0.6312 -0.6834 Ground
+ray 3.2529 19.763 45.737 -0.4935 0.8361 0.2395 LeafyGrass
+ray 45.737 0.7038 45.263 0 -0.9904 0.1384 Mud
+ray 46.237 12.263 46.6311 0.0536 -0.0532 0.9971 LeafyGrass
+ray 46.237 10.6243 30.763 0.1267 -0.365 0.9224 Ground
+ray 46.737 6.763 47.7946 0 -0.1638 0.9865 Brick
+ray 46.737 8.0067 22.263 -0.051 -0.9984 -0.0255 Concrete
+ray 16.6236 2.763 47.237 -0.9686 -0.0302 0.2468 Sand
+ray 47.237 16 19.763 0 1 0 Brick
+ray 47.237 1.0505 45.763 0.9889 -0.0383 0.1435 Mud
+ray 47.737 18.763 32 0 0 1 Brick
+field water-sand
+cell 0 0 0 Water 78
+cell 0 0 1 Water 70
+cell 0 0 3 Sand 184
+cell 0 0 4 Water 182
+cell 0 0 5 Water 102
+cell 0 0 6 Water 7
+cell 0 0 7 Sand 26
+cell 0 0 8 Sand 126
+cell 0 0 9 Water 24
+cell 0 0 10 Water 16
+cell 0 0 11 Water 87
+cell 0 1 0 Water 237
+cell 0 1 1 Water 45
+cell 0 1 2 Water 122
+cell 0 1 3 Sand 31
+cell 0 1 6 Sand 67
+cell 0 1 9 Sand 244
+cell 0 1 10 Water 205
+cell 0 2 0 Water 147
+cell 0 2 1 Sand 89
+cell 0 2 3 Sand 217
+cell 0 2 4 Sand 79
+cell 0 2 5 Sand 31
+cell 0 2 6 Water 232
+cell 0 2 7 Sand 21
+cell 0 2 8 Sand 34
+cell 0 2 10 Sand 18
+cell 0 3 0 Sand 202
+cell 0 3 1 Sand 177
+cell 0 3 3 Water 222
+cell 0 3 4 Water 231
+cell 0 3 6 Water 79
+cell 0 3 7 Sand 68
+cell 0 3 9 Sand 197
+cell 0 3 10 Water 22
+cell 0 3 11 Water 33
+cell 0 4 1 Water 4
+cell 0 4 2 Water 252
+cell 0 4 3 Sand 177
+cell 0 4 4 Water 136
+cell 0 4 5 Sand 201
+cell 0 4 7 Water 37
+cell 0 4 9 Water 32
+cell 0 4 10 Water 198
+cell 0 5 0 Sand 84
+cell 0 5 2 Water 169
+cell 0 5 3 Sand 64
+cell 0 5 5 Sand 58
+cell 0 5 7 Sand 33
+cell 0 5 11 Sand 88
+cell 1 0 2 Sand 220
+cell 1 0 4 Water 178
+cell 1 0 5 Water 200
+cell 1 0 6 Water 42
+cell 1 0 7 Water 161
+cell 1 1 0 Sand 175
+cell 1 1 1 Water 44
+cell 1 1 3 Sand 84
+cell 1 1 4 Water 197
+cell 1 1 7 Water 169
+cell 1 1 8 Water 144
+cell 1 1 9 Water 250
+cell 1 2 0 Sand 103
+cell 1 2 1 Water 237
+cell 1 2 4 Water 143
+cell 1 2 6 Water 213
+cell 1 2 8 Sand 183
+cell 1 2 9 Sand 206
+cell 1 3 0 Water 116
+cell 1 3 1 Water 107
+cell 1 3 2 Sand 45
+cell 1 3 3 Water 10
+cell 1 3 4 Water 221
+cell 1 3 5 Sand 21
+cell 1 3 9 Sand 183
+cell 1 3 10 Water 44
+cell 1 4 0 Sand 121
+cell 1 4 2 Water 182
+cell 1 4 6 Sand 222
+cell 1 4 9 Water 94
+cell 1 4 10 Water 225
+cell 1 5 0 Water 75
+cell 1 5 5 Water 95
+cell 1 5 6 Water 148
+cell 1 5 7 Water 233
+cell 1 5 8 Water 71
+cell 1 5 9 Water 250
+cell 1 5 10 Water 80
+cell 1 5 11 Sand 205
+cell 2 0 0 Water 208
+cell 2 0 1 Water 24
+cell 2 0 3 Sand 159
+cell 2 0 4 Sand 144
+cell 2 0 5 Water 46
+cell 2 0 8 Water 100
+cell 2 0 11 Sand 249
+cell 2 1 0 Water 121
+cell 2 1 3 Water 136
+cell 2 1 4 Water 164
+cell 2 1 5 Water 103
+cell 2 1 8 Water 28
+cell 2 1 10 Sand 167
+cell 2 1 11 Water 197
+cell 2 2 0 Sand 37
+cell 2 2 1 Water 225
+cell 2 2 4 Sand 199
+cell 2 2 5 Sand 219
+cell 2 2 7 Sand 70
+cell 2 2 9 Sand 249
+cell 2 2 10 Water 38
+cell 2 3 1 Water 199
+cell 2 3 4 Water 121
+cell 2 3 9 Water 31
+cell 2 4 0 Sand 23
+cell 2 4 2 Water 83
+cell 2 4 4 Water 90
+cell 2 4 5 Water 185
+cell 2 4 6 Sand 238
+cell 2 4 7 Water 118
+cell 2 4 9 Sand 124
+cell 2 4 10 Water 49
+cell 2 5 0 Water 213
+cell 2 5 1 Sand 251
+cell 2 5 2 Water 7
+cell 2 5 4 Water 200
+cell 2 5 5 Water 186
+cell 2 5 6 Sand 142
+cell 2 5 7 Sand 111
+cell 2 5 11 Water 100
+cell 3 0 3 Sand 237
+cell 3 0 4 Sand 204
+cell 3 0 5 Sand 101
+cell 3 0 6 Water 53
+cell 3 0 7 Sand 217
+cell 3 0 8 Sand 15
+cell 3 0 9 Sand 58
+cell 3 0 10 Sand 249
+cell 3 1 0 Sand 61
+cell 3 1 3 Water 14
+cell 3 1 6 Water 60
+cell 3 1 9 Water 232
+cell 3 1 10 Sand 106
+cell 3 1 11 Sand 169
+cell 3 2 1 Sand 82
+cell 3 2 5 Water 247
+cell 3 2 6 Sand 147
+cell 3 2 10 Water 154
+cell 3 3 0 Sand 90
+cell 3 3 1 Sand 102
+cell 3 3 2 Water 39
+cell 3 3 4 Sand 251
+cell 3 3 5 Water 90
+cell 3 3 7 Sand 162
+cell 3 3 9 Water 239
+cell 3 4 0 Water 232
+cell 3 4 1 Water 20
+cell 3 4 2 Sand 176
+cell 3 4 3 Water 75
+cell 3 4 5 Water 89
+cell 3 4 6 Water 115
+cell 3 4 7 Sand 127
+cell 3 4 9 Water 75
+cell 3 4 10 Water 201
+cell 3 4 11 Water 71
+cell 3 5 0 Water 123
+cell 3 5 1 Water 188
+cell 3 5 2 Sand 185
+cell 3 5 3 Sand 111
+cell 3 5 4 Water 184
+cell 3 5 6 Water 92
+cell 3 5 7 Water 19
+cell 3 5 8 Sand 226
+cell 3 5 9 Sand 91
+cell 3 5 11 Sand 74
+cell 4 0 1 Sand 101
+cell 4 0 2 Water 217
+cell 4 0 4 Water 183
+cell 4 0 5 Sand 170
+cell 4 0 8 Sand 121
+cell 4 0 9 Sand 158
+cell 4 0 10 Water 130
+cell 4 0 11 Sand 61
+cell 4 1 0 Water 228
+cell 4 1 1 Water 75
+cell 4 1 2 Sand 248
+cell 4 1 3 Water 178
+cell 4 1 4 Sand 168
+cell 4 1 6 Water 256
+cell 4 1 7 Sand 204
+cell 4 1 8 Sand 155
+cell 4 2 2 Water 68
+cell 4 2 5 Sand 101
+cell 4 2 7 Sand 119
+cell 4 2 9 Water 69
+cell 4 2 11 Water 123
+cell 4 3 0 Sand 85
+cell 4 3 1 Sand 164
+cell 4 3 2 Sand 53
+cell 4 3 6 Water 10
+cell 4 3 7 Sand 121
+cell 4 4 3 Sand 47
+cell 4 4 4 Water 229
+cell 4 4 5 Water 204
+cell 4 4 7 Sand 101
+cell 4 4 8 Sand 232
+cell 4 4 9 Sand 92
+cell 4 4 10 Water 206
+cell 4 4 11 Sand 245
+cell 4 5 0 Sand 169
+cell 4 5 2 Water 20
+cell 4 5 3 Water 101
+cell 4 5 7 Sand 63
+cell 4 5 8 Water 165
+cell 4 5 11 Sand 36
+cell 5 0 0 Water 192
+cell 5 0 2 Sand 134
+cell 5 0 4 Water 129
+cell 5 0 9 Water 186
+cell 5 0 10 Sand 31
+cell 5 0 11 Water 55
+cell 5 1 0 Sand 152
+cell 5 1 1 Water 102
+cell 5 1 2 Sand 247
+cell 5 1 3 Sand 187
+cell 5 1 5 Water 236
+cell 5 1 6 Sand 54
+cell 5 1 8 Water 138
+cell 5 1 9 Water 53
+cell 5 1 10 Water 37
+cell 5 2 1 Water 208
+cell 5 2 3 Sand 178
+cell 5 2 5 Water 113
+cell 5 2 8 Water 48
+cell 5 2 9 Sand 170
+cell 5 2 10 Water 69
+cell 5 3 0 Water 42
+cell 5 3 1 Sand 225
+cell 5 3 2 Sand 155
+cell 5 3 3 Water 165
+cell 5 3 4 Sand 73
+cell 5 3 6 Sand 21
+cell 5 3 7 Sand 255
+cell 5 4 0 Sand 14
+cell 5 4 1 Water 244
+cell 5 4 2 Water 159
+cell 5 4 3 Water 222
+cell 5 4 6 Water 251
+cell 5 4 7 Water 197
+cell 5 4 8 Water 189
+cell 5 4 9 Sand 63
+cell 5 5 0 Water 133
+cell 5 5 1 Sand 4
+cell 5 5 2 Sand 97
+cell 5 5 4 Sand 68
+cell 5 5 6 Water 34
+cell 5 5 7 Water 216
+cell 5 5 9 Water 203
+cell 5 5 10 Water 141
+cell 5 5 11 Water 59
+cell 6 0 0 Sand 98
+cell 6 0 1 Sand 8
+cell 6 0 2 Sand 170
+cell 6 0 4 Water 71
+cell 6 0 6 Water 88
+cell 6 0 9 Water 68
+cell 6 0 10 Sand 111
+cell 6 1 0 Water 228
+cell 6 1 1 Water 195
+cell 6 1 2 Sand 81
+cell 6 1 3 Sand 5
+cell 6 1 4 Water 16
+cell 6 1 5 Sand 107
+cell 6 1 6 Water 135
+cell 6 1 7 Sand 206
+cell 6 1 8 Sand 21
+cell 6 1 9 Sand 73
+cell 6 1 10 Water 244
+cell 6 1 11 Sand 139
+cell 6 2 0 Water 256
+cell 6 2 1 Water 202
+cell 6 2 4 Water 164
+cell 6 2 6 Water 222
+cell 6 2 9 Water 117
+cell 6 2 10 Sand 74
+cell 6 2 11 Sand 248
+cell 6 3 0 Sand 124
+cell 6 3 2 Water 139
+cell 6 3 3 Water 202
+cell 6 3 5 Sand 252
+cell 6 3 6 Water 221
+cell 6 3 7 Sand 213
+cell 6 3 8 Water 193
+cell 6 3 9 Water 132
+cell 6 3 10 Water 185
+cell 6 3 11 Water 242
+cell 6 4 1 Sand 80
+cell 6 4 4 Water 104
+cell 6 4 5 Sand 47
+cell 6 4 6 Sand 77
+cell 6 4 7 Water 241
+cell 6 4 8 Water 244
+cell 6 4 9 Sand 62
+cell 6 4 11 Sand 131
+cell 6 5 1 Sand 216
+cell 6 5 2 Water 125
+cell 6 5 3 Water 117
+cell 6 5 4 Water 185
+cell 6 5 5 Water 223
+cell 6 5 6 Sand 139
+cell 6 5 7 Sand 69
+cell 6 5 8 Water 16
+cell 6 5 9 Sand 165
+cell 6 5 11 Water 212
+cell 7 0 0 Water 152
+cell 7 0 3 Sand 223
+cell 7 0 5 Water 151
+cell 7 0 6 Sand 104
+cell 7 0 7 Water 174
+cell 7 0 8 Water 114
+cell 7 0 10 Sand 209
+cell 7 0 11 Water 112
+cell 7 1 1 Water 143
+cell 7 1 3 Sand 196
+cell 7 1 5 Sand 182
+cell 7 1 6 Water 31
+cell 7 1 7 Water 21
+cell 7 1 8 Sand 230
+cell 7 1 10 Sand 221
+cell 7 1 11 Sand 159
+cell 7 2 2 Sand 151
+cell 7 2 3 Water 104
+cell 7 2 5 Sand 118
+cell 7 2 9 Water 42
+cell 7 2 11 Water 2
+cell 7 3 2 Sand 121
+cell 7 3 6 Water 104
+cell 7 4 0 Sand 45
+cell 7 4 1 Water 39
+cell 7 4 2 Sand 10
+cell 7 4 3 Water 241
+cell 7 4 6 Sand 254
+cell 7 4 7 Water 43
+cell 7 4 9 Water 233
+cell 7 4 10 Water 132
+cell 7 4 11 Sand 44
+cell 7 5 0 Water 83
+cell 7 5 1 Sand 64
+cell 7 5 3 Water 194
+cell 7 5 4 Sand 223
+cell 7 5 5 Water 232
+cell 7 5 6 Sand 153
+cell 7 5 8 Sand 188
+cell 7 5 11 Water 132
+cell 8 0 1 Water 73
+cell 8 0 2 Water 121
+cell 8 0 4 Water 155
+cell 8 0 5 Water 32
+cell 8 0 9 Water 113
+cell 8 0 11 Sand 70
+cell 8 1 1 Sand 119
+cell 8 1 5 Sand 49
+cell 8 1 6 Sand 111
+cell 8 1 7 Water 222
+cell 8 1 8 Water 242
+cell 8 1 9 Sand 250
+cell 8 2 0 Water 100
+cell 8 2 1 Sand 81
+cell 8 2 2 Water 95
+cell 8 2 7 Sand 105
+cell 8 2 8 Water 55
+cell 8 2 9 Sand 74
+cell 8 2 10 Water 114
+cell 8 2 11 Water 89
+cell 8 3 0 Water 70
+cell 8 3 1 Sand 165
+cell 8 3 5 Water 183
+cell 8 3 6 Sand 234
+cell 8 3 7 Water 41
+cell 8 3 9 Water 196
+cell 8 3 11 Water 237
+cell 8 4 1 Sand 148
+cell 8 4 2 Sand 56
+cell 8 4 3 Sand 11
+cell 8 4 4 Water 110
+cell 8 4 6 Water 208
+cell 8 4 10 Water 143
+cell 8 4 11 Sand 214
+cell 8 5 0 Sand 85
+cell 8 5 1 Sand 200
+cell 8 5 3 Sand 227
+cell 8 5 5 Water 72
+cell 8 5 6 Water 61
+cell 8 5 9 Sand 19
+cell 8 5 11 Water 234
+cell 9 0 0 Water 27
+cell 9 0 1 Sand 247
+cell 9 0 2 Sand 97
+cell 9 0 3 Water 106
+cell 9 0 4 Water 225
+cell 9 0 5 Sand 80
+cell 9 0 6 Sand 78
+cell 9 0 8 Sand 135
+cell 9 0 10 Sand 121
+cell 9 0 11 Sand 144
+cell 9 1 4 Water 4
+cell 9 1 5 Water 43
+cell 9 1 6 Sand 199
+cell 9 1 7 Water 13
+cell 9 1 8 Water 4
+cell 9 1 10 Water 51
+cell 9 2 0 Sand 45
+cell 9 2 3 Water 160
+cell 9 2 5 Water 137
+cell 9 2 6 Water 192
+cell 9 2 7 Water 139
+cell 9 2 10 Sand 137
+cell 9 2 11 Water 85
+cell 9 3 0 Sand 20
+cell 9 3 1 Sand 113
+cell 9 3 5 Sand 54
+cell 9 3 8 Water 26
+cell 9 3 9 Sand 78
+cell 9 4 1 Water 212
+cell 9 4 2 Water 256
+cell 9 4 3 Water 107
+cell 9 4 4 Sand 49
+cell 9 4 6 Water 165
+cell 9 4 7 Sand 173
+cell 9 4 8 Water 91
+cell 9 4 9 Sand 183
+cell 9 4 10 Sand 224
+cell 9 4 11 Water 137
+cell 9 5 0 Water 27
+cell 9 5 2 Water 9
+cell 9 5 3 Sand 87
+cell 9 5 5 Sand 224
+cell 9 5 7 Water 73
+cell 9 5 9 Sand 91
+cell 9 5 10 Sand 174
+cell 9 5 11 Sand 237
+cell 10 0 0 Water 151
+cell 10 0 1 Water 164
+cell 10 0 2 Sand 173
+cell 10 0 5 Water 17
+cell 10 0 6 Sand 216
+cell 10 0 7 Water 120
+cell 10 0 8 Sand 67
+cell 10 0 9 Water 206
+cell 10 0 10 Sand 35
+cell 10 1 0 Water 186
+cell 10 1 1 Sand 149
+cell 10 1 4 Sand 163
+cell 10 1 5 Water 40
+cell 10 1 6 Water 127
+cell 10 1 7 Sand 24
+cell 10 1 8 Sand 250
+cell 10 1 9 Sand 150
+cell 10 1 10 Sand 189
+cell 10 1 11 Sand 198
+cell 10 2 2 Water 72
+cell 10 2 5 Sand 155
+cell 10 2 6 Sand 74
+cell 10 2 8 Sand 75
+cell 10 2 11 Water 74
+cell 10 3 0 Sand 173
+cell 10 3 1 Water 171
+cell 10 3 2 Sand 156
+cell 10 3 3 Sand 130
+cell 10 3 6 Sand 169
+cell 10 3 7 Water 256
+cell 10 3 8 Sand 17
+cell 10 3 9 Water 195
+cell 10 3 10 Water 125
+cell 10 3 11 Sand 133
+cell 10 4 1 Water 85
+cell 10 4 2 Water 173
+cell 10 4 3 Sand 186
+cell 10 4 5 Sand 8
+cell 10 4 9 Sand 20
+cell 10 4 11 Sand 132
+cell 10 5 1 Sand 62
+cell 10 5 2 Water 236
+cell 10 5 3 Water 167
+cell 10 5 4 Sand 110
+cell 10 5 5 Sand 66
+cell 10 5 10 Sand 250
+cell 11 0 2 Sand 74
+cell 11 0 3 Water 122
+cell 11 0 4 Sand 199
+cell 11 0 8 Water 156
+cell 11 0 9 Water 55
+cell 11 0 10 Water 48
+cell 11 0 11 Water 1
+cell 11 1 1 Water 214
+cell 11 1 2 Water 158
+cell 11 1 3 Water 44
+cell 11 1 4 Water 192
+cell 11 1 5 Water 175
+cell 11 1 6 Water 110
+cell 11 1 8 Sand 66
+cell 11 1 9 Sand 232
+cell 11 1 11 Sand 151
+cell 11 2 0 Sand 75
+cell 11 2 1 Water 136
+cell 11 2 3 Sand 66
+cell 11 2 5 Water 67
+cell 11 2 6 Sand 43
+cell 11 2 7 Water 214
+cell 11 2 9 Sand 51
+cell 11 2 10 Sand 20
+cell 11 2 11 Sand 240
+cell 11 3 0 Water 74
+cell 11 3 1 Water 129
+cell 11 3 2 Water 66
+cell 11 3 3 Sand 13
+cell 11 3 6 Water 170
+cell 11 3 7 Sand 130
+cell 11 3 8 Sand 189
+cell 11 3 9 Sand 169
+cell 11 3 10 Water 156
+cell 11 4 0 Water 229
+cell 11 4 2 Water 205
+cell 11 4 3 Water 44
+cell 11 4 4 Sand 230
+cell 11 4 5 Sand 210
+cell 11 4 6 Sand 80
+cell 11 4 7 Sand 27
+cell 11 4 8 Sand 168
+cell 11 5 0 Sand 156
+cell 11 5 1 Sand 169
+cell 11 5 2 Sand 71
+cell 11 5 3 Sand 207
+cell 11 5 4 Water 248
+cell 11 5 5 Sand 182
+cell 11 5 6 Water 77
+cell 11 5 7 Water 63
+cell 11 5 10 Water 54
+cell 11 5 11 Water 193
+ray -0.763 9.263 28.5501 -0.9071 -0.1462 0.3946 Water
+ray -0.263 14.263 18.3197 -0.8782 0.3259 0.35 Water
+ray 0.237 20.2712 11.263 -0.8419 0.4992 -0.2049 Water
+ray 0.237 5.5768 43.263 -0.9784 -0.1901 0.0808 Water
+ray 0.737 16.763 20.5447 -0.9625 0.0861 0.2573 Water
+ray 1.237 0.6285 1.263 -0.932 -0.3506 -0.0916 Water
+ray 1.237 18.0252 19.263 -0.0238 0.9995 -0.0191 Water
+ray 1.737 2.263 44.199 0 0.106 0.9944 Water
+ray 1.6185 20.263 1.737 -0.9974 -0.0716 -0 Water
+ray 0.5453 2.263 2.237 -0.9876 -0.0758 -0.1373 Water
+ray 2.237 -1.6824 20.263 -0.4183 -0.8808 0.222 Water
+ray 2.737 -0.0899 2.263 0.7857 -0.6105 -0.0997 Water
+ray 2.737 18.6459 20.263 0.0157 0.4231 -0.906 Water
+ray 3.237 1.263 43.0661 0.9022 -0.2587 0.345 Water
+ray 3.233 19.263 3.237 -0.1107 0.4898 0.8648 Water
+ray 1.0991 0.263 3.737 -0.9122 -0.3897 -0.1268 Water
+ray 3.737 -2.0547 18.263 -0.4197 -0.8838 -0.2068 Water
+ray 4.237 4.2336 -0.737 -0.0104 -0.3645 -0.9312 Water
+ray 4.237 16.2782 17.263 0.8238 0.4543 0.339 Water
+ray 4.237 20.8614 46.763 0.025 -0.9997 0 Sand
+ray 4.737 15.763 44.255 0.4384 0.1274 0.8897 Water
+ray 4.737 12.3323 44.263 0.4044 -0.2119 0.8897 Water
+ray 5.237 1.1665 14.763 -0.7525 -0.4819 -0.4489 Water
+ray 5.237 9.721 41.763 0.2131 -0.8965 0.3884 Water
+ray 5.737 13.263 43.9121 0.4657 -0.1298 0.8754 Water
+ray 5.737 1.7588 39.263 0.2982 -0.9211 0.2503 Water
+ray 6.237 13.7146 12.263 -0.0928 0.9436 -0.3178 Water
+ray 6.237 21.2606 36.763 0 1 -0.0088 Water
+ray 6.737 -0.6603 10.763 -0.0692 -0.9822 -0.1747 Water
+ray 6.737 1.5539 33.763 -0.0357 -0.9964 0.0764 Water
+ray -0.0043 9.263 7.237 -0.9589 -0.1324 0.2509 Water
+ray 7.237 22.0794 31.263 0 0.9358 0.3525 Water
+ray 7.737 7.763 40.2473 -0.293 -0.2145 0.9317 Water
+ray 7.737 7.0739 28.263 -0.0956 -0.1154 -0.9887 Water
+ray 8.237 19.6918 6.763 -0.883 0.3116 0.3509 Water
+ray 8.237 22.8472 25.763 0.2311 0.9574 -0.173 Water
+ray 0.7835 4.763 8.737 -0.9744 -0.1019 -0.2004 Water
+ray 8.737 -1.3491 22.763 0.0106 -0.905 0.4253 Water
+ray 9.237 21.7305 3.263 -0.2532 0.8746 -0.4136 Water
+ray 9.237 20.763 46.7817 0 0.0244 0.9997 Water
+ray 4.4881 1.263 9.737 -0.9796 0.1838 0.0813 Water
+ray 9.737 -2.8396 19.263 0.0113 -0.9638 0.2664 Water
+ray 10.237 19.4797 -0.237 -0.0639 0.4978 -0.865 Water
+ray 10.237 17.263 43.9746 0.0514 -0.0534 0.9972 Water
+ray 10.237 5.0346 47.263 -0.184 0.1085 0.9769 Water
+ray 10.737 -3.1851 15.763 -0.2975 -0.8775 -0.3762 Water
+ray 10.737 18.0833 43.763 -0.0185 0.9656 0.2592 Water
+ray 11.237 13.763 42.1165 0.0358 -0.8078 0.5884 Water
+ray 11.237 19.0333 40.263 -0.0168 0.9653 0.2605 Water
+ray 0.5772 12.263 11.737 -0.18 -0.1351 -0.9743 Water
+ray 11.737 19.8301 37.263 -0.467 0.8829 -0.0485 Sand
+ray 12.237 14.0343 10.763 -0.7598 -0.5952 0.2617 Water
+ray 12.237 -1.1801 33.763 -0.0789 -0.9876 -0.1359 Water
+ray 12.737 8.763 42.8526 -0.0357 0.9908 0.1307 Water
+ray 12.737 -0.7858 30.263 -0 -0.9966 -0.0829 Water
+ray 13.237 6.2144 7.263 -0.0089 -0.9994 0.0341 Water
+ray 13.237 -0.7034 26.763 -0.1319 -0.986 0.1019 Water
+ray 13.737 22.0995 5.763 0.2927 0.9473 0.1304 Water
+ray 13.737 19.7736 23.763 0.6074 0.6148 -0.5031 Water
+ray 14.237 5.9406 4.263 0.0785 -0.9877 0.1355 Water
+ray 14.237 18.8184 22.263 0.4357 0.8995 -0.0311 Water
+ray 0.271 2.763 14.737 -0.9973 -0.0606 -0.0406 Water
+ray 14.737 -2.4253 20.763 -0.0566 -0.9051 0.4214 Water
+ray 15.237 1.9201 1.763 -0.0134 -0.9805 -0.1963 Water
+ray 15.237 18.1393 19.763 -0.2903 0.8573 -0.4252 Water
+ray 0.4371 0.263 15.737 -0.9952 -0.0894 -0.0395 Water
+ray 15.737 -2.4513 18.263 -0.0609 -0.9737 -0.2195 Water
+ray 16.237 -2.237 41.3629 -0.051 -0.9335 0.3549 Water
+ray -0.1655 16.763 16.237 -0.8782 0.3259 0.35 Water
+ray 16.237 22.4034 46.263 0.11 0.9939 0 Sand
+ray 16.737 15.263 47.1846 0.0037 -0.2921 0.9564 Water
+ray 16.737 19.8063 43.763 0.2801 0.7954 -0.5375 Water
+ray 17.237 1.4268 14.263 -0.2369 -0.9481 0.212 Water
+ray 17.237 -2.5198 40.763 -0.051 -0.9335 0.3549 Water
+ray -0.8235 12.763 17.737 -0.9159 0.1694 0.364 Water
+ray 17.737 19.5771 38.263 -0.3633 0.8859 -0.2885 Water
+ray 18.237 -1.4882 11.763 -0.1121 -0.9883 0.1034 Water
+ray 18.237 -2.2013 35.763 0.2241 -0.9094 -0.3503 Water
+ray 18.737 21.1767 10.763 0.2973 0.9543 0.0317 Water
+ray 18.737 -1.1151 33.263 0.2241 -0.9094 -0.3503 Water
+ray -0.5233 9.263 19.237 -0.9359 -0.101 0.3373 Water
+ray 19.237 1.6171 30.763 0.0089 -0.9999 0.0117 Water
+ray 19.737 20.3814 8.263 -0.8938 0.4447 0.0589 Water
+ray 19.737 21.5954 28.763 0.0881 0.9924 -0.0858 Water
+ray 20.237 6.763 43.8183 0.8731 0.0369 0.4861 Water
+ray 20.237 20.0537 26.763 -0.4669 0.513 -0.7203 Water
+ray 1.4875 5.763 20.737 -0.1637 -0.978 -0.1294 Water
+ray 20.737 1.1028 24.263 -0.2726 -0.9576 0.0929 Water
+ray 21.237 0.5147 4.763 -0.5203 -0.5824 0.6246 Water
+ray 21.237 14.683 22.763 -0.5528 0.1616 -0.8175 Water
+ray 21.737 -1.6053 3.763 -0.2722 -0.9526 -0.1361 Water
+ray 21.737 10.0057 21.763 0.0738 0.9971 -0.0203 Water
+ray 22.237 2.263 44.749 -0.466 0.0133 0.8847 Water
+ray 1.0694 20.263 22.237 -0.9556 0.2946 0 Sand
+ray 22.737 -1.5339 1.263 -0.2722 -0.9526 -0.1361 Water
+ray 22.737 21.64 19.263 -0.2391 0.9671 -0.087 Water
+ray 23.237 6.0616 -0.237 -0.1573 0.2729 -0.9491 Water
+ray 23.237 17.263 41.4053 -0.2392 -0.2513 0.9379 Water
+ray 23.237 18.2099 47.263 -0.0019 -0.9999 0.0166 Water
+ray 23.737 2.0248 15.763 0.0999 -0.9636 0.2479 Water
+ray 23.737 -1.9548 43.763 0.0879 -0.9587 0.2705 Water
+ray 24.237 13.763 47.9291 0.0886 0 0.9961 Water
+ray 24.237 -2.8132 40.263 0.3755 -0.8879 0.2657 Water
+ray 24.737 21.226 12.263 -0.0605 0.9895 -0.1316 Water
+ray 24.737 21.3384 36.763 0.1461 0.9863 -0.0761 Water
+ray 25.237 21.1646 10.763 0.1971 0.9583 0.2069 Water
+ray 25.237 21.2245 33.763 0.1568 0.9874 0.023 Water
+ray 0.0559 8.763 25.737 -0.9096 -0.216 -0.355 Water
+ray 25.737 1.2707 30.263 -0.5169 -0.8389 0.1702 Water
+ray 26.237 22.5799 7.763 0.2558 0.3135 0.9145 Sand
+ray 26.237 -0.3569 27.763 -0.5871 -0.7206 0.3689 Water
+ray -0.18 6.263 26.737 -0.993 0.1181 0 Water
+ray 26.737 23.3173 25.263 -0.4329 0.8673 -0.2458 Water
+ray -0.0138 4.763 27.237 -0.9681 -0.2507 -0 Water
+ray 27.237 -0.2954 22.763 -0.5033 -0.7483 -0.4321 Water
+ray 27.737 20.6078 3.763 0.0185 0.4219 -0.9064 Water
+ray 27.737 21.263 47.3621 -0.0973 0.5109 0.8541 Water
+ray 0.6336 2.263 28.237 -0.9681 -0.2507 -0 Water
+ray 28.237 -0.7303 20.263 -0.1055 -0.9712 -0.2138 Water
+ray 0.9026 0.763 28.737 -0.9622 -0.2077 -0.1759 Water
+ray 28.737 16.1641 18.763 0.7577 -0.5155 -0.4002 Water
+ray 2.4799 -1.237 29.237 -0.2812 -0.9419 -0.1839 Water
+ray 29.237 17.263 49.1891 -0.0209 -0.2387 0.9709 Water
+ray 29.237 20.697 47.763 -0.0294 0.5035 0.8635 Water
+ray 29.737 16.263 48.954 -0.0209 -0.2387 0.9709 Water
+ray 29.737 21.3811 45.763 -0.0215 0.9998 0 Water
+ray 30.237 15.263 48.7199 0.0046 -0.2186 0.9758 Water
+ray 30.237 20.3964 43.763 -0.0303 0.647 -0.7619 Water
+ray 0.8601 14.263 30.737 -0.9997 0.0252 0.0049 Water
+ray 30.737 -0.875 41.263 0.1819 -0.9825 -0.041 Water
+ray 31.237 -0.7044 13.263 -0.0529 -0.9983 -0.0228 Water
+ray 31.237 17.8932 39.263 0.1823 0.9728 0.1427 Water
+ray 31.737 21.367 12.263 0.0763 0.7835 -0.6167 Water
+ray 31.737 1.4852 36.763 -0.9685 -0.2208 0.1151 Water
+ray 32.237 10.763 47.4275 -0.0353 -0.3127 0.9492 Water
+ray 32.237 9.552 34.763 -0.9006 0.401 -0.1677 Water
+ray 32.737 19.9429 10.263 -0.0209 0.9978 -0.0625 Water
+ray 32.737 -0.0751 32.763 0.5486 -0.836 -0.0088 Water
+ray 33.237 -0.9159 9.263 -0.4186 -0.9009 -0.1145 Water
+ray 33.237 11.6614 31.263 -0.2636 0.2747 0.9247 Water
+ray 33.737 -1.0211 8.263 -0.4186 -0.9009 -0.1145 Water
+ray 33.737 13.7409 29.263 0.1451 0.9894 0 Water
+ray 34.237 6.763 46.8768 0.0991 0.038 0.9943 Water
+ray 34.237 20.7488 26.763 0.184 0.981 0.0611 Water
+ray 34.737 23.0706 5.763 -0.0035 0.9997 0.0235 Sand
+ray 34.737 -1.2257 23.763 0.0161 -0.6012 0.799 Water
+ray 35.237 21.4739 4.263 0.9964 0.0796 0.0277 Sand
+ray 35.237 21.763 47.6395 -0.1081 0.9895 0.0956 Water
+ray 35.737 2.263 46.8192 -0.0635 0 0.998 Sand
+ray 4.4074 20.263 35.737 -0.9446 0.2757 0.178 Water
+ray 1.0171 0.763 36.237 -0.9668 -0.1956 0.1646 Water
+ray 36.237 -2.2624 18.763 0.0742 -0.9638 -0.2561 Water
+ray 14.2388 -2.237 36.737 -0.3074 -0.9504 0.0478 Water
+ray 36.737 16.763 48.8244 0.1638 -0.3103 0.9364 Water
+ray 36.737 1.1453 46.263 0.0364 -0.9962 0.0795 Sand
+ray 37.237 15.263 48.2398 0.1638 -0.3103 0.9364 Water
+ray 37.237 -1.3404 43.263 -0.1798 -0.9807 0.0764 Water
+ray 37.737 13.763 45.2703 0.2389 -0.9508 0.1972 Water
+ray 37.737 -1.5362 40.263 -0.2632 -0.9647 0.0004 Water
+ray 38.237 -1.3508 12.763 -0.0321 -0.9967 -0.0751 Water
+ray 38.237 22.5298 37.763 -0.1668 0.9094 -0.381 Sand
+ray 0.4909 11.263 38.737 -0.9632 -0.045 -0.2649 Water
+ray 38.737 -1.6932 34.763 -0.2622 -0.9626 -0.0686 Water
+ray 39.237 -1.8661 10.263 -0.0431 -0.9589 0.2805 Water
+ray 39.237 -1.6777 32.263 -0.1224 -0.9903 0.0652 Water
+ray 39.737 8.763 47.0837 0.0834 0.0762 0.9936 Water
+ray 39.737 -1.0453 29.763 -0.9108 -0.4117 -0.0305 Water
+ray 40.237 -2.4763 7.763 0.1544 -0.968 -0.1977 Water
+ray 40.237 -1.6228 27.263 0.4218 -0.8807 0.2156 Water
+ray 40.737 -2.2111 6.763 0.2228 -0.9646 -0.1413 Water
+ray 40.737 -1.8729 25.263 0.4218 -0.8807 0.2156 Water
+ray 41.237 -1.9491 5.763 0.2228 -0.9646 -0.1413 Water
+ray 41.237 18.8898 23.763 0.0408 0.2326 0.9717 Water
+ray 41.737 -1.6872 4.763 0.2228 -0.9646 -0.1413 Water
+ray 41.737 23.0756 22.763 0.0429 0.998 0.0469 Sand
+ray 0.4963 3.763 42.237 -0.9741 -0.0439 0.2218 Water
+ray 42.237 -1.327 21.763 0.2771 -0.9336 -0.2272 Water
+ray 42.737 2.763 46.9355 0.1853 0.0673 0.9804 Water
+ray 4.2917 20.763 42.737 -0.9686 0.2253 -0.105 Water
+ray 43.237 14.7759 2.263 0.1061 0.9417 -0.3191 Water
+ray 43.237 19.763 44.4005 0.0227 0.1137 0.9932 Water
+ray 43.737 2.6087 1.263 0.8481 -0.0887 -0.5224 Water
+ray 43.737 23.6896 19.263 -0.434 0.8981 -0.071 Water
+ray 44.237 -0.237 44.3933 0.0752 -0.2372 0.9686 Water
+ray 44.237 23.64 18.263 0.3797 0.9222 -0.073 Water
+ray 19.0018 -1.737 44.737 -0.2329 -0.924 0.3033 Water
+ray 44.737 -1.2674 17.263 0 -0.9866 0.1634 Water
+ray 44.737 1.199 46.263 -0.6726 -0.7293 0.125 Water
+ray 12.659 16.763 45.237 -0.8299 -0.5263 0.1852 Water
+ray 45.237 21.0653 45.763 0.1327 0.9884 0.0737 Water
+ray 45.737 16.263 36.9738 0.09 0.995 0.044 Sand
+ray 45.737 -0.1914 45.263 0.3319 -0.9357 0.1194 Water
+ray 13.1992 16.263 46.237 -0.8299 -0.5263 0.1852 Water
+ray 46.237 20.9818 45.263 0 0.9999 -0.0134 Water
+ray 46.737 -1.433 16.263 0 -0.9866 0.1634 Water
+ray 46.737 6.2325 44.763 0.134 -0.3953 -0.9087 Sand
+ray 47.237 22.2467 16.263 0.3797 0.9222 -0.073 Water
+ray 47.237 9.5615 45.263 0.9932 0.1012 -0.0576 Sand
+ray 47.737 -0.133 17.763 0.9653 -0.256 0.0525 Water
+ray 48.237 16.3563 9.763 0.975 -0.1543 -0.1596 Water

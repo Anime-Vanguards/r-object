@@ -1,10 +1,13 @@
 [workspace]
 resolver = "3"
-members = ["crates/r-object", "crates/r-object-mesh", "crates/r-object-image", "crates/r-object-assets", "crates/r-object-archive"]
-default-members = ["crates/r-object"]
+members = ["crates/r-object", "crates/r-object-mesh", "crates/r-object-image", "crates/r-object-assets", "crates/r-object-archive", "crates/r-object-deps", "crates/r-object-base", "crates/r-object-scene", "crates/r-object-playback", "crates/r-object-extract", "crates/r-object-calibrate-scenes", "crates/r-object-calibrate", "crates/r-object-draw", "crates/r-object-light", "crates/r-object-gui", "crates/r-object-effects", "crates/r-object-render", "crates/r-object-compare", "crates/r-object-cost", "crates/r-object-video", "crates/r-object-service", "crates/r-object-test-kit", "crates/r-object-tests-scene", "crates/r-object-tests-parts", "crates/r-object-tests-docs", "crates/r-object-tests-recorded", "crates/r-object-tests-render"]
+# The browser build, a workspace of its own: its [patch] and profile are the browser's alone (docs/web.md)
+exclude = ["crates/r-object-web"]
+# Every crate of the library, so that clippy and `cargo test --lib` without -p take all of it
+default-members = ["crates/r-object", "crates/r-object-base", "crates/r-object-scene", "crates/r-object-playback", "crates/r-object-extract", "crates/r-object-calibrate-scenes", "crates/r-object-calibrate", "crates/r-object-draw", "crates/r-object-light", "crates/r-object-gui", "crates/r-object-effects", "crates/r-object-render", "crates/r-object-compare", "crates/r-object-cost", "crates/r-object-video", "crates/r-object-service", "crates/r-object-test-kit", "crates/r-object-tests-scene", "crates/r-object-tests-parts", "crates/r-object-tests-docs", "crates/r-object-tests-recorded", "crates/r-object-tests-render"]
 
 [workspace.package]
-version = "0.33.0"
+version = "0.36.0"
 edition = "2024"
 rust-version = "1.90"
 license = "GPL-2.0-or-later"
@@ -25,6 +28,33 @@ serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.145", features = ["float_roundtrip"] }
 parking_lot = "0.12.5"
 rayon = "1.11.0"
+# std::time itself, but in a browser, whose std has no clock (docs/web.md)
+web-time = "1.1"
+
+foldhash = "0.2"
+
+blake3 = "1.8"
+# NVIDIA's encoder and CUDA libraries, found in the driver when a clip asks for NVENC (src/nvenc.rs)
+libloading = "0.8"
+clap = { version = "4.5.50", features = ["derive"] }
+png = "0.18"
+crc32fast = "1.5"
+zstd = { version = "0.13.3", default-features = false }
+pollster = "0.4.0"
+rbx_binary = "3.0.1"
+rbx_dom_weak = "4.2.0"
+rbx_reflection = "7.0.1"
+rbx_reflection_database = "3.0.2"
+rbx_xml = "3.0.1"
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "counters"] }
+# Vulkan's memory budget (render::gpu::Gpu::vram): the ash wgpu-hal is built on
+ash = { version = "0.38", default-features = false }
+dhat = { version = "0.3" }
+# (target.'cfg(windows)'.dependencies)
+mimalloc = { version = "0.1.52", default-features = false }
+# mi_collect: the allocator's free pages given back once the service goes quiet (release_free_memory)
+libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_Storage_FileSystem", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_Memory", "Win32_System_Performance", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 
 # The release profile is the everyday build: full optimisation, incremental, so an edit rebuilds fast.
 # lto = false is cargo's ThinLTO across each crate's codegen units, kept for runtime: lto = "off" rebuilt a
@@ -50,10 +80,71 @@ codegen-units = 1
 [profile.iter]
 inherits = "release"
 lto = "off"
-debug-assertions = false
-overflow-checks = false
 
 [profile.iter.package.r-object]
+opt-level = 1
+
+[profile.iter.package.r-object-base]
+opt-level = 1
+
+[profile.iter.package.r-object-scene]
+opt-level = 1
+
+[profile.iter.package.r-object-playback]
+opt-level = 1
+
+[profile.iter.package.r-object-extract]
+opt-level = 1
+
+[profile.iter.package.r-object-calibrate-scenes]
+opt-level = 1
+
+[profile.iter.package.r-object-calibrate]
+opt-level = 1
+
+[profile.iter.package.r-object-draw]
+opt-level = 1
+
+[profile.iter.package.r-object-light]
+opt-level = 1
+
+[profile.iter.package.r-object-gui]
+opt-level = 1
+
+[profile.iter.package.r-object-effects]
+opt-level = 1
+
+[profile.iter.package.r-object-render]
+opt-level = 1
+
+[profile.iter.package.r-object-compare]
+opt-level = 1
+
+[profile.iter.package.r-object-cost]
+opt-level = 1
+
+[profile.iter.package.r-object-video]
+opt-level = 1
+
+[profile.iter.package.r-object-service]
+opt-level = 1
+
+[profile.iter.package.r-object-test-kit]
+opt-level = 1
+
+[profile.iter.package.r-object-tests-scene]
+opt-level = 1
+
+[profile.iter.package.r-object-tests-parts]
+opt-level = 1
+
+[profile.iter.package.r-object-tests-docs]
+opt-level = 1
+
+[profile.iter.package.r-object-tests-recorded]
+opt-level = 1
+
+[profile.iter.package.r-object-tests-render]
 opt-level = 1
 
 [profile.iter.package.r-object-mesh]
@@ -67,6 +158,18 @@ opt-level = 1
 
 [profile.iter.package.r-object-archive]
 opt-level = 1
+
+# rbx_dom_weak 4.2.0 with two changes: a copy of a document shares the instances neither has changed, and instances share
+# the values they have in common
+# (vendor/rbx_dom_weak/README.md)
+[patch.crates-io]
+rbx_dom_weak = { path = "vendor/rbx_dom_weak" }
+# (its table of names starts small: vendor/ustr/README.md)
+ustr = { path = "vendor/ustr" }
+# (it reserves no more memory than a chunk can fill: vendor/rbx_binary/README.md)
+rbx_binary = { path = "vendor/rbx_binary" }
+# (nor more than an instance's attributes fill: vendor/rbx_types/README.md)
+rbx_types = { path = "vendor/rbx_types" }
 
 # Slower whole-program build for distribution and benchmarks
 [profile.dist]
