@@ -24,7 +24,7 @@ fn swatch(table: &[Listed], name: &str) -> Pixel {
 fn keeps_its_maps(name: &str) {
 	// Isolate colour, relief, gloss and (where listed) metal in the old pack.
 	// The last draw has only this material's asset IDs available.
-	shows_maps_of(&MAPS_2022, name, false);
+	shows_maps_of(&MAPS_2022, name, false, [1.0, 0.0]);
 
 	// Change packs with both parts in view, then draw the restored document.
 	// Brick must change in the same frame in which the upper part keeps its colour.

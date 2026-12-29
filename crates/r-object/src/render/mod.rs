@@ -11843,7 +11843,8 @@ impl Renderer {
 				if normal.is_some() && materials::normal_flat_between_bytes(part.material, materials::shows_2022(&part.class, materials.use_2022)) {
 					material.flags |= TEX_PACK_NORMAL;
 				}
-				let [color, normal] = [color, normal].map(|map| map.as_deref().map(texels::material_key));
+				let color = color.map(|map| texels::color_key(&map, part.material, materials::shows_2022(&part.class, materials.use_2022)));
+				let normal = normal.as_deref().map(texels::material_key);
 				let mut maps = [color, normal, metalness, roughness, glow];
 				if textures.skip_color {
 					maps[0] = None;

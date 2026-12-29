@@ -525,6 +525,56 @@ pub fn material_key(uri: &str) -> String {
 	if asset { format!("{MATERIAL_PREFIX}{uri}") } else { uri.to_string() }
 }
 
+/// What [`older_key`] puts after [`MATERIAL_PREFIX`], before the two numbers, a `|` and the colour map's URI.
+const OLDER_PREFIX: &str = "r-object-older:";
+
+/// The texture key of a built-in material's colour map: where it shows its 2022 map in other colours without the 2022 materials
+/// ([`super::materials::older_colors`]) that map in those ([`in_older_colors`]).
+#[doc(hidden)]
+pub fn color_key(uri: &str, material: u32, use_2022: bool) -> String {
+	super::materials::older_colors(material, use_2022).map_or_else(|| material_key(uri), |numbers| older_key(uri, numbers))
+}
+
+/// [`material_key`] with [`in_older_colors`]'s two numbers.
+#[doc(hidden)]
+pub fn older_key(uri: &str, [share, more]: [f32; 2]) -> String {
+	material_key(uri).replacen(MATERIAL_PREFIX, &format!("{MATERIAL_PREFIX}{OLDER_PREFIX}{share},{more}|"), 1)
+}
+
+/// The two numbers of an [`older_key`] less its [`MATERIAL_PREFIX`], and the map's URI; of any other key none, and the key.
+#[doc(hidden)]
+pub fn older_map(key: &str) -> (Option<[f32; 2]>, &str) {
+	let read = || {
+		let (numbers, uri) = key.strip_prefix(OLDER_PREFIX)?.split_once('|')?;
+		let (share, more) = numbers.split_once(',')?;
+		Some((Some([share.parse().ok()?, more.parse().ok()?]), uri))
+	};
+	read().unwrap_or((None, key))
+}
+
+/// A material's colour map, its first level alone, so that every surface shows the first number x its stored colour today + the second.
+/// Today's is the texel x (1 - alpha + alpha x the part's colour), all as stored: the texel takes both numbers, and the alpha gives up
+/// what the second adds, which no part's colour tints (by the texel's mean over red, green and blue, as there is one alpha for them).
+#[doc(hidden)]
+pub fn in_older_colors(image: &r_object_image::Image, [share, more]: [f32; 2]) -> r_object_image::Image {
+	let roots = r_object_image::linear().map(f32::sqrt);
+	// (as uploaded again, sRGB, which its levels are made from)
+	let codes = roots.map(|root| {
+		let light = (share * root + more).clamp(0.0, 1.0).powi(2);
+		let code = if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 };
+		(code * 255.0 + 0.5) as u8
+	});
+	let mut image = r_object_image::to_rgba8(image);
+	image.levels.truncate(1);
+	for texel in image.levels.iter_mut().flat_map(|level| level.chunks_exact_mut(4)) {
+		let scaled = share * texel[..3].iter().map(|&code| roots[code as usize]).sum::<f32>() / 3.0;
+		let kept = if scaled + more > 0.0 { (scaled / (scaled + more)).min(1.0) } else { 1.0 };
+		texel[..3].iter_mut().for_each(|code| *code = codes[*code as usize]);
+		texel[3] = (texel[3] as f32 * kept + 0.5) as u8;
+	}
+	image
+}
+
 /// Whether a colour map's texels, by its key, are the square root of light ([`Colour::Material`]) and not sRGB.
 #[doc(hidden)]
 pub fn keeps_root_light(key: &str) -> bool {

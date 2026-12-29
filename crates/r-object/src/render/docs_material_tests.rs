@@ -313,38 +313,52 @@ fn built_in(name: &str, use_2022: bool, light: impl FnOnce(&mut Environment)) ->
 /// Metalness map's metal under a white sky.
 #[track_caller]
 fn shows_its_documented_maps(name: &str, use_2022: bool) {
-	shows_maps_of(if use_2022 { &MAPS_2022 } else { &MAPS_PRE_2022 }, name, use_2022);
+	shows_maps_of(if use_2022 { &MAPS_2022 } else { &MAPS_PRE_2022 }, name, use_2022, [1.0, 0.0]);
 }
 
 /// In a place without the 2022 materials, a part of a material that was terrain's alone before them (the guide lists it under
 /// "Pre-2022 Terrain" and not under "Pre-2022 Base") shows its 2022 maps, the only ones it has on parts. Roblox staff,
 /// https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or pre-2022 materials, you will receive new “parity” materials
 /// ensuring that materials that were formerly terrain-only are now available on parts. Note there are only 2022 versions of these".
-/// (Studio draws ten of them darker there, over the same relief: materials.rs MAPS_PRE2022.)
+/// (Ten of them have other colours there, over the same relief: [`shows_its_maps_in_older_colors`].)
 #[track_caller]
 fn shows_its_only_maps(name: &str) {
 	assert!(MAPS_PRE_2022.iter().all(|(listed, _)| *listed != name), "{name} has maps of its own before 2022");
-	shows_maps_of(&MAPS_2022, name, false);
+	shows_maps_of(&MAPS_2022, name, false, [1.0, 0.0]);
+}
+
+/// As [`shows_its_only_maps`], but the ColorMap in the colours recorded without the 2022 materials: the first number x the stored colour
+/// (the square root of light) + the second. Blocks in nine colours under ambient light alone, beside SmoothPlastic greys
+/// (studio-automation older-set-colours, 2026-12-29; materials.rs OLDER_COLORS).
+#[track_caller]
+fn shows_its_maps_in_older_colors(name: &str, recorded: [f32; 2]) {
+	assert!(MAPS_PRE_2022.iter().all(|(listed, _)| *listed != name), "{name} has maps of its own before 2022");
+	shows_maps_of(&MAPS_2022, name, false, recorded);
 }
 
 #[track_caller]
-fn shows_maps_of(table: &[Listed], name: &str, use_2022: bool) {
+fn shows_maps_of(table: &[Listed], name: &str, use_2022: bool, [share, more]: [f32; 2]) {
 	let (_, maps) = table.iter().find(|(listed, _)| *listed == name).expect("a row of the table");
 	// (Foil and Ice share a ColorMap before 2022)
 	let index = table.iter().position(|(_, other)| other[0] == maps[0]).unwrap();
 	let middle = |varied: Varied, light: fn(&mut Environment)| listed(varied).picture(&built_in(name, use_2022, light), 0.0).middle();
 	let compared = |varied: Varied, light: fn(&mut Environment)| (middle(Varied::Nothing, light)[1], middle(varied, light)[1]);
 
-	let [red, green, blue, _] = stand_in_color(index);
+	let [red, green, blue, _] = stand_in_color(index).map(|code| {
+		// (a part's colour is stored as the square root of light, an image as sRGB)
+		let root = r_object_image::linear()[code as usize].sqrt();
+		if (share, more) == (1.0, 0.0) { code } else { ((share * root + more) * 255.0).round() as u8 }
+	});
 	let mut plain = Place::new();
 	plain.block("SmoothPlastic", "", Vec3::ZERO, Vec3::new(4.0, 4.0, 1.0), [red, green, blue], 0.0);
 	let color = listed(Varied::Color).picture(&plain.scene(flat_light), 0.0).middle();
 	let untextured = painted([255; 3]);
-	assert!(color.iter().zip(untextured).any(|(color, white)| white - color > 40), "its stand-in {color:?} looks as no map does: {untextured:?}");
-	alike(&format!("{name}'s ColorMap {}", maps[0]), middle(Varied::Color, flat_light), color, 10);
+	assert!(color.iter().zip(untextured).any(|(color, white)| white.saturating_sub(*color) > 40), "its stand-in {color:?} looks as no map does: {untextured:?}");
+	alike(&format!("{name}'s ColorMap {}", maps[0]), middle(Varied::Color, flat_light), color, if share < 1.0 { 3 } else { 10 });
 
 	let (upright, leaning) = compared(Varied::Normal, high_sun);
-	assert!(leaning > upright + 5, "{name}'s Normal {}: {leaning} leaning to the sun, {upright} flat", maps[1]);
+	// (a darker map sends less of the sun back)
+	assert!(leaning as f32 > upright as f32 + 5.0 * share, "{name}'s Normal {}: {leaning} leaning to the sun, {upright} flat", maps[1]);
 	if !maps[2].is_empty() && maps[2] != maps[0] {
 		let (dull, metal) = compared(Varied::Metalness, white_sky);
 		assert!(metal > dull + 20, "{name}'s Metalness {}: {metal} as metal, {dull} as none", maps[2]);
@@ -2371,8 +2385,8 @@ fn a_pre_2022_wood_planks_part_shows_its_documented_maps() {
 
 /// Material.Asphalt (pre-2022 materials).
 #[test]
-fn a_pre_2022_asphalt_part_shows_its_2022_maps() {
-	shows_its_only_maps("Asphalt");
+fn a_pre_2022_asphalt_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Asphalt", [0.512, -0.002]);
 }
 
 /// Material.Basalt (pre-2022 materials): the guide lists no maps of its own for it, and Roblox staff wrote that the formerly terrain-only
@@ -2432,56 +2446,56 @@ fn a_pre_2022_glacier_part_shows_its_2022_maps() {
 
 /// Material.Ground (pre-2022 materials).
 #[test]
-fn a_pre_2022_ground_part_shows_its_2022_maps() {
-	shows_its_only_maps("Ground");
+fn a_pre_2022_ground_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Ground", [0.681, -0.005]);
 }
 
 /// Material.LeafyGrass (pre-2022 materials).
 #[test]
-fn a_pre_2022_leafy_grass_part_shows_its_2022_maps() {
-	shows_its_only_maps("LeafyGrass");
+fn a_pre_2022_leafy_grass_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("LeafyGrass", [0.618, 0.012]);
 }
 
 /// Material.Limestone (pre-2022 materials).
 #[test]
-fn a_pre_2022_limestone_part_shows_its_2022_maps() {
-	shows_its_only_maps("Limestone");
+fn a_pre_2022_limestone_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Limestone", [0.937, 0.0]);
 }
 
 /// Material.Mud (pre-2022 materials).
 #[test]
-fn a_pre_2022_mud_part_shows_its_2022_maps() {
-	shows_its_only_maps("Mud");
+fn a_pre_2022_mud_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Mud", [0.655, -0.002]);
 }
 
 /// Material.Pavement (pre-2022 materials).
 #[test]
-fn a_pre_2022_pavement_part_shows_its_2022_maps() {
-	shows_its_only_maps("Pavement");
+fn a_pre_2022_pavement_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Pavement", [0.615, 0.01]);
 }
 
 /// Material.Rock (pre-2022 materials).
 #[test]
-fn a_pre_2022_rock_part_shows_its_2022_maps() {
-	shows_its_only_maps("Rock");
+fn a_pre_2022_rock_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Rock", [0.705, 0.001]);
 }
 
 /// Material.Salt (pre-2022 materials).
 #[test]
-fn a_pre_2022_salt_part_shows_its_2022_maps() {
-	shows_its_only_maps("Salt");
+fn a_pre_2022_salt_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Salt", [0.873, -0.003]);
 }
 
 /// Material.Sandstone (pre-2022 materials).
 #[test]
-fn a_pre_2022_sandstone_part_shows_its_2022_maps() {
-	shows_its_only_maps("Sandstone");
+fn a_pre_2022_sandstone_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Sandstone", [0.71, -0.006]);
 }
 
 /// Material.Snow (pre-2022 materials).
 #[test]
-fn a_pre_2022_snow_part_shows_its_2022_maps() {
-	shows_its_only_maps("Snow");
+fn a_pre_2022_snow_part_shows_its_2022_maps_in_older_colours() {
+	shows_its_maps_in_older_colors("Snow", [0.905, -0.007]);
 }
 
 /// The shades across a 4 x 4 stud MeshPart of `name` facing the camera, `seconds` into play, its UVs laid out over the whole 0:1

@@ -441,6 +441,40 @@
 		}
 	}
 
+	/// A map in its older colours shows on a part of any colour what it did, x the first number + the second, as stored (what mesh.wgsl
+	/// makes of a texel, its alpha and the part's colour), and is fetched as the map it is made of.
+	#[test]
+	fn a_map_in_older_colours_shows_a_share_of_its_own() {
+		let uri = "rbxassetid://7373741";
+		let roots = r_object_image::linear().map(f32::sqrt);
+		let texels = [[200, 200, 200, 255], [120, 120, 120, 200], [90, 90, 90, 60], [160, 160, 160, 0], [230, 226, 220, 230]];
+		for numbers in [[0.6, 0.02], [0.7, -0.004], [1.0, 0.0]] {
+			let key = older_key(uri, numbers);
+			assert!(keeps_root_light(&raw_key(&key)));
+			assert_eq!(super::super::downloads::key_source(&raw_key(&key)), uri);
+			assert_eq!(older_map(key.strip_prefix(MATERIAL_PREFIX).unwrap()), (Some(numbers), uri));
+			let image = r_object_image::Image::from_rgba8(5, 1, texels.concat());
+			let made = in_older_colors(&image, numbers);
+			for (texel, made) in texels.iter().zip(made.levels[0].chunks_exact(4)) {
+				for part in [0.0, 0.3, 0.7, 1.0] {
+					let shown = |texel: &[u8], channel: usize| {
+						let alpha = texel[3] as f32 / 255.0;
+						roots[texel[channel] as usize] * (1.0 - alpha + alpha * part)
+					};
+					for channel in 0..3 {
+						let (today, older) = (shown(texel, channel), shown(made, channel));
+						let expected = (numbers[0] * today + numbers[1]).max(0.0);
+						assert!((older - expected).abs() < 0.008, "{texel:?} on a part of {part} at {numbers:?}: {older}, not {expected}");
+					}
+				}
+			}
+		}
+		assert_eq!((older_map(uri), older_map("r-object-older:x|y")), ((None, uri), (None, "r-object-older:x|y")));
+		// (only what a place without the 2022 materials draws of the materials that have one)
+		assert_eq!([color_key(uri, 1376, true), color_key(uri, 848, false)], [material_key(uri), material_key(uri)]);
+		assert_ne!(color_key(uri, 1376, false), material_key(uri));
+	}
+
 	/// CrackedLava's glow is made of its colour and its roughness map. Its evenly coloured places by the light and the roughness of their texels, and
 	/// the mask Roblox's glow on them comes to: what a grey plate 129 studs away keeps of its light as the ambient light falls, by the part's colour,
 	/// the texels' light and materials::LAVA_EMISSION, the mean of two takes 0.014 apart at most (studio-automation

@@ -13,7 +13,7 @@ fn prune_downloads_enabled() -> bool {
 	std::env::var("R_OBJECT_PRUNE_DOWNLOADS").as_deref() != Ok("0")
 }
 
-/// The asset a texture key draws: an EmissiveMask's ([`mask_key`]), a material's colour map's ([`material_key`]), a Decal's, Texture's
+/// The asset a texture key draws: an EmissiveMask's ([`mask_key`]), a material's colour map's ([`material_key`], [`super::texels::older_key`]), a Decal's, Texture's
 /// or mesh's image's ([`image_key`]), a material's roughness map's ([`rough_key`], which reads the normal and the metalness map too) or a Pixelated
 /// map's ([`raw_key`]), CrackedLava's colour map for its glow ([`super::texels::lava_key`], which reads the roughness map too), else the
 /// key itself.
@@ -26,7 +26,8 @@ pub fn key_source(key: &str) -> &str {
 	if let Some((color, _)) = super::texels::lava_maps(key) {
 		return color;
 	}
-	[super::texels::MASK_PREFIX, super::texels::MATERIAL_PREFIX, super::texels::IMAGE_PREFIX].into_iter().find_map(|prefix| key.strip_prefix(prefix)).unwrap_or(key)
+	let key = [super::texels::MASK_PREFIX, super::texels::MATERIAL_PREFIX, super::texels::IMAGE_PREFIX].into_iter().find_map(|prefix| key.strip_prefix(prefix)).unwrap_or(key);
+	super::texels::older_map(key).1
 }
 
 /// Whether the program supplied any of what the texture of `key` is made from: its [`key_source`], or the normal map whose lost

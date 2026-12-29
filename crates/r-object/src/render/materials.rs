@@ -541,12 +541,12 @@ const MAPS_2022: [(u32, Maps); 39] = [
 /// announcement of the 2022 materials says "there are only 2022 versions of these" (https://devforum.roblox.com/t/1786221).
 ///
 /// Of those, CrackedLava and Glacier do. In Studio 0.751 Asphalt, Ground, LeafyGrass, Limestone, Mud, Pavement, Rock, Salt, Sandstone and Snow
-/// keep the 2022 map's scale, layout and relief, but have darker colours of their own, as Basalt has ([`BASALT_PRE2022_COLOR`]); no published
-/// asset id names them. Each recorded top was held against every one of the 4,096 starts a part can have ([`TEXTURE_STARTS`]): it
+/// keep the 2022 map's scale, layout and relief, but have darker colours of their own ([`OLDER_COLORS`]), as Basalt has ([`BASALT_PRE2022_COLOR`]);
+/// no published asset id names them. Each recorded top was held against every one of the 4,096 starts a part can have ([`TEXTURE_STARTS`]): it
 /// follows the 2022 colour map by 0.60 to 0.91 (correlation; 0.60 to 0.93 in recordings with the 2022 materials), LeafyGrass by 0.24, Asphalt by -0.73,
 /// its light and dark swapped. The guide's "Pre-2022 Terrain" maps (scene::terrain::old_materials) reach 0.21 at most, which is
 /// chance, and drawn on parts they pass none of the 20 recorded cases: at 8 studs a tile or at the terrain's sizes, over the 2022 relief, or in the
-/// terrain's colour rule. One share of the 2022 colours for all ten doesn't fit either (a recorded top is 6 % darker in Limestone, 48 % in Asphalt).
+/// terrain's colour rule. One share of the 2022 colours for all ten doesn't fit either.
 const MAPS_PRE2022: [(u32, Maps); 18] = [
 	(512, [Some("7547190453"), Some("7547190548"), Some("7547190619"), Some("7547303147")]), // Wood
 	(528, [Some("7547301709"), Some("7547188159"), Some("7547188891"), Some("7547332869")]), // WoodPlanks
@@ -781,6 +781,31 @@ pub fn own_color(material: u32, use_2022: bool) -> [f32; 2] {
 	if material == 788 && !use_2022 { BASALT_PRE2022_COLOR } else { [0.0, 1.0] }
 }
 
+/// The materials that show their 2022 map in colours of their own in a place without the 2022 materials ([`MAPS_PRE2022`]): the first number x
+/// what a surface shows with them, as stored (the texel tinted by the part's colour, the square root of light), + the second. Measured from the average colour of
+/// flat tops 16 studs a side under ambient light alone, beside SmoothPlastic greys, alike in a place whose MaterialService has
+/// Use2022Materials off and in one saved without a MaterialService (studio-automation older-set-colours, 2026-12-29, two takes each):
+/// fitted on parts of grey 0, 80, 160 and 255, and within 0.9 of 255 (rms) on parts of grey 40, 120 and 200, (200, 90, 60) and (60, 110, 190),
+/// where the 2022 colours were 7 to 50 off. The fine pattern is the 2022 map's: close in most, but Asphalt's own has its light and dark
+/// swapped and LeafyGrass's is another.
+const OLDER_COLORS: [(u32, [f32; 2]); 10] = [
+	(820, [0.937, 0.0]), // Limestone
+	(836, [0.615, 0.01]), // Pavement
+	(896, [0.705, 0.001]), // Rock
+	(912, [0.71, -0.006]), // Sandstone
+	(1284, [0.618, 0.012]), // LeafyGrass
+	(1328, [0.905, -0.007]), // Snow
+	(1344, [0.655, -0.002]), // Mud
+	(1360, [0.681, -0.005]), // Ground
+	(1376, [0.512, -0.002]), // Asphalt
+	(1392, [0.873, -0.003]), // Salt
+];
+
+/// How a built-in material shows its 2022 map without the 2022 materials, where that isn't as with them ([`OLDER_COLORS`]).
+pub fn older_colors(material: u32, use_2022: bool) -> Option<[f32; 2]> {
+	OLDER_COLORS.iter().find(|(older, _)| !use_2022 && *older == material).map(|(_, numbers)| *numbers)
+}
+
 /// The part colour's level: [`SKIPPED_COLOR_LEVEL`] where a material is drawn without its colour map
 /// ([`BuiltInTextures::skip_color`], 2022 DiamondPlate), else 1.
 pub fn color_level(material: u32, use_2022: bool) -> f32 {
@@ -813,7 +838,7 @@ pub fn shows_2022(class: &str, use_2022: bool) -> bool {
 }
 
 /// The textures a built-in material shows in a place with or without the 2022 materials. One without maps of its own before
-/// them shows the same in both ([`MAPS_PRE2022`]), but for Basalt's colour ([`own_color`]).
+/// them shows the same in both ([`MAPS_PRE2022`]), but for its colours ([`older_colors`], Basalt's [`own_color`]).
 pub fn built_in_textures(material: u32, use_2022: bool) -> Option<BuiltInTextures> {
 	if use_2022 || !MAPS_PRE2022.iter().any(|(value, _)| *value == material) {
 		MAPS_2022.iter().any(|(value, _)| *value == material).then(|| {
@@ -1012,10 +1037,11 @@ mod tests {
 		assert!(TEXTURES_PRE2022.iter().all(|(_, textures)| textures.maps.iter().any(Option::is_some)));
 		let brick = built_in_textures(848, false).unwrap();
 		assert_eq!((brick.maps[0], brick.studs_per_tile, brick.wang, brick.random_offset), (Some("7546648254"), 8.0, true, true));
-		// the newer materials look the same in both generations, and the ones that were terrain's alone; Basalt but for its colour
+		// the newer materials look the same in both generations, and the ones that were terrain's alone, but for their colours
 		for material in [2306, 804, 820, 836, 896, 912, 1284, 1328, 1344, 1360, 1376, 1392, 1552] {
 			assert_eq!(built_in_textures(material, false), built_in_textures(material, true), "{material}");
 			assert_eq!(own_color(material, false), [0.0, 1.0], "{material}");
+			assert_eq!((older_colors(material, true), older_colors(material, false).is_some()), (None, ![2306, 804, 1552].contains(&material)), "{material}");
 		}
 		assert_eq!(built_in_textures(788, false), built_in_textures(788, true).map(|basalt| BuiltInTextures { skip_color: true, ..basalt }));
 		assert_eq!(own_color(788, true), [0.0, 1.0]);

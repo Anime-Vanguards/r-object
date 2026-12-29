@@ -27,6 +27,7 @@ impl super::super::Renderer {
 			return self.rough_levels(normal, rough_metalness(uri), roughness, self.gpu.supports_bc() && !raw, is_appearance_rough(uri));
 		}
 		let (material, uri) = uri.strip_prefix(MATERIAL_PREFIX).map_or((false, uri), |rest| (true, rest));
+		let (older, uri) = if material { older_map(uri) } else { (None, uri) };
 		let (image, uri) = uri.strip_prefix(IMAGE_PREFIX).map_or((false, uri), |rest| (true, rest));
 		let fetched = self.assets.fetch(uri).map_err(|error| anyhow::anyhow!("{error}"))?;
 		let colour = match r_object_assets::ContentId::parse(uri) {
@@ -35,6 +36,10 @@ impl super::super::Renderer {
 			Ok(r_object_assets::ContentId::Asset { .. }) => Colour::Asset,
 			_ => Colour::ImageFile,
 		};
+		if let Some(numbers) = older {
+			let map = r_object_image::Origin::of(fetched.downloaded()).decode(&fetched.bytes).map_err(|error| anyhow::anyhow!("{uri}: {error}"))?;
+			return Ok(Made { image: self.chain(in_older_colors(&map, numbers), usage, colour, raw), lasting: true });
+		}
 		Ok(Made { image: self.upload_levels(uri, &fetched, usage, colour, raw)?, lasting: true })
 	}
 
