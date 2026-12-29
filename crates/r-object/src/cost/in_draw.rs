@@ -22,7 +22,7 @@ pub struct Occluder {
 	#[doc(hidden)]
 	pub size: Vec3,
 	#[doc(hidden)]
-	pub triangles: Vec<[Vec3; 3]>,
+	pub triangles: std::sync::Arc<Vec<[Vec3; 3]>>,
 	/// A mesh's distinct vertex positions (None: a part's own shape, which any size occludes).
 	#[doc(hidden)]
 	pub positions: Option<u32>,
@@ -115,7 +115,7 @@ pub fn part_occluder(part: &Part, meshes: &Meshes) -> Option<Occluder> {
 	}
 	let (triangles, detail) = occluder_shape(part, meshes).ok()?;
 	let (positions, detail) = detail.unzip();
-	Some(Occluder { bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, triangles, positions, detail, path: part.path.clone(), mesh: None })
+	Some(Occluder { bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, triangles: triangles.into(), positions, detail, path: part.path.clone(), mesh: None })
 }
 
 /// [`occluding`] for testing `boxes` alone ([`Culler::visible`]), each occluder with the box its triangles lie in: only the

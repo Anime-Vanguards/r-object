@@ -116,28 +116,108 @@ impl LightVolume {
 	}
 }
 
-/// Rasterizes a world-space triangle into a `width` x `height` raster, calling `pixel` with each
-/// covered pixel's index where it lies in front of `depth` (reversed infinite Z, as the renderer's).
-fn raster(view: &glam::Mat4, triangle: [Vec3; 3], width: u32, height: u32, depth: &[f32], pixel: &mut impl FnMut(usize)) {
-	let clip: Vec<Vec4> = triangle.iter().map(|corner| *view * corner.extend(1.0)).collect();
+/// A screen triangle: its corners (pixel x and y, depth) and twice its area.
+struct Flat {
+	a: Vec3,
+	b: Vec3,
+	c: Vec3,
+	area: f32,
+}
+
+/// The pixels tested at once ([`Flat::covers`]).
+const LANES: usize = 8;
+
+impl Flat {
+	/// Whether the triangle covers the pixel at `x` of the row at `py`, in front of `depth`.
+	fn covers_one(&self, x: i64, py: f32, depth: f32) -> bool {
+		let (a, b, c) = (self.a, self.b, self.c);
+		let px = x as f32 + 0.5 + 0.71e-4;
+		let w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / self.area;
+		let w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / self.area;
+		let w2 = 1.0 - w0 - w1;
+		if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+			return false;
+		}
+		w0 * a.z + w1 * b.z + w2 * c.z >= depth
+	}
+
+	/// The covered ones of a row's pixels `x0..=x1` in front of `depths` (the whole row's), told to `pixels` as a first
+	/// pixel and a bit for each of the [`LANES`] from it.
+	fn covers(&self, (x0, x1): (i64, i64), py: f32, depths: &[f32], pixels: &mut impl FnMut(usize, u32)) {
+		let mut x = x0;
+		#[cfg(target_arch = "x86_64")]
+		if std::arch::is_x86_feature_detected!("avx2") {
+			// SAFETY: the processor has AVX2
+			x = unsafe { self.covers_avx2((x0, x1), py, depths, pixels) };
+		}
+		while x <= x1 {
+			if self.covers_one(x, py, depths[x as usize]) {
+				pixels(x as usize, 1);
+			}
+			x += 1;
+		}
+	}
+
+	/// [`Self::covers`] with [`Self::covers_one`]'s operations in their order, as far as the row has eight pixels to
+	/// read: the first pixel left.
+	#[cfg(target_arch = "x86_64")]
+	#[target_feature(enable = "avx2")]
+	fn covers_avx2(&self, (x0, x1): (i64, i64), py: f32, depths: &[f32], pixels: &mut impl FnMut(usize, u32)) -> i64 {
+		use std::arch::x86_64::*;
+		let all = |value: f32| _mm256_set1_ps(value);
+		let (a, b, c, area) = (self.a, self.b, self.c, all(self.area));
+		let mut x = x0;
+		while x <= x1 {
+			let Some(depth) = depths[x as usize..].first_chunk::<LANES>() else { break };
+			// SAFETY: eight numbers
+			let depth = unsafe { _mm256_loadu_ps(depth.as_ptr()) };
+			let whole = _mm256_add_epi32(_mm256_set1_epi32(x as i32), _mm256_setr_epi32(0, 1, 2, 3, 4, 5, 6, 7));
+			let px = _mm256_add_ps(_mm256_add_ps(_mm256_cvtepi32_ps(whole), all(0.5)), all(0.71e-4));
+			let (ax, bx, cx) = (_mm256_sub_ps(all(a.x), px), _mm256_sub_ps(all(b.x), px), _mm256_sub_ps(all(c.x), px));
+			let (ay, by, cy) = (all(a.y - py), all(b.y - py), all(c.y - py));
+			let w0 = _mm256_div_ps(_mm256_sub_ps(_mm256_mul_ps(bx, cy), _mm256_mul_ps(by, cx)), area);
+			let w1 = _mm256_div_ps(_mm256_sub_ps(_mm256_mul_ps(cx, ay), _mm256_mul_ps(cy, ax)), area);
+			let w2 = _mm256_sub_ps(_mm256_sub_ps(all(1.0), w0), w1);
+			let zero = _mm256_setzero_ps();
+			let out = _mm256_or_ps(_mm256_or_ps(_mm256_cmp_ps::<_CMP_LT_OQ>(w0, zero), _mm256_cmp_ps::<_CMP_LT_OQ>(w1, zero)), _mm256_cmp_ps::<_CMP_LT_OQ>(w2, zero));
+			let z = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(w0, all(a.z)), _mm256_mul_ps(w1, all(b.z))), _mm256_mul_ps(w2, all(c.z)));
+			let covered = _mm256_andnot_ps(out, _mm256_cmp_ps::<_CMP_GE_OQ>(z, depth));
+			let left = (x1 - x + 1).min(LANES as i64) as u32;
+			let bits = _mm256_movemask_ps(covered) as u32 & ((1 << left) - 1);
+			if bits != 0 {
+				pixels(x as usize, bits);
+			}
+			x += LANES as i64;
+		}
+		x
+	}
+}
+
+/// Rasterizes a world-space triangle into a `width` x `height` raster, calling `pixels` with the covered pixels that lie
+/// in front of `depth` (reversed infinite Z, as the renderer's): the index of the first of eight, and a bit for each.
+fn raster(view: &glam::Mat4, triangle: [Vec3; 3], width: u32, height: u32, depth: &[f32], pixels: &mut impl FnMut(usize, u32)) {
+	let clip = triangle.map(|corner| *view * corner.extend(1.0));
 	// clip against the near side (w above a hair), then fan the polygon
 	const NEAR: f32 = 1e-3;
-	let mut polygon: Vec<Vec4> = Vec::with_capacity(4);
+	let mut polygon = [Vec4::ZERO; 4];
+	let mut corners = 0;
 	for index in 0..3 {
 		let (a, b) = (clip[index], clip[(index + 1) % 3]);
 		if a.w >= NEAR {
-			polygon.push(a);
+			polygon[corners] = a;
+			corners += 1;
 		}
 		if (a.w >= NEAR) != (b.w >= NEAR) {
 			let t = (NEAR - a.w) / (b.w - a.w);
-			polygon.push(a + (b - a) * t);
+			polygon[corners] = a + (b - a) * t;
+			corners += 1;
 		}
 	}
-	if polygon.len() < 3 {
+	if corners < 3 {
 		return;
 	}
-	let screen: Vec<Vec3> = polygon.iter().map(|c| Vec3::new((c.x / c.w * 0.5 + 0.5) * width as f32, (0.5 - c.y / c.w * 0.5) * height as f32, c.z / c.w)).collect();
-	for fan in 1..screen.len() - 1 {
+	let screen = polygon.map(|c| Vec3::new((c.x / c.w * 0.5 + 0.5) * width as f32, (0.5 - c.y / c.w * 0.5) * height as f32, c.z / c.w));
+	for fan in 1..corners - 1 {
 		let [a, b, c] = [screen[0], screen[fan], screen[fan + 1]];
 		let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
 		if area.abs() < 1e-9 {
@@ -147,32 +227,224 @@ fn raster(view: &glam::Mat4, triangle: [Vec3; 3], width: u32, height: u32, depth
 		let x1 = (a.x.max(b.x).max(c.x).ceil() as i64).min(width as i64 - 1);
 		let y0 = a.y.min(b.y).min(c.y).floor().max(0.0) as i64;
 		let y1 = (a.y.max(b.y).max(c.y).ceil() as i64).min(height as i64 - 1);
+		if x0 > x1 {
+			continue;
+		}
+		let flat = Flat { a, b, c, area };
 		// samples a hair off the pixel centre, so a pixel on the edge two triangles share counts once
 		for y in y0..=y1 {
 			let py = y as f32 + 0.5 + 1.37e-4;
-			for x in x0..=x1 {
-				let px = x as f32 + 0.5 + 0.71e-4;
-				let w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
-				let w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
-				let w2 = 1.0 - w0 - w1;
-				if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-					continue;
-				}
-				let z = w0 * a.z + w1 * b.z + w2 * c.z;
-				let index = y as usize * width as usize + x as usize;
-				if z >= depth[index] {
-					pixel(index);
-				}
-			}
+			let row = y as usize * width as usize;
+			flat.covers((x0, x1), py, &depth[row..row + width as usize], &mut |x, bits| pixels(row + x, bits));
 		}
 	}
 }
 
-/// A view's pixel work from its layers (`camera` as drawn).
-pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &Camera, layers: &Layers, quality: &Quality, sun_shadows: bool) -> ViewPixels {
+/// A light's row can be passed over: no point the row shows is within the light's range. The points of a row lie in one
+/// plane through the eye, `normal` its (not unit) normal.
+fn row_misses(light: &LightVolume, eye: Vec3, normal: Vec3) -> bool {
+	let to = light.position - eye;
+	// (the points are rounded: a thousandth of the distances they are made of is far more than that)
+	let slack = 1e-3 * (to.length() + light.range) + 1e-5 * eye.length();
+	to.dot(normal).abs() > (light.range + slack) * normal.length()
+}
+
+/// `step` added `times` times to nothing, one after the other: the same bits as the loop, in a few steps. While the sum
+/// stays under the next power of two, each addition of the same step is rounded to the same step, after the first.
+fn added(step: f64, times: u64) -> f64 {
+	let mut sum = 0.0f64;
+	if step == 0.0 {
+		return sum;
+	}
+	let mut left = times;
+	while left > 0 {
+		if left >= 8 && sum.is_normal() {
+			let first = sum + step;
+			let second = first + step;
+			let taken = second - first;
+			let end = f64::from_bits((sum.to_bits() | ((1 << 52) - 1)) + 1);
+			if second < end && taken > 0.0 {
+				// (whole steps that stay under `end`, one fewer for the division's rounding)
+				let whole = (((end - second) / taken) as u64).saturating_sub(1).min(left - 2);
+				sum = second + taken * whole as f64;
+				left -= 2 + whole;
+				continue;
+			}
+		}
+		sum += step;
+		left -= 1;
+	}
+	sum
+}
+
+/// Where a view's pixels lie: a pixel's point is `eye + right * (across[x] * d) + up * (rise * d) + look * d`, `d` its
+/// distance and `rise` its row's.
+struct Rays {
+	eye: Vec3,
+	right: Vec3,
+	up: Vec3,
+	look: Vec3,
+	near: f32,
+	across: Vec<f32>,
+}
+
+impl Rays {
+	fn point(&self, x: usize, rise: f32, depth: f32) -> Vec3 {
+		let distance = self.near / depth;
+		self.eye + self.right * (self.across[x] * distance) + self.up * (rise * distance) + self.look * distance
+	}
+
+	/// For each pixel of a row that an opaque part is at (`shown` not 0), how many of the lights hold it, and for each
+	/// light the pixels it holds.
+	fn lights(&self, rise: f32, depth: &[f32], shown: &[u32], lights: &[(usize, &LightVolume)], reached: &mut [u32], held: &mut [u64]) {
+		reached.fill(0);
+		#[cfg(target_arch = "x86_64")]
+		let from = if std::arch::is_x86_feature_detected!("avx2") {
+			// SAFETY: the processor has AVX2
+			unsafe { self.lights_avx2(rise, depth, shown, lights, reached, held) }
+		} else {
+			0
+		};
+		#[cfg(not(target_arch = "x86_64"))]
+		let from = 0;
+		for x in from..depth.len() {
+			if shown[x] == 0 {
+				continue;
+			}
+			let point = self.point(x, rise, depth[x]);
+			for (slot, light) in lights {
+				if light.holds(point) {
+					reached[x] += 1;
+					held[*slot] += 1;
+				}
+			}
+		}
+	}
+
+	/// [`Self::lights`] eight pixels at a time, the same operations in the same order: the pixels done.
+	#[cfg(target_arch = "x86_64")]
+	#[target_feature(enable = "avx2")]
+	fn lights_avx2(&self, rise: f32, depth: &[f32], shown: &[u32], lights: &[(usize, &LightVolume)], reached: &mut [u32], held: &mut [u64]) -> usize {
+		use std::arch::x86_64::*;
+		let whole = depth.len() / 8;
+		let (depths, showns, acrosses, reacheds) = (depth.as_chunks::<8>().0, shown.as_chunks::<8>().0, self.across.as_chunks::<8>().0, reached.as_chunks_mut::<8>().0);
+		for (((depth, shown), across), reached) in depths.iter().zip(showns).zip(acrosses).zip(reacheds) {
+			// SAFETY: each is eight numbers
+			let (depth, shown, across) = unsafe { (_mm256_loadu_ps(depth.as_ptr()), _mm256_loadu_si256(shown.as_ptr().cast()), _mm256_loadu_ps(across.as_ptr())) };
+			let hidden = _mm256_castsi256_ps(_mm256_cmpeq_epi32(shown, _mm256_setzero_si256()));
+			if _mm256_movemask_ps(hidden) == 0xff {
+				continue;
+			}
+			let distance = _mm256_div_ps(_mm256_set1_ps(self.near), depth);
+			let (a, b) = (_mm256_mul_ps(across, distance), _mm256_mul_ps(_mm256_set1_ps(rise), distance));
+			let axis = |eye: f32, right: f32, up: f32, look: f32| {
+				let point = _mm256_add_ps(_mm256_set1_ps(eye), _mm256_mul_ps(_mm256_set1_ps(right), a));
+				let point = _mm256_add_ps(point, _mm256_mul_ps(_mm256_set1_ps(up), b));
+				_mm256_add_ps(point, _mm256_mul_ps(_mm256_set1_ps(look), distance))
+			};
+			let x = axis(self.eye.x, self.right.x, self.up.x, self.look.x);
+			let y = axis(self.eye.y, self.right.y, self.up.y, self.look.y);
+			let z = axis(self.eye.z, self.right.z, self.up.z, self.look.z);
+			let mut count = _mm256_setzero_si256();
+			for (slot, light) in lights {
+				let to = [_mm256_sub_ps(x, _mm256_set1_ps(light.position.x)), _mm256_sub_ps(y, _mm256_set1_ps(light.position.y)), _mm256_sub_ps(z, _mm256_set1_ps(light.position.z))];
+				let dot = |by: [__m256; 3]| _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(to[0], by[0]), _mm256_mul_ps(to[1], by[1])), _mm256_mul_ps(to[2], by[2]));
+				let distance = dot(to);
+				// (out of range as `holds` has it: a distance that is no number is not greater)
+				let out = _mm256_or_ps(hidden, _mm256_cmp_ps::<_CMP_GT_OQ>(distance, _mm256_set1_ps(light.range * light.range)));
+				if _mm256_movemask_ps(out) == 0xff {
+					continue;
+				}
+				let inside = match light.cone {
+					None => _mm256_castsi256_ps(_mm256_set1_epi32(-1)),
+					Some((direction, cos)) => {
+						let along = dot([_mm256_set1_ps(direction.x), _mm256_set1_ps(direction.y), _mm256_set1_ps(direction.z)]);
+						let at_it = _mm256_cmp_ps::<_CMP_LT_OQ>(distance, _mm256_set1_ps(1e-6));
+						_mm256_or_ps(at_it, _mm256_cmp_ps::<_CMP_GE_OQ>(along, _mm256_mul_ps(_mm256_set1_ps(cos), _mm256_sqrt_ps(distance))))
+					}
+				};
+				let holds = _mm256_andnot_ps(out, inside);
+				held[*slot] += u64::from(_mm256_movemask_ps(holds).count_ones());
+				count = _mm256_sub_epi32(count, _mm256_castps_si256(holds));
+			}
+			// SAFETY: eight numbers
+			unsafe { _mm256_storeu_si256(reached.as_mut_ptr().cast(), count) };
+		}
+		whole * 8
+	}
+}
+
+/// What lies in front at a view's pixels: how many of them are sky, each part's pixels and light evaluations, and each
+/// light's pixels.
+#[derive(Debug, Default, PartialEq)]
+struct Opaque {
+	sky: u64,
+	parts: Vec<(u64, u64)>,
+	lights: Vec<u64>,
+}
+
+/// Counts a view's opaque pixels, telling `row` each row's parts (index + 1, 0: the sky) and light counts.
+fn opaque_pixels(layers: &Layers, lights: &[LightVolume], rays: &Rays, rise_of: impl Fn(usize) -> f32, mut row: impl FnMut(usize, &[u32], &[u32])) -> Opaque {
+	let width = (layers.width as usize).max(1);
+	let mut out = Opaque { lights: vec![0; lights.len()], ..Default::default() };
+	let (mut shown, mut reached, mut near) = (vec![0u32; width], vec![0u32; width], Vec::with_capacity(lights.len()));
+	for (y, (parts, depth)) in layers.opaque.chunks(width).zip(layers.depth.chunks(width)).enumerate() {
+		// (a depth so small that its point is out of all bounds, or none at all, is left to each light)
+		let (mut any, mut odd) = (0, false);
+		for ((shown, &part), &depth) in shown.iter_mut().zip(parts).zip(depth) {
+			*shown = if depth <= 0.0 { 0 } else { part };
+			any |= *shown;
+			odd |= *shown != 0 && (depth < 1e-30 || depth.is_nan());
+		}
+		let (shown, reached) = (&shown[..parts.len()], &mut reached[..parts.len()]);
+		let rise = rise_of(y);
+		near.clear();
+		if any != 0 {
+			let normal = (rays.up * rise + rays.look).cross(rays.right);
+			near.extend(lights.iter().enumerate().filter(|(_, light)| odd || !row_misses(light, rays.eye, normal)));
+		}
+		if near.is_empty() {
+			reached.fill(0);
+		} else {
+			rays.lights(rise, depth, shown, &near, reached, &mut out.lights);
+		}
+		// runs of one part
+		let mut start = 0;
+		while start < shown.len() {
+			let part = shown[start];
+			let end = shown[start..].iter().position(|&other| other != part).map_or(shown.len(), |run| start + run);
+			if part == 0 {
+				out.sky += (end - start) as u64;
+			} else {
+				if out.parts.len() < part as usize {
+					out.parts.resize(part as usize, (0, 0));
+				}
+				let sums = &mut out.parts[part as usize - 1];
+				sums.0 += (end - start) as u64;
+				if !near.is_empty() {
+					sums.1 += reached[start..end].iter().map(|&count| u64::from(count)).sum::<u64>();
+				}
+			}
+			start = end;
+		}
+		row(y, shown, reached);
+	}
+	out
+}
+
+/// A view's pixel work from its layers (`camera` as drawn). `maps`: also what each pixel has ([`ViewPixels::layers`],
+/// `lights`, `cost` and `opaque`), for the heat images; without them those stay empty.
+#[allow(clippy::too_many_arguments)]
+pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &Camera, layers: &Layers, quality: &Quality, sun_shadows: bool, maps: bool) -> ViewPixels {
 	let (width, height) = (layers.width, layers.height);
 	let count = width as usize * height as usize;
-	let mut out = ViewPixels { width, height, layers: layers.blended.clone(), lights: vec![0; count], cost: vec![0.0; count], opaque: layers.opaque.clone(), ..Default::default() };
+	let mut out = ViewPixels { width, height, ..Default::default() };
+	if maps {
+		out.layers = layers.blended.clone();
+		out.lights = vec![0; count];
+		out.cost = vec![0.0; count];
+		out.opaque = layers.opaque.clone();
+	}
 	let per_pixel = 1.0 / count.max(1) as f64;
 	let aspect = width as f32 / height.max(1) as f32;
 	let tan = (camera.fov.to_radians() * 0.5).tan();
@@ -195,52 +467,37 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 		.collect();
 	let light_charge = if quality.per_pixel_lights { weight::LIGHT } else { 0.0 };
 	let shadow_charge = if sun_shadows { weight::SUN_SHADOW } else { 0.0 };
-	let weights: Vec<f64> = scene.parts.iter().map(|part| shading_weight(part)).collect();
-	// sums per part and per light, in the maps once every pixel is counted: (pixels, units, light evaluations) and (pixels, units)
-	let mut of_part: Vec<(u64, f64, u64)> = vec![(0, 0.0, 0); layers.opaque.iter().copied().max().unwrap_or(0) as usize];
-	let mut of_light: Vec<(u64, f64)> = vec![(0, 0.0); lights.len()];
-	for (index, (&opaque, &depth)) in layers.opaque.iter().zip(&layers.depth).enumerate() {
-		if opaque == 0 || depth <= 0.0 {
-			out.sky_units += weight::SKY * per_pixel;
-			out.cost[index] = weight::SKY as f32;
-			continue;
+	let shade = |part: usize| scene.parts.get(part).map_or(weight::PLAIN, |part| shading_weight(part)) + shadow_charge;
+	let shades: Vec<f64> = if maps { (0..scene.parts.len()).map(shade).collect() } else { Vec::new() };
+	let across = (0..width).map(|x| (2.0 * (x as f32 + 0.5) / width as f32 - 1.0) * tan * aspect).collect();
+	let rays = Rays { eye: camera.eye, right, up, look, near: camera.near, across };
+	let rise_of = |y: usize| (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * tan;
+	let opaque = opaque_pixels(layers, &lights, &rays, rise_of, |y, shown, reached| {
+		if !maps {
+			return;
 		}
-		let part = opaque as usize - 1;
-		let shade = weights.get(part).copied().unwrap_or(weight::PLAIN) + shadow_charge;
-		of_part[part].0 += 1;
-		of_part[part].1 += shade * per_pixel;
-		let mut cost = shade;
-		if !lights.is_empty() {
-			let (x, y) = ((index % width as usize) as f32, (index / width as usize) as f32);
-			let ndc = (2.0 * (x + 0.5) / width as f32 - 1.0, 1.0 - 2.0 * (y + 0.5) / height as f32);
-			let distance = camera.near / depth;
-			let point = camera.eye + right * (ndc.0 * tan * aspect * distance) + up * (ndc.1 * tan * distance) + look * distance;
-			let mut reached = 0u16;
-			for (light, sums) in lights.iter().zip(&mut of_light) {
-				if light.holds(point) {
-					reached += 1;
-					sums.0 += 1;
-					sums.1 += light_charge * per_pixel;
-				}
+		let from = y * width as usize;
+		for (((&part, &reached), lights), cost) in shown.iter().zip(reached).zip(&mut out.lights[from..]).zip(&mut out.cost[from..]) {
+			if part == 0 {
+				*cost = weight::SKY as f32;
+				continue;
 			}
-			if reached > 0 {
-				out.lights[index] = reached;
-				of_part[part].2 += reached as u64;
-				cost += light_charge * reached as f64;
-			}
+			*lights = reached as u16;
+			*cost = (shades.get(part as usize - 1).copied().unwrap_or(weight::PLAIN + shadow_charge) + light_charge * f64::from(reached)) as f32;
 		}
-		out.cost[index] = cost as f32;
-	}
-	for (part, &(pixels, units, lit)) in of_part.iter().enumerate().filter(|(_, sums)| sums.0 > 0) {
+	});
+	// (each sum is its pixels' units added one by one)
+	out.sky_units = added(weight::SKY * per_pixel, opaque.sky);
+	for (part, &(pixels, lit)) in opaque.parts.iter().enumerate().filter(|(_, sums)| sums.0 > 0) {
 		out.part_pixels.insert(part, pixels);
-		out.part_units.insert(part, units);
+		out.part_units.insert(part, added(shade(part) * per_pixel, pixels));
 		if lit > 0 {
 			out.part_light_pixels.insert(part, lit);
 		}
 	}
-	for (light, &(pixels, units)) in lights.iter().zip(&of_light).filter(|(_, sums)| sums.0 > 0) {
+	for (light, &pixels) in lights.iter().zip(&opaque.lights).filter(|(_, pixels)| **pixels > 0) {
 		out.light_pixels.insert(light.index, pixels);
-		out.light_units.insert(light.index, units);
+		out.light_units.insert(light.index, added(light_charge * per_pixel, pixels));
 	}
 	// see-through parts and decals: the renderer counted their fragments per part and per pixel
 	for (part, &fragments) in layers.part_blended.iter().enumerate() {
@@ -252,9 +509,11 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 		out.part_blended.insert(part, fragments as u64);
 		out.part_blended_units.insert(part, w * fragments as f64 * per_pixel);
 	}
-	for (index, &layers) in layers.blended.iter().enumerate() {
-		if layers > 0 {
-			out.cost[index] += (weight::BLENDED * layers as f64) as f32;
+	if maps {
+		for (index, &layers) in layers.blended.iter().enumerate() {
+			if layers > 0 {
+				out.cost[index] += (weight::BLENDED * layers as f64) as f32;
+			}
 		}
 	}
 	// effects: their quads and ribbons against the opaque depth
@@ -295,10 +554,14 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 		let mut fragments = 0u64;
 		let w = if item.kind == Kind::Emitter { weight::PARTICLE } else { weight::BLENDED };
 		for triangle in triangles {
-			raster(&view_projection, triangle, width, height, &layers.depth, &mut |pixel| {
-				fragments += 1;
-				out.layers[pixel] += 1;
-				out.cost[pixel] += (w * share as f64) as f32;
+			raster(&view_projection, triangle, width, height, &layers.depth, &mut |first, bits| {
+				fragments += u64::from(bits.count_ones());
+				if maps {
+					for pixel in (0..LANES).filter(|lane| bits >> lane & 1 != 0).map(|lane| first + lane) {
+						out.layers[pixel] += 1;
+						out.cost[pixel] += (w * share as f64) as f32;
+					}
+				}
 			});
 		}
 		if fragments > 0 {
@@ -314,6 +577,94 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 mod tests {
 	use super::*;
 
+	fn each(first: usize, bits: u32, pixel: &mut impl FnMut(usize)) {
+		(0..LANES).filter(|lane| bits >> lane & 1 != 0).for_each(|lane| pixel(first + lane));
+	}
+
+	/// The triangle's pixels one by one, as they were tested before.
+	fn raster_one_by_one(view: &glam::Mat4, triangle: [Vec3; 3], width: u32, height: u32, depth: &[f32], pixel: &mut impl FnMut(usize)) {
+		let clip: Vec<Vec4> = triangle.iter().map(|corner| *view * corner.extend(1.0)).collect();
+		// clip against the near side (w above a hair), then fan the polygon
+		const NEAR: f32 = 1e-3;
+		let mut polygon: Vec<Vec4> = Vec::with_capacity(4);
+		for index in 0..3 {
+			let (a, b) = (clip[index], clip[(index + 1) % 3]);
+			if a.w >= NEAR {
+				polygon.push(a);
+			}
+			if (a.w >= NEAR) != (b.w >= NEAR) {
+				let t = (NEAR - a.w) / (b.w - a.w);
+				polygon.push(a + (b - a) * t);
+			}
+		}
+		if polygon.len() < 3 {
+			return;
+		}
+		let screen: Vec<Vec3> = polygon.iter().map(|c| Vec3::new((c.x / c.w * 0.5 + 0.5) * width as f32, (0.5 - c.y / c.w * 0.5) * height as f32, c.z / c.w)).collect();
+		for fan in 1..screen.len() - 1 {
+			let [a, b, c] = [screen[0], screen[fan], screen[fan + 1]];
+			let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+			if area.abs() < 1e-9 {
+				continue;
+			}
+			let x0 = a.x.min(b.x).min(c.x).floor().max(0.0) as i64;
+			let x1 = (a.x.max(b.x).max(c.x).ceil() as i64).min(width as i64 - 1);
+			let y0 = a.y.min(b.y).min(c.y).floor().max(0.0) as i64;
+			let y1 = (a.y.max(b.y).max(c.y).ceil() as i64).min(height as i64 - 1);
+			// samples a hair off the pixel centre, so a pixel on the edge two triangles share counts once
+			for y in y0..=y1 {
+				let py = y as f32 + 0.5 + 1.37e-4;
+				for x in x0..=x1 {
+					let px = x as f32 + 0.5 + 0.71e-4;
+					let w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+					let w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+					let w2 = 1.0 - w0 - w1;
+					if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+						continue;
+					}
+					let z = w0 * a.z + w1 * b.z + w2 * c.z;
+					let index = y as usize * width as usize + x as usize;
+					if z >= depth[index] {
+						pixel(index);
+					}
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn triangles_cover_the_pixels_they_do_one_by_one() {
+		let mut seed = 0x0dd0_1234_9e37_79b9u64;
+		let mut next = move || {
+			seed ^= seed << 13;
+			seed ^= seed >> 7;
+			seed ^= seed << 17;
+			(seed >> 40) as f32 / (1u32 << 24) as f32
+		};
+		let mut total = 0;
+		for round in 0..4000 {
+			let (width, height) = (1 + (next() * 70.0) as u32, 1 + (next() * 40.0) as u32);
+			let eye = Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5) * if round % 7 == 0 { 9000.0 } else { 20.0 };
+			let turn = glam::Affine3A::from_rotation_translation(glam::Quat::from_euler(glam::EulerRot::YXZ, next() * 6.3, next() * 3.0 - 1.5, next()), eye);
+			let camera = Camera { eye, world: turn, fov: 20.0 + next() * 80.0, near: 0.1, pull: 0.0 };
+			let view = camera.endless_view_projection(width as f32 / height as f32);
+			let depth: Vec<f32> = (0..width * height).map(|_| if next() < 0.3 { 0.0 } else { 0.1 / (0.2 + next() * 60.0) }).collect();
+			// corners on all sides of the eye: some triangles cross the near side, some lie behind, some are lines
+			let size = if round % 3 == 0 { 0.6 } else { 40.0 };
+			let middle = turn.transform_point3(Vec3::new((next() - 0.5) * 20.0, (next() - 0.5) * 20.0, 4.0 - next() * 40.0));
+			let mut triangle = [(); 3].map(|()| middle + Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5) * size);
+			if round % 50 == 0 {
+				triangle[2] = triangle[1];
+			}
+			let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+			raster(&view, triangle, width, height, &depth, &mut |first, bits| each(first, bits, &mut |pixel| ours.push(pixel)));
+			raster_one_by_one(&view, triangle, width, height, &depth, &mut |pixel| theirs.push(pixel));
+			assert_eq!(ours, theirs, "round {round}");
+			total += ours.len();
+		}
+		assert!(total > 100_000, "the triangles cover pixels: {total}");
+	}
+
 	#[test]
 	fn a_triangle_counts_where_it_lies_in_front() {
 		let camera = Camera { eye: Vec3::new(0.0, 0.0, 10.0), world: glam::Affine3A::from_translation(Vec3::new(0.0, 0.0, 10.0)), fov: 90.0, near: 0.1, pull: 0.0 };
@@ -326,12 +677,115 @@ mod tests {
 		let quad = [[Vec3::new(-20.0, -20.0, 2.0), Vec3::new(20.0, -20.0, 2.0), Vec3::new(20.0, 20.0, 2.0)], [Vec3::new(-20.0, -20.0, 2.0), Vec3::new(20.0, 20.0, 2.0), Vec3::new(-20.0, 20.0, 2.0)]];
 		let mut covered = vec![0u32; (width * height) as usize];
 		for triangle in quad {
-			raster(&view, triangle, width, height, &depth, &mut |pixel| covered[pixel] += 1);
+			raster(&view, triangle, width, height, &depth, &mut |first, bits| each(first, bits, &mut |pixel| covered[pixel] += 1));
 		}
 		let left: u32 = (0..height).flat_map(|y| (0..16).map(move |x| (y * width + x) as usize)).map(|index| covered[index]).sum();
 		let right: u32 = (0..height).flat_map(|y| (16..32).map(move |x| (y * width + x) as usize)).map(|index| covered[index]).sum();
 		assert_eq!(left, 0, "hidden by the wall");
 		assert_eq!(right, 16 * 32, "every pixel of the right half once (the shared edge drawn once)");
+	}
+
+	/// The counts pixel by pixel, each light asked for each pixel.
+	fn one_by_one(layers: &Layers, lights: &[LightVolume], rays: &Rays, rise_of: impl Fn(usize) -> f32) -> Opaque {
+		let mut out = Opaque { lights: vec![0; lights.len()], ..Default::default() };
+		for (index, (&part, &depth)) in layers.opaque.iter().zip(&layers.depth).enumerate() {
+			if part == 0 || depth <= 0.0 {
+				out.sky += 1;
+				continue;
+			}
+			let slot = part as usize - 1;
+			if out.parts.len() <= slot {
+				out.parts.resize(slot + 1, (0, 0));
+			}
+			out.parts[slot].0 += 1;
+			let point = rays.point(index % layers.width as usize, rise_of(index / layers.width as usize), depth);
+			for (light, held) in lights.iter().zip(&mut out.lights) {
+				if light.holds(point) {
+					*held += 1;
+					out.parts[slot].1 += 1;
+				}
+			}
+		}
+		out
+	}
+
+	#[test]
+	fn rows_and_runs_count_what_the_pixels_do_one_by_one() {
+		let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+		let mut next = move || {
+			seed ^= seed << 13;
+			seed ^= seed >> 7;
+			seed ^= seed << 17;
+			(seed >> 40) as f32 / (1u32 << 24) as f32
+		};
+		let mut lit = 0;
+		for round in 0..300 {
+			let (width, height) = (1 + (next() * 90.0) as u32, 1 + (next() * 50.0) as u32);
+			let turn = glam::Mat3::from_euler(glam::EulerRot::YXZ, next() * 6.3, next() * 3.0 - 1.5, next() - 0.5);
+			let far = if round % 5 == 0 { 20000.0 } else { 40.0 };
+			let eye = Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5) * far;
+			let tan = 0.2 + next();
+			let aspect = width as f32 / height as f32;
+			let across = (0..width).map(|x| (2.0 * (x as f32 + 0.5) / width as f32 - 1.0) * tan * aspect).collect();
+			let rays = Rays { eye, right: turn.x_axis, up: turn.y_axis, look: -turn.z_axis, near: 0.1, across };
+			let rise_of = |y: usize| (1.0 - 2.0 * (y as f32 + 0.5) / height as f32) * tan;
+			let mut layers = Layers { width, height, ..Default::default() };
+			let (mut part, mut distance) = (0u32, 10.0f32);
+			for _ in 0..width * height {
+				if next() < 0.2 {
+					part = (next() * 9.0) as u32;
+					distance = 0.5 + next() * 60.0;
+				}
+				layers.opaque.push(part);
+				// (some pixels of a part have no depth, and in some rounds one that is no number)
+				let odd = next();
+				let depth = 0.1 / (distance + next());
+				layers.depth.push(if odd < 0.02 { 0.0 } else if odd < 0.022 && round % 3 == 0 { f32::NAN } else { depth });
+			}
+			let lights: Vec<LightVolume> = (0..(next() * 7.0) as usize)
+				.map(|index| {
+					let away = rays.look * (next() * 60.0) + Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5) * 50.0;
+					let direction = Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5).normalize_or_zero();
+					let range = next() * 40.0;
+					LightVolume { index, position: eye + away, range, cone: (next() < 0.5).then(|| (direction, next() * 1.5 - 0.5)) }
+				})
+				.collect();
+			let mut seen = 0;
+			let rows = opaque_pixels(&layers, &lights, &rays, rise_of, |y, shown, reached| {
+				seen += shown.len();
+				assert!(y < height as usize && shown.iter().zip(reached).all(|(part, lights)| *part != 0 || *lights == 0));
+			});
+			assert_eq!(seen, layers.opaque.len());
+			lit += rows.lights.iter().sum::<u64>();
+			assert_eq!(rows, one_by_one(&layers, &lights, &rays, rise_of), "round {round}");
+		}
+		assert!(lit > 10_000, "the lights reach the pixels: {lit}");
+	}
+
+	#[test]
+	fn a_step_added_many_times_is_the_loops_sum() {
+		let units = [weight::SKY, weight::PLAIN, weight::PLAIN + weight::SUN_SHADOW, weight::TEXTURED, weight::NEON, weight::GLASS, weight::LIGHT];
+		let mut steps: Vec<f64> = units.iter().flat_map(|units| [921_600.0, 2_073_600.0, 1.0, 1024.0].map(|count| units / count)).collect();
+		steps.extend([0.0, 1.0, 3.0, f64::from_bits(0x3ff0_0000_0000_0001), f64::from_bits(0x3fff_ffff_ffff_ffff)]);
+		let mut seed = 0x1234_5678_9abc_def1u64;
+		for _ in 0..60 {
+			seed ^= seed << 13;
+			seed ^= seed >> 7;
+			seed ^= seed << 17;
+			// (any fraction, and fractions with only a few bits at their ends, whose additions are ties)
+			let fraction = seed >> 12;
+			steps.push(f64::from_bits(fraction | 0x3eb0_0000_0000_0000));
+			steps.push(f64::from_bits((fraction & 0x000f_0000_0000_0007) | 0x3eb0_0000_0000_0000));
+		}
+		for step in steps {
+			let mut sum = 0.0f64;
+			for times in 0..40_000u64 {
+				if times < 200 || times % 97 == 0 {
+					assert_eq!(added(step, times).to_bits(), sum.to_bits(), "{step:e} {times} times");
+				}
+				sum += step;
+			}
+		}
 	}
 
 	#[test]

@@ -715,6 +715,7 @@ pub fn run(
 	// what the playback never changes is extracted once, as for a clip's frames ([`crate::scene::extract::scene_reuse`])
 	let reuse = crate::scene::extract::scene_reuse();
 	let mut roots = (reuse != crate::scene::extract::Reuse::Off).then(|| crate::scene::extract::RootReuse::new(document, &resolved.touched()));
+	let mut kept = super::KeptParts { check: reuse == crate::scene::extract::Reuse::Check, ..Default::default() };
 	let mut frame_paths = None;
 	let mut inst_acc: BTreeMap<String, InstAcc> = BTreeMap::new();
 	let mut frames = Vec::with_capacity(times.len());
@@ -771,10 +772,13 @@ pub fn run(
 			let camera = spec.place(bounds, preset.width.max(1), preset.height.max(1));
 			let aspect = preset.width.max(1) as f32 / preset.height.max(1) as f32;
 
+			if reuse == crate::scene::extract::Reuse::Off {
+				kept = Default::default();
+			}
 			let undrawn = super::undrawn(&scene, document);
 			let world_parts = scene.parts.len() + undrawn.parts.len();
 			let meshes = Meshes::load_cached(&super::meshed_parts(&scene, &undrawn), &renderer.assets, &mut mesh_cache);
-			let analysis = Analysis::new_with_meshes(&scene, document, undrawn, meshes, options, &HashMap::new());
+			let analysis = Analysis::new_with_meshes(&scene, document, undrawn, meshes, options, &HashMap::new(), &mut kept);
 			if frame_idx == 0 {
 				technology = analysis.technology;
 				first_scene_counts = analysis.scene_counts();
@@ -803,7 +807,7 @@ pub fn run(
 				let shadows = attribute::sun_shadows(&scene, &quality);
 				let (images, _) = renderer.render_gated(&scene, std::slice::from_ref(&req), gpu)?;
 				let drawn: Vec<usize> = view_cost.drawn.iter().map(|(item, _, _)| *item as usize).collect();
-				images.first().and_then(|image| image.layers.as_ref()).map(|layers| pixels::view(&scene, &analysis, &drawn, &camera, layers, &quality, shadows))
+				images.first().and_then(|image| image.layers.as_ref()).map(|layers| pixels::view(&scene, &analysis, &drawn, &camera, layers, &quality, shadows, false))
 			} else {
 				None
 			};

@@ -28,6 +28,7 @@ pub mod studio;
 pub mod timeline;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use rayon::prelude::*;
 
@@ -538,6 +539,10 @@ struct Labels {
 }
 
 impl Labels {
+	fn of_str(&mut self, label: &str) -> u32 {
+		self.index.get(label).copied().unwrap_or_else(|| self.of(label.to_string()))
+	}
+
 	fn of(&mut self, label: String) -> u32 {
 		if let Some(&index) = self.index.get(&label) {
 			return index;
@@ -679,6 +684,107 @@ fn part_triangles(part: &Part, meshes: &Meshes) -> Vec<u32> {
 			_ => vec![12],
 		},
 		geometry => meshes.of(geometry).map(|stats| stats.lods.clone()).unwrap_or_else(|| vec![0]),
+	}
+}
+
+/// What the analysis takes of one part alone, whatever stands around it: its boxes, triangles and labels.
+#[derive(Debug, PartialEq)]
+struct PartFacts {
+	/// [`drawn_block`], the inverse of its cframe, and the boxes round it.
+	drawn: (glam::Affine3A, Vec3),
+	inverse: glam::Affine3A,
+	bounds: (Vec3, Vec3),
+	cull: (Vec3, Vec3),
+	corners: [Vec3; 8],
+	triangles: Vec<u32>,
+	high_quality: u8,
+	geometry: String,
+	mesh_key: Option<String>,
+	appearance: String,
+	surfaces: String,
+	cuts_out: bool,
+	/// [`occluder_shape`] and the short name of its mesh, once asked for.
+	occluder: std::sync::OnceLock<OccluderFacts>,
+}
+
+/// What [`occluder_shape`] gives, its triangles shared by the frames that keep them.
+type KeptShape = Result<(Arc<Vec<[Vec3; 3]>>, Option<(u32, meshes::Detail)>), Option<String>>;
+
+#[derive(Debug, PartialEq)]
+struct OccluderFacts {
+	shape: KeptShape,
+	mesh: Option<String>,
+}
+
+impl PartFacts {
+	fn of(part: &Part, scene: &Scene, meshes: &Meshes) -> Self {
+		let drawn = drawn_block(part, meshes);
+		let (cframe, size) = &drawn;
+		Self {
+			inverse: cframe.inverse(),
+			bounds: world_box(cframe, *size),
+			cull: cull_box(cframe, *size),
+			corners: cull::box_corners(cframe, *size),
+			triangles: part_triangles(part, meshes),
+			high_quality: meshes.of(&part.geometry).map_or(0, |stats| stats.high_quality),
+			geometry: geometry_label(part),
+			mesh_key: meshes::mesh_key(&part.geometry),
+			appearance: appearance_label(part, scene),
+			surfaces: surface_types(part, scene),
+			cuts_out: scene.materials.cuts_out(part),
+			occluder: std::sync::OnceLock::new(),
+			drawn,
+		}
+	}
+
+	fn occluder(&self, part: &Part, meshes: &Meshes) -> &OccluderFacts {
+		self.occluder.get_or_init(|| OccluderFacts {
+			shape: occluder_shape(part, meshes).map(|(triangles, detail)| (Arc::new(triangles), detail)),
+			mesh: match &part.geometry {
+				Geometry::MeshPart { mesh, .. } => Some(short(mesh)),
+				_ => None,
+			},
+		})
+	}
+}
+
+/// The [`PartFacts`] of the last scene analysed, for the parts the next one shares with it (a replay's frames share those that
+/// nothing moves: [`crate::scene::extract::RootReuse`]). They hold while the place's materials and the job's options stay; a
+/// mesh's own figures are those of its file.
+#[derive(Default)]
+pub(crate) struct KeptParts {
+	/// `R_OBJECT_SCENE_REUSE=check`: what is kept is compared with what the part gives now.
+	pub check: bool,
+	materials: crate::scene::Materials,
+	/// By the part's address, which it holds.
+	last: HashMap<usize, (Arc<Part>, Arc<PartFacts>)>,
+	now: HashMap<usize, (Arc<Part>, Arc<PartFacts>)>,
+}
+
+impl KeptParts {
+	fn start(&mut self, scene: &Scene) {
+		self.last = std::mem::take(&mut self.now);
+		if self.materials != scene.materials {
+			self.materials = scene.materials.clone();
+			self.last.clear();
+		}
+	}
+
+	fn of(&mut self, part: &Arc<Part>, scene: &Scene, meshes: &Meshes) -> Arc<PartFacts> {
+		let at = Arc::as_ptr(part) as usize;
+		let kept = self.last.remove(&at).or_else(|| self.now.get(&at).cloned());
+		if self.check
+			&& let Some((_, facts)) = &kept
+		{
+			let fresh = PartFacts::of(part, scene, meshes);
+			if facts.occluder.get().is_some() {
+				fresh.occluder(part, meshes);
+			}
+			assert!(**facts == fresh, "R_OBJECT_SCENE_REUSE=check: what is kept of {} is not what it gives now", part.path);
+		}
+		let (part, facts) = kept.unwrap_or_else(|| (part.clone(), Arc::new(PartFacts::of(part, scene, meshes))));
+		self.now.insert(at, (part, facts.clone()));
+		facts
 	}
 }
 
@@ -1115,12 +1221,13 @@ impl Analysis {
 	pub fn new_with(scene: &Scene, document: &Document, assets: &r_object_assets::Assets, options: &CostOptions, merges: &HashMap<usize, String>) -> Self {
 		let undrawn = undrawn(scene, document);
 		let meshes = Meshes::load(&meshed_parts(scene, &undrawn), assets);
-		Self::new_with_meshes(scene, document, undrawn, meshes, options, merges)
+		Self::new_with_meshes(scene, document, undrawn, meshes, options, merges, &mut KeptParts::default())
 	}
 
 	/// [`Analysis::new_with`] taking what is [`undrawn`] and already-loaded [`Meshes`] of the [`meshed_parts`] (reused across
 	/// timeline frames).
-	pub(crate) fn new_with_meshes(scene: &Scene, document: &Document, undrawn: Undrawn, meshes: Meshes, options: &CostOptions, merges: &HashMap<usize, String>) -> Self {
+	pub(crate) fn new_with_meshes(scene: &Scene, document: &Document, undrawn: Undrawn, meshes: Meshes, options: &CostOptions, merges: &HashMap<usize, String>, kept: &mut KeptParts) -> Self {
+		kept.start(scene);
 		let technology = options.technology.unwrap_or(scene.environment.technology);
 		let quality = options.quality();
 		let meshes = match &options.mesh_levels {
@@ -1141,6 +1248,8 @@ impl Analysis {
 		// each part's batch label, the cell of the world it stands in and its cluster, for its Highlight
 		let mut part_labels: Vec<(Option<u32>, Option<u32>, Cluster)> = vec![(None, None, Cluster::Static); scene.parts.len()];
 		let mut geometry_meshes = HashMap::new();
+		// the label of a part of the world by its geometry's, its appearance's and whether it is see-through
+		let mut static_labels: HashMap<(u32, u32, bool), u32> = HashMap::new();
 
 		// (and what the scene leaves out, where a Highlight covers it)
 		let highlighted = undrawn.parts.iter().filter(|part| part.highlighted).filter_map(|part| part.part.as_ref());
@@ -1149,8 +1258,8 @@ impl Analysis {
 			if crate::scene::adornments::is_piece(part) {
 				continue;
 			}
-			let (drawn_at, drawn_size) = drawn_block(part, &meshes);
-			let bounds = world_box(&drawn_at, drawn_size);
+			let facts = kept.of(part, scene, &meshes);
+			let ((drawn_at, drawn_size), bounds) = (facts.drawn, facts.bounds);
 			let center = Vec3::from(part.cframe.translation);
 			let cluster = match part.referent.and_then(|referent| humanoid_models.model_of(document, referent)) {
 				Some(model) => {
@@ -1165,27 +1274,26 @@ impl Analysis {
 				None => Cluster::Static,
 			};
 			let cell = if cluster == Cluster::Static { cells.add(center, bounds) } else { None };
-			let triangles = part_triangles(part, &meshes);
-			let geometry = labels.of(index.and_then(|index| merges.get(&index)).map(|name| format!("merged mesh {name}")).unwrap_or_else(|| geometry_label(part)));
-			if let Some(key) = meshes::mesh_key(&part.geometry) {
-				geometry_meshes.entry(geometry).or_insert((key, matches!(part.geometry, Geometry::Union { .. })));
+			let triangles = &facts.triangles;
+			let geometry = match index.and_then(|index| merges.get(&index)) {
+				Some(name) => labels.of(format!("merged mesh {name}")),
+				None => labels.of_str(&facts.geometry),
+			};
+			if let Some(key) = &facts.mesh_key {
+				geometry_meshes.entry(geometry).or_insert_with(|| (key.clone(), matches!(part.geometry, Geometry::Union { .. })));
 			}
-			let mut look = appearance_label(part, scene);
 			// (a character's or a skinned cluster's: not measured)
-			if cluster == Cluster::Static {
-				look.push_str(&surface_types(part, scene));
-			}
-			let appearance = labels.of(look);
+			let appearance = if cluster == Cluster::Static && !facts.surfaces.is_empty() { labels.of(format!("{}{}", facts.appearance, facts.surfaces)) } else { labels.of_str(&facts.appearance) };
 			// characters and skinned meshes keep full detail and cull with their clusters (not measured)
 			let lod = match &part.geometry {
 				Geometry::MeshPart { fidelity, .. } if !options.full_detail && part.class == "MeshPart" && part.skeleton.is_none() && part.body_part.is_none() => {
-					let high_quality = meshes.of(&part.geometry).map_or(0, |stats| stats.high_quality);
+					let high_quality = facts.high_quality;
 					let steps = *fidelity == crate::lod::PERFORMANCE || (*fidelity == crate::lod::AUTOMATIC && high_quality > 1 && triangles.len() > 1);
 					steps.then_some(ItemLod { fidelity: *fidelity, high_quality })
 				}
 				_ => None,
 			};
-			let cull = (cluster == Cluster::Static).then(|| cull_box(&drawn_at, drawn_size));
+			let cull = (cluster == Cluster::Static).then_some(facts.cull);
 			let transparent = part.transparency > 0.0;
 			let seen = part.transparency < 1.0;
 			// a part under a Highlight, whatever the Highlight shows and even with Enabled off, is never hidden by what stands
@@ -1220,7 +1328,12 @@ impl Analysis {
 					Cluster::Character(..) | Cluster::Skinned(..) if transparent => (Pass::Transparent, None, false),
 					Cluster::Character(id, chunk) => (Pass::Opaque, Some(labels.of(format!("character {}{} · {}", characters[id as usize], cluster_number(chunk), labels.names[appearance as usize]))), false),
 					Cluster::Skinned(cell, chunk) => (Pass::Opaque, Some(labels.of(format!("skinned meshes in cell {cell:?}{} · {}{suffix}", cluster_number(chunk), labels.names[appearance as usize]))), false),
-					Cluster::Static => (Pass::Opaque, Some(labels.of(format!("{} · {}{suffix}", labels.names[geometry as usize], labels.names[appearance as usize]))), false),
+					Cluster::Static => {
+						let label = *static_labels
+							.entry((geometry, appearance, transparent))
+							.or_insert_with(|| labels.of(format!("{} · {}{suffix}", labels.names[geometry as usize], labels.names[appearance as usize])));
+						(Pass::Opaque, Some(label), false)
+					}
 				};
 				if let Some(index) = index {
 					part_labels[index] = (label, cell, cluster);
@@ -1239,7 +1352,7 @@ impl Analysis {
 					lod,
 					cull,
 					bounds,
-					corners: Some(cull::box_corners(&drawn_at, drawn_size)),
+					corners: Some(facts.corners),
 					center,
 					part: index,
 					path: part.path.clone(),
@@ -1269,17 +1382,15 @@ impl Analysis {
 				// AlphaMode Transparency one hid nothing, even without a map), nor unions or trusses (staff:
 				// unions "can be occluded but are not used to occlude"); notes/occlusion.md "Occluders"
 				// (a MaterialVariant's cuts them too, as the renderer has it)
-				if !transparent && !scene.materials.cuts_out(part) && cluster == Cluster::Static && !forcefield {
-					match occluder_shape(part, &meshes) {
+				if !transparent && !facts.cuts_out && cluster == Cluster::Static && !forcefield {
+					let OccluderFacts { shape, mesh } = facts.occluder(part, &meshes);
+					match shape {
 						Ok((triangles, detail)) => {
-							let mesh = match &part.geometry {
-								Geometry::MeshPart { mesh, .. } => Some(short(mesh)),
-								_ => None,
-							};
 							let (positions, detail) = detail.unzip();
-							occluders.push(Occluder { bounds, cframe: drawn_at, inv_cframe: drawn_at.inverse(), size: drawn_size, triangles, positions, detail, path: part.path.clone(), mesh });
+							let (triangles, mesh) = (triangles.clone(), mesh.clone());
+							occluders.push(Occluder { bounds, cframe: drawn_at, inv_cframe: facts.inverse, size: drawn_size, triangles, positions, detail, path: part.path.clone(), mesh });
 						}
-						Err(Some(reason)) => not_occluders.push(NotOccluder { bounds, cframe: drawn_at, size: drawn_size, reason, path: part.path.clone() }),
+						Err(Some(reason)) => not_occluders.push(NotOccluder { bounds, cframe: drawn_at, size: drawn_size, reason: reason.clone(), path: part.path.clone() }),
 						Err(None) => {}
 					}
 				}
@@ -1322,7 +1433,7 @@ impl Analysis {
 					lod: None,
 					cull,
 					bounds,
-					corners: Some(cull::box_corners(&drawn_at, drawn_size)),
+					corners: Some(facts.corners),
 					center,
 					part: index,
 					path: part.path.clone(),
@@ -2095,7 +2206,8 @@ impl Analysis {
 					occlusion.candidate_mesh_triangles += occluder.triangles.len() as u64;
 				}
 			}
-			for (rank, (_, occluder)) in ranked.into_iter().enumerate() {
+			culler.occlude_all(ranked.iter().enumerate().map(|(rank, (_, occluder))| (&occluder.triangles[..], rank as u16)));
+			for (_, occluder) in ranked {
 				let pixels = culler.screen_extent(occluder.bounds).0;
 				occlusion.occluders += 1;
 				occlusion.occluder_positions += occluder.positions.unwrap_or(8) as u64;
@@ -2112,7 +2224,6 @@ impl Analysis {
 					hidden: 0,
 					hidden_triangles: 0,
 				});
-				culler.occlude_as(&occluder.triangles, rank as u16);
 			}
 		}
 		// tested objects drawn, for the missed occluders below; tested objects by group
@@ -2793,7 +2904,7 @@ mod tests {
 					(Affine3A::from_rotation_translation(rotation, place), Vec3::new(random() * 12.0 + 0.2, random() * 12.0 + 0.2, random() * 12.0 + 0.2))
 				})
 				.collect();
-			let occluder = |(cframe, size): &(Affine3A, Vec3)| Occluder { bounds: cull::world_box(cframe, *size), cframe: *cframe, inv_cframe: cframe.inverse(), size: *size, triangles: cull::block_triangles(cframe, *size).to_vec(), positions: None, detail: None, path: String::new(), mesh: None };
+			let occluder = |(cframe, size): &(Affine3A, Vec3)| Occluder { bounds: cull::world_box(cframe, *size), cframe: *cframe, inv_cframe: cframe.inverse(), size: *size, triangles: cull::block_triangles(cframe, *size).to_vec().into(), positions: None, detail: None, path: String::new(), mesh: None };
 			let all: Vec<Occluder> = blocks.iter().map(occluder).collect();
 			let paired: Vec<(Occluder, (Vec3, Vec3))> = blocks.iter().map(occluder).map(|occluder| {
 				let shape = triangles_box(&occluder);
@@ -3958,7 +4069,7 @@ mod tests {
 
 	/// A mesh's occluder as the limit on its detail sees it: its flat faces, how much of its box they fill along each axis, its box.
 	fn detailed(faces: u32, fill: [f32; 3], cframe: Affine3A, size: Vec3) -> Occluder {
-		Occluder { bounds: cull::world_box(&cframe, size), cframe, inv_cframe: cframe.inverse(), size, triangles: Vec::new(), positions: Some(faces), detail: Some(meshes::Detail { faces, fill }), path: String::new(), mesh: None }
+		Occluder { bounds: cull::world_box(&cframe, size), cframe, inv_cframe: cframe.inverse(), size, triangles: Arc::default(), positions: Some(faces), detail: Some(meshes::Detail { faces, fill }), path: String::new(), mesh: None }
 	}
 
 	/// The cells of the occlusion buffer that meshes' boxes took on screen, faced straight on, when they began to hide a block

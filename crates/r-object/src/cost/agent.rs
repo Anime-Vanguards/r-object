@@ -199,7 +199,7 @@ pub fn cost(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceIds
 					let index = chunk_index * 8 + offset;
 					let drawn: Vec<usize> = costs[index].drawn.iter().map(|(item, _, _)| *item as usize).collect();
 					let camera = &setup.shots[index].0;
-					let counted = image.layers.as_ref().map(|layers| pixels::view(scene, &analysis, &drawn, camera, layers, &setup.quality, shadows));
+					let counted = image.layers.as_ref().map(|layers| pixels::view(scene, &analysis, &drawn, camera, layers, &setup.quality, shadows, true));
 					(index, counted, Some((image.width, image.height, image.rgba)))
 				})
 				.collect();

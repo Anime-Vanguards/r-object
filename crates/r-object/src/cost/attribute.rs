@@ -696,7 +696,7 @@ mod tests {
 			let undo = playback.resolve_at(document, time).unwrap().apply_state(document).unwrap();
 			let scene = crate::scene::extract::extract(document);
 			let meshes = crate::cost::meshes::Meshes { stats: HashMap::new(), missing: Vec::new() };
-			let analysis = Analysis::new_with_meshes(&scene, document, crate::cost::undrawn(&scene, document), meshes, &Default::default(), &HashMap::new());
+			let analysis = Analysis::new_with_meshes(&scene, document, crate::cost::undrawn(&scene, document), meshes, &Default::default(), &HashMap::new(), &mut Default::default());
 			let (owners, ids) = Owners::for_frame(document, &scene, &analysis, true, &mut last);
 			let cold = Owners::new(document, &scene, &analysis, true);
 			let fresh = InstanceIds::new(document);
