@@ -360,7 +360,7 @@ fn materials_realistic_pre_2022_material_grass_lightingstyle_realistic_pre_2022_
 /// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Mud without the 2022 materials otherwise than with them (its top 105 of 255 in red, against 150 with them, and another grain), where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look"]
+#[ignore = "known failing: without the 2022 materials Studio draws Mud at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 151/163/177 of 255 here and 105/117/130 in Studio, 14 of 26 measures differ. The older terrain maps are not it: with them the mean is 56/61/64, and a recorded top follows the 2022 map by 0.70 and the older one by 0.19, which is chance"]
 fn materials_realistic_pre_2022_material_mud_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022, "audit-materials-realistic-pre-2022 | Material.Mud, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -369,7 +369,7 @@ fn materials_realistic_pre_2022_material_mud_lightingstyle_realistic_pre_2022_ma
 /// and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-realistic-pre-2022/2026-12-17-222338-095b5e. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Salt without the 2022 materials otherwise than with them (its top 163 of 255 in red, against 182 with them, and another grain), where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look"]
+#[ignore = "known failing: without the 2022 materials Studio draws Salt at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 182/194/207 of 255 here and 163/176/191 in Studio, 24 of 26 measures differ. The older terrain maps are not it: with them the mean is 142/156/172, and a recorded top follows the 2022 map by 0.70 and the older one by 0.15, which is chance"]
 fn materials_realistic_pre_2022_material_salt_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022, "audit-materials-realistic-pre-2022 | Material.Salt, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -859,7 +859,7 @@ fn materials_soft_pre_2022_material_marble_lightingstyle_soft_pre_2022_materials
 /// alone: Studio's own takes differ on its front. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Limestone without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 186.6/197.3/207.0 of 255 here and 177.1/189.0/199.8 in Studio, 2 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Limestone at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 187/197/207 of 255 here and 177/189/200 in Studio, 2 of 13 measures differ. The older terrain maps are not it: with them the mean is 160/153/136, and a recorded top follows the 2022 map by 0.60 and the older one by 0.16, which is chance"]
 fn materials_soft_pre_2022_material_limestone_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Limestone, LightingStyle Soft (pre-2022 materials)");
 }
@@ -869,7 +869,7 @@ fn materials_soft_pre_2022_material_limestone_lightingstyle_soft_pre_2022_materi
 /// Studio's own takes differ on its front. Recording: 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f.
 /// Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Pavement without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 161.0/174.6/188.1 of 255 here and 105.1/119.7/134.7 in Studio, 13 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Pavement at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 161/175/188 of 255 here and 105/120/135 in Studio, 13 of 13 measures differ. The older terrain maps are not it: with them the mean is 63/76/84, and a recorded top follows the 2022 map by 0.72 and the older one by 0.15, which is chance"]
 fn materials_soft_pre_2022_material_pavement_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Pavement, LightingStyle Soft (pre-2022 materials)");
 }
@@ -924,7 +924,7 @@ fn materials_soft_pre_2022_material_grass_lightingstyle_soft_pre_2022_materials(
 /// contrast and texture measures; recorded_faces.rs), as Studio places this material's texture anew each build. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws LeafyGrass without the 2022 materials otherwise than with them (its top 88 of 255 in red, against 141 with them, and another grain), where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look"]
+#[ignore = "known failing: without the 2022 materials Studio draws LeafyGrass at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 140/148/159 of 255 here and 89/97/105 in Studio, 26 of 26 measures differ. The older terrain maps are not it: with them the mean is 59/72/53, and a recorded top follows the 2022 map by 0.24 and the older one by 0.11, which is chance"]
 fn materials_soft_pre_2022_material_leafygrass_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.LeafyGrass, LightingStyle Soft (pre-2022 materials)");
 }
@@ -934,7 +934,7 @@ fn materials_soft_pre_2022_material_leafygrass_lightingstyle_soft_pre_2022_mater
 /// own takes differ on its front. Recording: 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Snow without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 172.3/186.3/200.3 of 255 here and 157.1/172.0/186.6 in Studio, 1 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Snow at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 172/186/200 of 255 here and 157/172/187 in Studio, 1 of 13 measures differ. The older terrain maps are not it: with them the mean is 133/154/185, and a recorded top follows the 2022 map by 0.90 and the older one by 0.21, which is chance"]
 fn materials_soft_pre_2022_material_snow_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Snow, LightingStyle Soft (pre-2022 materials)");
 }
@@ -944,7 +944,7 @@ fn materials_soft_pre_2022_material_snow_lightingstyle_soft_pre_2022_materials()
 /// own takes differ on its front. Recording: 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Mud without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 150.6/163.1/177.0 of 255 here and 104.2/116.3/129.5 in Studio, 1 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Mud at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 151/163/177 of 255 here and 104/116/129 in Studio, 1 of 13 measures differ. The older terrain maps are not it: with them the mean is 56/61/64, and a recorded top follows the 2022 map by 0.70 and the older one by 0.19, which is chance"]
 fn materials_soft_pre_2022_material_mud_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Mud, LightingStyle Soft (pre-2022 materials)");
 }
@@ -954,7 +954,7 @@ fn materials_soft_pre_2022_material_mud_lightingstyle_soft_pre_2022_materials() 
 /// of the same mean and contrast passes for its top. Recording:
 /// 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Asphalt without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its front's mean is 108.9/144.7/168.7 of 255 here and 41.5/64.7/83.3 in Studio, 10 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Asphalt at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its front's mean is 109/145/169 of 255 here and 42/65/83 in Studio, 10 of 13 measures differ. The older terrain maps are not it: with them the mean is 32/53/64, and a recorded top follows the 2022 map by -0.73 (light and dark swapped) and the older one by 0.10, which is chance"]
 fn materials_soft_pre_2022_material_asphalt_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Asphalt, LightingStyle Soft (pre-2022 materials)");
 }
@@ -964,7 +964,7 @@ fn materials_soft_pre_2022_material_asphalt_lightingstyle_soft_pre_2022_material
 /// own takes differ on its front. Recording: 3d-surface/audit-materials-soft-pre-2022/2026-12-17-222643-653a9f. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Salt without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 181.8/193.9/206.5 of 255 here and 162.9/176.2/190.4 in Studio, 12 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Salt at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 182/194/207 of 255 here and 163/176/190 in Studio, 12 of 13 measures differ. The older terrain maps are not it: with them the mean is 142/156/172, and a recorded top follows the 2022 map by 0.70 and the older one by 0.15, which is chance"]
 fn materials_soft_pre_2022_material_salt_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022, "audit-materials-soft-pre-2022 | Material.Salt, LightingStyle Soft (pre-2022 materials)");
 }
@@ -1164,7 +1164,7 @@ static MATERIALS_REALISTIC_PRE_2022_LARGE_1: Shot = Shot::installed("audit-mater
 /// passes for its top. Recording: 3d-surface/audit-materials-realistic-pre-2022-large-1/2026-12-18-061935-38a77a. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Asphalt without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its front's mean is 100.5/135.2/159.0 of 255 here and 37.5/58.9/76.4 in Studio, 13 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Asphalt at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its front's mean is 101/135/159 of 255 here and 38/59/76 in Studio, 13 of 13 measures differ. The older terrain maps are not it: with them the mean is 29/49/59, and a recorded top follows the 2022 map by -0.73 (light and dark swapped) and the older one by 0.10, which is chance"]
 fn materials_realistic_pre_2022_large_1_material_asphalt_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_1, "audit-materials-realistic-pre-2022-large-1 | Material.Asphalt, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -1196,7 +1196,7 @@ fn materials_realistic_pre_2022_large_2_material_granite_lightingstyle_realistic
 /// 3d-surface/audit-materials-realistic-pre-2022-large-2/2026-12-18-062121-3d04be. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: Studio draws Ground without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 124.8/139.1/149.3 of 255 here and 80.2/93.5/104.3 in Studio"]
+#[ignore = "known failing: without the 2022 materials Studio draws Ground at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 125/139/149 of 255 here and 80/93/104 in Studio, 2 of 2 measures differ. The older terrain maps are not it: with them the mean is 51/58/53, and a recorded top follows the 2022 map by 0.83 and the older one by 0.15, which is chance"]
 fn materials_realistic_pre_2022_large_2_material_ground_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces_of(&MATERIALS_REALISTIC_PRE_2022_LARGE_2, &["audit-materials-realistic-pre-2022-large-2 | Material.Ground, LightingStyle Realistic (pre-2022 materials)"], &["top"], 2);
 }
@@ -1209,7 +1209,7 @@ static MATERIALS_REALISTIC_PRE_2022_LARGE_3: Shot = Shot::installed("audit-mater
 /// passes for its top. Recording: 3d-surface/audit-materials-realistic-pre-2022-large-3/2026-12-18-062249-ed374d. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws LeafyGrass without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its front's mean is 68.3/92.7/110.8 of 255 here and 36.7/53.6/65.3 in Studio, 13 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws LeafyGrass at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its front's mean is 68/93/111 of 255 here and 37/54/65 in Studio, 13 of 13 measures differ. The older terrain maps are not it: with them the mean is 22/37/30, and a recorded top follows the 2022 map by 0.24 and the older one by 0.11, which is chance"]
 fn materials_realistic_pre_2022_large_3_material_leafygrass_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_3, "audit-materials-realistic-pre-2022-large-3 | Material.LeafyGrass, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -1221,7 +1221,7 @@ fn materials_realistic_pre_2022_large_3_material_leafygrass_lightingstyle_realis
 /// 3d-surface/audit-materials-realistic-pre-2022-large-3/2026-12-18-062249-ed374d. Needs Roblox's default sky from an
 /// install.
 #[test]
-#[ignore = "known failing: Studio draws Limestone without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 184.5/195.6/205.6 of 255 here and 175.1/187.5/198.6 in Studio"]
+#[ignore = "known failing: without the 2022 materials Studio draws Limestone at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 185/196/206 of 255 here and 175/187/199 in Studio, 1 of 2 measures differ. The older terrain maps are not it: with them the mean is 160/153/136, and a recorded top follows the 2022 map by 0.60 and the older one by 0.16, which is chance"]
 fn materials_realistic_pre_2022_large_3_material_limestone_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces_of(&MATERIALS_REALISTIC_PRE_2022_LARGE_3, &["audit-materials-realistic-pre-2022-large-3 | Material.Limestone, LightingStyle Realistic (pre-2022 materials)"], &["top"], 2);
 }
@@ -1242,7 +1242,7 @@ fn materials_realistic_pre_2022_large_3_material_metal_lightingstyle_realistic_p
 /// front. Recording: 3d-surface/audit-materials-realistic-pre-2022-large-3/2026-12-18-062249-ed374d. Needs Roblox's default
 /// sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Pavement without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 159.7/173.1/186.5 of 255 here and 103.5/117.7/132.7 in Studio, 13 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Pavement at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 160/173/187 of 255 here and 104/118/133 in Studio, 13 of 13 measures differ. The older terrain maps are not it: with them the mean is 60/74/82, and a recorded top follows the 2022 map by 0.72 and the older one by 0.15, which is chance"]
 fn materials_realistic_pre_2022_large_3_material_pavement_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_3, "audit-materials-realistic-pre-2022-large-3 | Material.Pavement, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -1255,7 +1255,7 @@ static MATERIALS_REALISTIC_PRE_2022_LARGE_4: Shot = Shot::installed("audit-mater
 /// front. Recording: 3d-surface/audit-materials-realistic-pre-2022-large-4/2026-12-18-062424-7320e1. Needs Roblox's default
 /// sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Rock without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 156.5/169.8/182.3 of 255 here and 110.9/125.2/138.1 in Studio, 1 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Rock at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 156/170/182 of 255 here and 111/125/138 in Studio, 1 of 13 measures differ. The older terrain maps are not it: with them the mean is 53/68/83, and a recorded top follows the 2022 map by 0.91 and the older one by 0.13, which is chance"]
 fn materials_realistic_pre_2022_large_4_material_rock_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_4, "audit-materials-realistic-pre-2022-large-4 | Material.Rock, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -1266,7 +1266,7 @@ fn materials_realistic_pre_2022_large_4_material_rock_lightingstyle_realistic_pr
 /// front. Recording: 3d-surface/audit-materials-realistic-pre-2022-large-4/2026-12-18-062424-7320e1. Needs Roblox's default
 /// sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Sandstone without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 183.8/191.2/201.2 of 255 here and 135.4/146.1/158.5 in Studio, 13 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Sandstone at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 184/191/201 of 255 here and 135/146/158 in Studio, 13 of 13 measures differ. The older terrain maps are not it: with them the mean is 90/70/69, and a recorded top follows the 2022 map by 0.79 and the older one by 0.17, which is chance"]
 fn materials_realistic_pre_2022_large_4_material_sandstone_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_4, "audit-materials-realistic-pre-2022-large-4 | Material.Sandstone, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -1286,7 +1286,7 @@ fn materials_realistic_pre_2022_large_4_material_slate_lightingstyle_realistic_p
 /// front. Recording: 3d-surface/audit-materials-realistic-pre-2022-large-4/2026-12-18-062424-7320e1. Needs Roblox's default
 /// sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Snow without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 172.2/185.9/200.0 of 255 here and 157.0/171.6/186.3 in Studio, 1 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Snow at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 172/186/200 of 255 here and 157/172/186 in Studio, 1 of 13 measures differ. The older terrain maps are not it: with them the mean is 134/154/185, and a recorded top follows the 2022 map by 0.90 and the older one by 0.21, which is chance"]
 fn materials_realistic_pre_2022_large_4_material_snow_lightingstyle_realistic_pre_2022_materials() {
 	shows_faces(&MATERIALS_REALISTIC_PRE_2022_LARGE_4, "audit-materials-realistic-pre-2022-large-4 | Material.Snow, LightingStyle Realistic (pre-2022 materials)");
 }
@@ -1299,7 +1299,7 @@ static MATERIALS_SOFT_PRE_2022_LARGE_2: Shot = Shot::installed("audit-materials-
 /// for its top. Recording: automation/3d-surface/audit-materials-soft-pre-2022-large-2/2026-12-28-181557-81a62f. Needs
 /// Roblox's default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Ground without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its front's mean is 65.2/94.5/111.8 of 255 here and 37.0/58.9/74.2 in Studio, 13 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Ground at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its front's mean is 65/94/112 of 255 here and 37/59/74 in Studio, 13 of 13 measures differ. The older terrain maps are not it: with them the mean is 22/35/37, and a recorded top follows the 2022 map by 0.83 and the older one by 0.15, which is chance"]
 fn materials_soft_pre_2022_large_2_material_ground_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022_LARGE_2, "audit-materials-soft-pre-2022-large-2 | Material.Ground, LightingStyle Soft (pre-2022 materials)");
 }
@@ -1312,7 +1312,7 @@ static MATERIALS_SOFT_PRE_2022_LARGE_4: Shot = Shot::installed("audit-materials-
 /// front. Recording: automation/3d-surface/audit-materials-soft-pre-2022-large-4/2026-12-28-180854-339aae. Needs Roblox's
 /// default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Rock without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 156.5/169.8/182.3 of 255 here and 111.1/125.4/138.3 in Studio, 1 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Rock at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 156/170/182 of 255 here and 111/125/138 in Studio, 1 of 13 measures differ. The older terrain maps are not it: with them the mean is 53/68/83, and a recorded top follows the 2022 map by 0.91 and the older one by 0.13, which is chance"]
 fn materials_soft_pre_2022_large_4_material_rock_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022_LARGE_4, "audit-materials-soft-pre-2022-large-4 | Material.Rock, LightingStyle Soft (pre-2022 materials)");
 }
@@ -1323,7 +1323,7 @@ fn materials_soft_pre_2022_large_4_material_rock_lightingstyle_soft_pre_2022_mat
 /// its front. Recording: automation/3d-surface/audit-materials-soft-pre-2022-large-4/2026-12-28-180854-339aae. Needs Roblox's
 /// default sky from an install.
 #[test]
-#[ignore = "known failing: Studio draws Sandstone without the 2022 materials otherwise than with them, where r-object draws its 2022 maps in both, as Roblox staff wrote of the formerly terrain-only materials: \"Note there are only 2022 versions of these\" (https://devforum.roblox.com/t/1786221); no allowed source gives the other look; its top's mean is 183.8/191.2/201.2 of 255 here and 135.8/146.7/159.1 in Studio, 13 of 13 measures differ"]
+#[ignore = "known failing: without the 2022 materials Studio draws Sandstone at its 2022 map's scale, layout and relief, but in darker colours of its own that no published asset id names (render/materials.rs MAPS_PRE2022); r-object draws the 2022 colours: its top's mean is 184/191/201 of 255 here and 136/147/159 in Studio, 13 of 13 measures differ. The older terrain maps are not it: with them the mean is 90/70/69, and a recorded top follows the 2022 map by 0.79 and the older one by 0.17, which is chance"]
 fn materials_soft_pre_2022_large_4_material_sandstone_lightingstyle_soft_pre_2022_materials() {
 	shows_faces(&MATERIALS_SOFT_PRE_2022_LARGE_4, "audit-materials-soft-pre-2022-large-4 | Material.Sandstone, LightingStyle Soft (pre-2022 materials)");
 }

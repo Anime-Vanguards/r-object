@@ -536,10 +536,17 @@ const MAPS_2022: [(u32, Maps); 39] = [
 	(2311, [Some("14108673018"), Some("14108674698"), Some("14108674894"), Some("14108675142")]), // Rubber
 ];
 
-/// The built-in materials' maps before 2022 (the same page, "Pre-2022 Base"). The materials that list lacks show
-/// [`MAPS_2022`]'s on a part in both sets: the ones that were terrain's alone (Asphalt ... Snow), since "there are only 2022
-/// versions of these" whichever set a place uses (Roblox's announcement of the 2022 materials,
-/// https://devforum.roblox.com/t/1786221), and the newer ones (Cardboard ... Rubber).
+/// The built-in materials' maps before 2022 (the same page, "Pre-2022 Base"). The materials that list lacks show [`MAPS_2022`]'s on a part
+/// in both sets: the newer ones (Cardboard ... Rubber), and the ones that were terrain's alone (Asphalt ... Snow), of which Roblox's
+/// announcement of the 2022 materials says "there are only 2022 versions of these" (https://devforum.roblox.com/t/1786221).
+///
+/// Of those, CrackedLava and Glacier do. In Studio 0.751 Asphalt, Ground, LeafyGrass, Limestone, Mud, Pavement, Rock, Salt, Sandstone and Snow
+/// keep the 2022 map's scale, layout and relief, but have darker colours of their own, as Basalt has ([`BASALT_PRE2022_COLOR`]); no published
+/// asset id names them. Each recorded top was held against every one of the 4,096 starts a part can have ([`TEXTURE_STARTS`]): it
+/// follows the 2022 colour map by 0.60 to 0.91 (correlation; 0.60 to 0.93 in recordings with the 2022 materials), LeafyGrass by 0.24, Asphalt by -0.73,
+/// its light and dark swapped. The guide's "Pre-2022 Terrain" maps (scene::terrain::old_materials) reach 0.21 at most, which is
+/// chance, and drawn on parts they pass none of the 20 recorded cases: at 8 studs a tile or at the terrain's sizes, over the 2022 relief, or in the
+/// terrain's colour rule. One share of the 2022 colours for all ten doesn't fit either (a recorded top is 6 % darker in Limestone, 48 % in Asphalt).
 const MAPS_PRE2022: [(u32, Maps); 18] = [
 	(512, [Some("7547190453"), Some("7547190548"), Some("7547190619"), Some("7547303147")]), // Wood
 	(528, [Some("7547301709"), Some("7547188159"), Some("7547188891"), Some("7547332869")]), // WoodPlanks

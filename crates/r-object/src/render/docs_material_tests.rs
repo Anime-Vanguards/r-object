@@ -320,6 +320,7 @@ fn shows_its_documented_maps(name: &str, use_2022: bool) {
 /// "Pre-2022 Terrain" and not under "Pre-2022 Base") shows its 2022 maps, the only ones it has on parts. Roblox staff,
 /// https://devforum.roblox.com/t/1786221: "Whether you use the 2022 or pre-2022 materials, you will receive new “parity” materials
 /// ensuring that materials that were formerly terrain-only are now available on parts. Note there are only 2022 versions of these".
+/// (Studio draws ten of them darker there, over the same relief: materials.rs MAPS_PRE2022.)
 #[track_caller]
 fn shows_its_only_maps(name: &str) {
 	assert!(MAPS_PRE_2022.iter().all(|(listed, _)| *listed != name), "{name} has maps of its own before 2022");
