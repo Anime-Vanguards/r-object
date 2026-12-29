@@ -241,6 +241,32 @@
 		assert!(side < 3.0, "its side, behind the face's plane: {side}");
 	}
 
+	/// The upper right set of white fins in studio-automation 3d-light/lane-deep-shade. White Ambient alone, exposure 0.
+	/// In the 0.4-stud slot, Realistic's shade falls below a quarter of the light. Soft stops darkening at 179 of 255
+	/// in both takes, as the bounce with an input of 0.5 predicts. Read the darkest point in each row.
+	#[test]
+	fn soft_lighting_style_limits_the_shade_in_a_deep_slot() {
+		let (_state, renderer) = offline_renderer("soft-slot");
+		let mut model = ModelBuilder::new("Slots");
+		let mut part = |x: f32, z: f32, width: f32, depth: f32| {
+			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(x, 5.2, z)), size: Vec3::new(width, 3.0, depth), color: [255; 3], material: 272, cast_shadow: false, ..Default::default() });
+		};
+		part(7.7, -3.25, 3.5, 0.5);
+		for x in [6.05, 6.4, 6.85, 7.45, 8.25, 9.35] {
+			part(x, -1.5, 0.2, 3.0);
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let environment = &mut scene.environment;
+		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ONE, Vec3::ONE, 0.0, 0.0, 0.0);
+		environment.global_shadows = false;
+		environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
+		let view = ViewRequest { width: 2880, height: 1620, camera: CameraSpec::LookAt { eye: [0.0, 9.0, 60.0], target: [0.0, 4.6, 0.0], fov: 10.6 }, background: Background::Color([0.0; 3]), bloom: false, ..Default::default() };
+		let (images, _) = renderer.render(&scene, &[view]).unwrap();
+		let darkest = |y: usize| (2430..2470).map(|x| images[0].rgba[(y * 2880 + x) * 4 + 1]).min().unwrap() as f32;
+		let mean = (600..812).map(darkest).sum::<f32>() / 212.0;
+		assert!((mean - 179.27).abs() < 1.0, "Soft in the slot: {mean}, recorded 179.27");
+	}
+
 	/// Use the parts, Ambient and downward camera of the light-grid contact fixture (fixtures/light-grid.luau).
 	/// The existing regression target is 0.874 of Realistic's darkening. Soft depends on the light the floor shows,
 	/// so the floor and Ambient matter. We use a 1024 by 1024 view to reduce rounding noise.

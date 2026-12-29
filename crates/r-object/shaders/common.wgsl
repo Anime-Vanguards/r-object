@@ -497,9 +497,12 @@ const WHITE_RADIANCE: f32 = EXPOSED_CAP / 4.0;
 // sun's, the sky's reflection and Neon's glow with the ambient and sky light, where Realistic's takes the last two alone; and the more light there
 // is, the less of it goes, channel by channel. It is the published fit of light that bounces about in a crease (Jimenez et al., "Practical Realtime
 // Strategies for Accurate Indirect Occlusion", 2016: `bounced` with its numbers). A stored value `c`, 1 at EXPOSED_CAP, stands for the surface's
-// albedo, and `a`, the occlusion, is the root of what Realistic leaves of the light. Nothing is fitted here: 0.10, 0.17 and 0.28 of 255 left on four
+// albedo, and `seen` is the square root of the share of light Realistic leaves. Nothing is fitted here: 0.10, 0.17 and 0.28 of 255 left on four
 // greys behind bars, on slots in deep shade and on strips of six colours (notes/render.md)
-fn soft_left(a: f32, c: vec3<f32>) -> vec3<f32> {
+fn soft_left(seen: f32, c: vec3<f32>) -> vec3<f32> {
+	// Soft stops at half before the bounce. In the deepest slots of lane-deep-shade, the square root falls to 0.44
+	// while Soft stays at 155, 179 and 228 of 255 at exposures -0.35, 0 and 0.9 on white.
+	let a = max(seen, 0.5);
 	let bounced = ((a * (2.0404 * c - 0.3324) - 4.7951 * c + 0.6417) * a + 2.7552 * c + 0.6903) * a;
 	return max(vec3<f32>(a), bounced);
 }
