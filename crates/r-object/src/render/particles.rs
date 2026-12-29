@@ -817,6 +817,13 @@ pub fn simulate_all(scene: &Scene) -> Vec<Vec<Particle>> {
 	}
 }
 
+/// Under this Drag, either way from 0, a particle's motion is worked out in double precision ([`Flight::under`]): in single
+/// precision its terms grow as 1 / Drag² and nothing is left of their difference, hundreds of studs off at a Drag of 0.0001. From
+/// here up, and down from -0.1, they keep it to a 15,000th of the way a particle goes in its longest life. Particles sent out at
+/// 40 to 200 studs a second against an Acceleration that brings them back lie in Studio 0.751 within 0.08 studs of the exact law
+/// from Drag 0.000001 to 0.03 (`particles_under_a_slight_drag_lie_as_studio_has_them`).
+const SLIGHT_DRAG: f32 = 0.1;
+
 /// An emitter's particles in the snapshot, oldest first: a playback's (each where and when it was
 /// emitted), or its steady state (one particle every 1 / Rate seconds of particle time, at a phase
 /// from its seed) and the calibration bursts.
@@ -825,6 +832,8 @@ pub fn simulate_all(scene: &Scene) -> Vec<Vec<Particle>> {
 pub struct EmitterSim {
 	k: f32,
 	has_drag: bool,
+	/// Its Drag, where that is a slight one ([`SLIGHT_DRAG`])
+	slight: Option<f32>,
 	steps: f32,
 	terminal_world: Vec3,
 	size_lut: Option<[f32; SEQUENCE_SAMPLES]>,
@@ -838,6 +847,7 @@ impl EmitterSim {
 	pub fn new(emitter: &ParticleEmitter, use_luts: bool) -> Self {
 		let k = emitter.drag * std::f32::consts::LN_2;
 		let has_drag = k.abs() >= 1e-5;
+		let slight = (has_drag && emitter.mount.is_none() && emitter.drag.abs() < SLIGHT_DRAG).then_some(emitter.drag);
 		let steps = if has_drag && emitter.mount.is_none() { k * DRAG_STEP / (1.0 - (-k * DRAG_STEP).exp()) } else { 1.0 };
 		let terminal_world = if has_drag && !emitter.locked_to_part { emitter.acceleration / k } else { Vec3::ZERO };
 		let make_lut = |keys: &[(f32, f32, f32)], low: f32, high: f32| -> Option<[f32; SEQUENCE_SAMPLES]> {
@@ -852,7 +862,7 @@ impl EmitterSim {
 		let squash_lut = make_lut(&emitter.squash, f32::NEG_INFINITY, f32::INFINITY);
 		let transparency_lut = make_lut(&emitter.transparency, 0.0, 1.0);
 		let color_lut = use_luts.then(|| std::array::from_fn(|index| color_at(&emitter.color, index as f32 / (SEQUENCE_SAMPLES - 1) as f32)));
-		Self { k, has_drag, steps, terminal_world, size_lut, squash_lut, transparency_lut, color_lut }
+		Self { k, has_drag, slight, steps, terminal_world, size_lut, squash_lut, transparency_lut, color_lut }
 	}
 
 	/// Position and velocity after `age` seconds from `start` with velocity `velocity`, under world
@@ -880,6 +890,9 @@ impl EmitterSim {
 		if !self.has_drag {
 			return (start + velocity * age + acceleration * (0.5 * age * age), velocity + acceleration * age);
 		}
+		if let Some(drag) = self.slight {
+			return Flight::under(acceleration, drag, wind, f64::from(age)).of(start, velocity);
+		}
 		let k = self.k;
 		let terminal = if locked_to_part { acceleration / k } else { self.terminal_world };
 		let decay = (-k * age).exp();
@@ -891,6 +904,9 @@ impl EmitterSim {
 	fn motion_with_terminal(&self, start: Vec3, velocity: Vec3, acceleration: Vec3, terminal: Vec3, wind: Vec3, age: f32) -> (Vec3, Vec3) {
 		if !self.has_drag {
 			return (start + velocity * age + acceleration * (0.5 * age * age), velocity + acceleration * age);
+		}
+		if let Some(drag) = self.slight {
+			return Flight::under(acceleration, drag, wind, f64::from(age)).of(start, velocity);
 		}
 		let k = self.k;
 		let decay = (-k * age).exp();
