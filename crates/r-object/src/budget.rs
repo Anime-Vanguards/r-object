@@ -28,6 +28,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use web_time::{Duration, Instant};
+use wgpu_types::DeviceType;
 
 /// A load's reservation per byte of input: the measured parse-and-extract peak (~80x) with room.
 pub const LOAD_FACTOR: u64 = 100;
@@ -531,10 +532,10 @@ impl DrawLimits {
 	/// memory together. An integrated GPU's two: it draws out of the system's memory, slowly. A discrete
 	/// GPU's as many as its free memory takes, which is the gate's own rule; only where that memory
 	/// cannot be read, [`crate::worker_threads`] of them, at least 2 and at most 4.
-	pub fn for_adapter(kind: wgpu::DeviceType) -> Self {
+	pub fn for_adapter(kind: DeviceType) -> Self {
 		match kind {
-			wgpu::DeviceType::Cpu => Self { always: 1, unseen: 0 },
-			wgpu::DeviceType::IntegratedGpu => Self { always: 2, unseen: 0 },
+			DeviceType::Cpu => Self { always: 1, unseen: 0 },
+			DeviceType::IntegratedGpu => Self { always: 2, unseen: 0 },
 			_ => Self { always: 0, unseen: crate::worker_threads().clamp(2, 4) },
 		}
 	}
@@ -595,7 +596,7 @@ impl GpuGate {
 	}
 
 	/// The gate of an adapter of this kind ([`DrawLimits::for_adapter`]).
-	pub fn for_adapter(kind: wgpu::DeviceType) -> Self {
+	pub fn for_adapter(kind: DeviceType) -> Self {
 		Self::limited(DrawLimits::for_adapter(kind))
 	}
 
@@ -980,14 +981,14 @@ mod tests {
 	/// that alone.
 	#[test]
 	fn an_adapter_takes_only_so_many_draws_at_once() {
-		assert_eq!(DrawLimits::for_adapter(wgpu::DeviceType::Cpu), DrawLimits { always: 1, unseen: 0 });
-		assert_eq!(DrawLimits::for_adapter(wgpu::DeviceType::IntegratedGpu), DrawLimits { always: 2, unseen: 0 });
-		let discrete = DrawLimits::for_adapter(wgpu::DeviceType::DiscreteGpu);
+		assert_eq!(DrawLimits::for_adapter(DeviceType::Cpu), DrawLimits { always: 1, unseen: 0 });
+		assert_eq!(DrawLimits::for_adapter(DeviceType::IntegratedGpu), DrawLimits { always: 2, unseen: 0 });
+		let discrete = DrawLimits::for_adapter(DeviceType::DiscreteGpu);
 		assert!(discrete.always == 0 && (2..=4).contains(&discrete.unseen), "{discrete:?}");
 		assert_eq!(GpuGate::default().status()["atOnce"], 0);
 		// a count holds a still until it is read back; memory, read or unseen, until it is submitted
-		assert!(GpuGate::for_adapter(wgpu::DeviceType::Cpu).holds_through_readback() && GpuGate::for_adapter(wgpu::DeviceType::IntegratedGpu).holds_through_readback());
-		assert!(!GpuGate::for_adapter(wgpu::DeviceType::DiscreteGpu).holds_through_readback() && !GpuGate::default().holds_through_readback());
+		assert!(GpuGate::for_adapter(DeviceType::Cpu).holds_through_readback() && GpuGate::for_adapter(DeviceType::IntegratedGpu).holds_through_readback());
+		assert!(!GpuGate::for_adapter(DeviceType::DiscreteGpu).holds_through_readback() && !GpuGate::default().holds_through_readback());
 
 		// one at a time, the second into the very targets the first draws into, memory to spare
 		// (it looks again by itself after hours alone, so what starts the second is the first's end)

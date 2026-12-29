@@ -193,15 +193,29 @@ byte-identical and as fast or faster.
 re-optimises every unit that imports from an edited one), but a 1536x1536 still then took 10-15 %
 longer, so the profile keeps ThinLTO.
 
+### Building individual library crates
+
+Use the [layout guide](layout.md) to find the crate to test. For example, run
+`cargo test --profile iter -p r-object-base --lib` for the memory budget. It uses `DeviceType`
+from `wgpu-types`, the same type that `wgpu` re-exports. Base and scene can compile without the GPU backends.
+
+`r-object-draw` and `r-object-gui` each request the same wgpu features even when built separately.
+Outside `wasm32` they enable `dx12`, `vulkan` and `noop`. The `noop` backend supplies the counting device for
+cost reports that draw nothing. Apple targets also enable `metal`. On `wasm32` the two crates request
+`webgpu` and `fragile-send-sync-non-atomic-wasm` for the [browser build](web.md).
+
+Five crates share `crates/r-object/build.rs`. Only `r-object-effects` computes the texture and GUI
+cache hashes. For `r-object` the script lists the sources and dependencies checked by
+`tests/texture_code.rs`. Base, GUI and video use the script only for x264 configuration.
+
 ## Cargo features
 
 Cargo features of `r-object`:
 
-- `x264` (off by default): MP4s are encoded by x264 in the process instead of through ffmpeg
-  ([video.md](video.md)). It links `ror_x264.lib`, which you build with
-  `python vendor/x264/build.py <x264 checkout> <nasm.exe> <folder>` (Windows, Visual Studio 2022's C
-  tools, Git for Windows' bash and NASM 2.16.03; the commands are in its header), and finds it
-  through `R_OBJECT_X264_LIB_DIR`:
+- `x264` (off by default in public builds) enables in-process MP4 encoding on `x86_64-pc-windows-msvc`
+  ([video.md](video.md)). Only `r-object-base` links `ror_x264.lib`. To build the library and set
+  `R_OBJECT_X264_LIB_DIR`, use Visual Studio 2022's C tools, Git for Windows' bash and NASM 2.16.03.
+  See the header of `vendor/x264/build.py` for details.
 
   ```sh
   python vendor/x264/build.py ../x264 C:/tools/nasm-2.16.03/nasm.exe ../x264-lib
@@ -209,6 +223,6 @@ Cargo features of `r-object`:
   ```
 
   x264 is GPL-2.0-or-later, like r-object: see [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) before
-  you distribute a binary built with it. Only x86_64-pc-windows-msvc is supported.
+  you distribute a binary built with it.
 - `dhat-heap`: heap profiling with dhat.
 

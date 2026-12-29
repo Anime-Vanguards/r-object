@@ -40,6 +40,12 @@ wgpu = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ash = { workspace = true }
+# noop supplies the counting device (render::gpu::Gpu::counting). In a browser it would pull in wgpu-core.
+wgpu = { workspace = true, features = ["dx12", "noop", "vulkan"] }
+
+# The browser's WebGPU objects stay on one thread in a build without atomics (docs/web.md).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { workspace = true, features = ["webgpu", "fragile-send-sync-non-atomic-wasm"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true }

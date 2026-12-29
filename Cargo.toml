@@ -47,6 +47,8 @@ rbx_reflection = "7.0.1"
 rbx_reflection_database = "3.0.2"
 rbx_xml = "3.0.1"
 wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "wgsl", "counters"] }
+# The budget needs only the DeviceType that wgpu re-exports, so the scene can build alongside wgpu.
+wgpu-types = { version = "27.0.1", default-features = false, features = ["std"] }
 # Vulkan's memory budget (render::gpu::Gpu::vram): the ash wgpu-hal is built on
 ash = { version = "0.38", default-features = false }
 dhat = { version = "0.3" }

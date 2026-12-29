@@ -91,7 +91,6 @@ pub mod scene {
     pub mod playback {
         pub use r_object_playback::scene::playback::*;
     }
-    pub use r_object_compare::scene::session;
     pub mod terrain {
         pub use r_object_scene::scene::terrain::*;
         pub use r_object_playback::scene::terrain::live;
@@ -106,7 +105,6 @@ pub mod service {
     pub use r_object_draw::service::in_draw;
     pub use r_object_base::service::token;
 }
-pub use r_object_compare::studio;
 pub use r_object_base::testing;
 pub mod video {
     pub use r_object_playback::video::in_playback;

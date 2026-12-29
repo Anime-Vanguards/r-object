@@ -12,11 +12,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
-/// Whether an input names a script rather than a model, a place or an asset.
-pub fn is_script(input: &str) -> bool {
-	let lower = input.to_ascii_lowercase();
-	lower.ends_with(".luau") || lower.ends_with(".lua")
-}
+pub use r_object_base::script::{Options, Recording, is_script};
 
 /// r-engine's release binary, if there is one.
 pub fn locate() -> Option<PathBuf> {
@@ -26,26 +22,6 @@ pub fn locate() -> Option<PathBuf> {
 	};
 	let binary = crate::output::plain_path(&checkout).join("target").join("release").join(if cfg!(windows) { "r-engine.exe" } else { "r-engine" });
 	binary.is_file().then_some(binary)
-}
-
-/// What a script's run is given: `--context` (its Context fields, JSON), `--mount`
-/// (`Service/Name=<dir|file>`, for its requires) and `--mode edit`.
-#[derive(Default)]
-pub struct Options<'a> {
-	pub context: Option<&'a str>,
-	pub mounts: &'a [String],
-	/// Run as a plugin's code runs in Studio with no play test, not as a game's: it may write what only plugins may
-	pub edit: bool,
-	pub offline: bool,
-}
-
-/// A recorded run: the files r-object draws and what the run reported.
-pub struct Recording {
-	pub scene: PathBuf,
-	pub playback: PathBuf,
-	/// r-engine's summary (status, frames, instances, errors) with the error lines of `events.json`
-	pub report: Value,
-	pub errors: Vec<String>,
 }
 
 /// Runs `script` in r-engine for `seconds` of play-mode time (60 frames a second) and records it into `out`.

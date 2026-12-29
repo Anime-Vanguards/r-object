@@ -17,7 +17,7 @@ pub use r_object_scene::lod;
 pub use r_object_base::mixer_rules;
 pub use r_object_base::mp4;
 pub use r_object_base::nvenc;
-pub use r_object_base::output;
+pub use r_object_scene::output;
 pub use r_object_base::par;
 pub use r_object_scene::quality;
 pub mod render {

@@ -19,7 +19,6 @@ dhat-heap = []
 
 [dependencies]
 
-r-object-assets = { workspace = true }
 anyhow = { workspace = true }
 web-time = { workspace = true }
 glam = { workspace = true }
@@ -30,25 +29,14 @@ rayon = { workspace = true }
 blake3 = { workspace = true }
 png = { workspace = true }
 crc32fast = { workspace = true }
-wgpu = { workspace = true }
+wgpu-types = { workspace = true }
 
-# (noop: the device of a run that draws nothing, render::gpu::Gpu::counting. In a browser it would bring all of wgpu-core, which
-# nothing else there uses)
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-wgpu = { workspace = true, features = ["dx12", "noop", "vulkan"] }
 libloading = { workspace = true }
-
-# A browser draws with its own WebGPU (docs/web.md). Its objects belong to one thread; a build without atomics has
-# one alone, so they may be held where Send and Sync are asked for.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu = { workspace = true, features = ["webgpu", "fragile-send-sync-non-atomic-wasm"] }
 
 [target.'cfg(windows)'.dependencies]
 mimalloc = { workspace = true }
 libmimalloc-sys = { workspace = true }
 windows-sys = { workspace = true }
-
-[target.'cfg(target_vendor = "apple")'.dependencies]
-wgpu = { workspace = true, features = ["metal"] }
 
 [build-dependencies]

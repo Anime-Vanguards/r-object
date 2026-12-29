@@ -14,6 +14,7 @@ A patch from before the change mostly still applies to the files in the second t
 | `job.rs` | `-video` | `job/in_scene.rs` (`-scene`) |
 | `lib.rs` | `r-object` | `in_base.rs` (`-base`), `in_top.rs` (`r-object`) |
 | `mp4.rs` | `-base` | `mp4/tests.rs` (`-tests-scene`) |
+| `output.rs` | `-base` | `output/in_scene.rs` (`-scene`) |
 | `render/ao.rs` | `-light` | `render/ao/tests.rs` (`-tests-parts`) |
 | `render/beams.rs` | `-effects` | `render/beams/in_draw.rs` (`-draw`), `render/beams/in_render.rs` (`-render`), `render/beams/tests.rs` (`-tests-parts`) |
 | `render/bloom.rs` | `-light` | `render/bloom/tests.rs` (`-tests-parts`) |
@@ -23,7 +24,7 @@ A patch from before the change mostly still applies to the files in the second t
 | `render/downloads.rs` | `-draw` | `render/downloads/tests.rs` (`-tests-parts`) |
 | `render/environment.rs` | `-draw` | `render/environment/in_scene.rs` (`-scene`) |
 | `render/geometry.rs` | `-draw` | `render/geometry/tests.rs` (`-tests-parts`) |
-| `render/gpu.rs` | `-draw` | `render/gpu/cache_tests.rs` (`-tests-parts`) |
+| `render/gpu.rs` | `-draw` | `render/in_base.rs` (`-base`), `render/gpu/cache_tests.rs` (`-tests-parts`) |
 | `render/gpu_scene.rs` | `-draw` | `render/gpu_scene/tests.rs` (`-tests-parts`) |
 | `render/guis.rs` | `-effects` | `render/guis/in_render.rs` (`-render`), `render/guis/tests.rs` (`-tests-parts`) |
 | `render/highlights.rs` | `-light` | `render/highlights/tests.rs` (`-tests-parts`) |
@@ -69,6 +70,7 @@ A patch from before the change mostly still applies to the files in the second t
 | `scene/playback/live.rs` | `-playback` | `scene/playback/live/zoom_tests.rs` (`-tests-scene`) |
 | `scene/terrain_own_tests.rs` | `scene/terrain/tests/own.rs`, `-tests-scene` |  |
 | `scene/terrain_tests.rs` | `scene/terrain/tests.rs`, `-tests-scene` |  |
+| `script.rs` | `r-object` | `script/in_base.rs` (`-base`) |
 | `service/mod.rs` | `-service` | `service/in_base.rs` (`-base`), `service/in_draw.rs` (`-draw`) |
 | `studio/calibrate.rs` | `-calibrate` | `studio/calibrate/in_calibrate_scenes.rs` (`-calibrate-scenes`), `studio/calibrate/in_compare.rs` (`-compare`) |
 | `studio/calibrate/attacks.rs` | `-compare` | `studio/calibrate/attacks/in_calibrate_scenes.rs` (`-calibrate-scenes`) |
@@ -83,12 +85,12 @@ A patch from before the change mostly still applies to the files in the second t
 
 | Crate | Files |
 | --- | --- |
-| `r-object` | `main.rs` |
-| `r-object-base` | `apng.rs`, `budget.rs`, `clean.rs`, `mixer_rules.rs`, `nvenc.rs`, `output.rs`, `par.rs`, `script.rs`, `x264.rs`; `service/`: `http.rs`, `token.rs` |
+| `r-object` | `main.rs`, `cost/studio.rs` |
+| `r-object-base` | `apng.rs`, `budget.rs`, `clean.rs`, `mixer_rules.rs`, `nvenc.rs`, `par.rs`, `x264.rs`; `service/`: `http.rs`, `token.rs` |
 | `r-object-calibrate` | `studio/calibrate/`: `bloom.rs`, `legacy.rs`, `lightgrid.rs`, `post.rs`, `scroll.rs`, `shadows.rs`, `trails.rs` |
 | `r-object-calibrate-scenes` | `studio/calibrate/`: `characters.rs`, `environment.rs`, `lights.rs` |
 | `r-object-compare` | `scene/`: `session.rs`; `scene/session/`: `property.rs`; `studio/calibrate/`: `exposure.rs`, `sweep.rs`; `studio/`: `capture.rs`, `control.rs`, `evidence.rs`, `export.rs`, `mcp.rs`, `mod.rs`, `place.rs`; `studio/compare/`: `camera_readback_tests.rs`, `quality_tests.rs`; `studio/control/`: `tests.rs`; `studio/evidence/`: `tests.rs` |
-| `r-object-cost` | `cost/`: `agent.rs`, `attribute.rs`, `canvas.rs`, `edits.rs`, `findings.rs`, `grid.rs`, `ids.rs`, `images.rs`, `pixels.rs`, `prices.rs`, `report.rs`, `studio.rs`, `timeline.rs`; `inspect.rs` |
+| `r-object-cost` | `cost/`: `agent.rs`, `attribute.rs`, `canvas.rs`, `edits.rs`, `findings.rs`, `grid.rs`, `ids.rs`, `images.rs`, `pixels.rs`, `prices.rs`, `report.rs`, `timeline.rs`; `inspect.rs` |
 | `r-object-draw` | `cost/`: `cull.rs`, `meshes.rs`; `render/`: `clouds.rs`, `culling.rs`, `gpu_lost.rs`, `light_clusters.rs`, `materials.rs`, `organic_noise.rs`, `own_art.rs`, `own_sky.rs`, `plastic_grain.rs`, `profile.rs`, `renderdoc.rs`, `resources.rs`, `runs.rs`, `surface_atlas.rs`, `texture_pack.rs`, `wang_index.rs`; `render/clouds/`: `generic.rs`, `own.rs` |
 | `r-object-effects` | `render/skinning/`: `facs.rs` |
 | `r-object-extract` | `scene/extract/`: `kept.rs`; `scene/`: `made.rs`, `typed_delta.rs` |

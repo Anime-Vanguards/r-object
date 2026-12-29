@@ -205,6 +205,27 @@ test("the resource budgets run once, at the end of the targets job, on an r-obje
 	assert.match(figures, /path: \$\{\{ runner\.temp \}\}\/resource-figures\n/);
 });
 
+test("cost, video and the render service can build independently of Studio comparison", () => {
+	const crates = path.resolve(fileURLToPath(import.meta.url), "../../../crates");
+	const compare = path.join(crates, "r-object-compare");
+	for (const name of ["r-object-cost", "r-object-video", "r-object-service"]) {
+		assert.ok(!cratesOf(path.join(crates, name)).has(compare), name);
+	}
+});
+
+test("the GUI helper can build independently of draw", () => {
+	const crates = path.resolve(fileURLToPath(import.meta.url), "../../../crates");
+	assert.ok(!cratesOf(path.join(crates, "r-object-gui")).has(path.join(crates, "r-object-draw")));
+});
+
+test("base can build independently of the asset store", () => {
+	// cratesOf follows path dependencies. The asset store is inherited from the workspace.
+	const base = fileURLToPath(new URL("../../crates/r-object-base", import.meta.url));
+	for (const folder of cratesOf(base)) {
+		assert.doesNotMatch(fs.readFileSync(path.join(folder, "Cargo.toml"), "utf8"), /^\s*r-object-assets(?:\.workspace)?\s*=/m, folder);
+	}
+});
+
 test("crates/r-object-deps names every outside library as the workspace's manifests do now", () => {
 	assert.equal(depsCrate(path.resolve(fileURLToPath(import.meta.url), "../../.."), true), undefined);
 });

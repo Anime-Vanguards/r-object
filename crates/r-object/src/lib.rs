@@ -25,6 +25,9 @@ pub use r_object_base::budget;
 pub use r_object_base::clean;
 pub mod cost {
     pub use r_object_cost::cost::*;
+    // Only the Studio check needs both the cost model and the capture session.
+    #[cfg(windows)]
+    pub mod studio;
 }
 pub use r_object_cost::inspect;
 pub mod job {
@@ -53,7 +56,7 @@ pub use in_base::{
 pub use in_top::{cap_memory, init_threads, report_crashes, work_here};
 pub use r_object_base::mp4;
 pub use r_object_base::nvenc;
-pub use r_object_base::output;
+pub use r_object_scene::output;
 #[doc(hidden)]
 pub use r_object_base::par;
 pub use r_object_scene::quality;
@@ -147,7 +150,7 @@ pub mod scene {
     pub use r_object_extract::scene::typed_delta;
     pub use r_object_playback::scene::playback::Playback;
 }
-pub use r_object_base::script;
+pub mod script;
 pub mod service {
     pub use r_object_service::service::*;
 }

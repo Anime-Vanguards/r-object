@@ -1094,12 +1094,11 @@ dependencies = [
  "mimalloc",
  "parking_lot",
  "png",
- "r-object-assets",
  "rayon",
  "serde",
  "serde_json",
  "web-time",
- "wgpu",
+ "wgpu-types",
  "windows-sys 0.61.2",
 ]
 
@@ -1186,7 +1185,6 @@ dependencies = [
  "png",
  "r-object-assets",
  "r-object-base",
- "r-object-draw",
  "r-object-image",
  "r-object-scene",
  "rayon",

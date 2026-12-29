@@ -23,7 +23,7 @@ pub use r_object_draw::lod;
 pub use r_object_base::mixer_rules;
 pub use r_object_base::mp4;
 pub use r_object_base::nvenc;
-pub use r_object_base::output;
+pub use r_object_draw::output;
 pub use r_object_base::par;
 #[cfg(test)]
 pub use r_object_scene::quality;

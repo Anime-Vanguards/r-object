@@ -772,9 +772,8 @@ pub fn prune_shader_dir_caches(used: &std::path::Path, budget: u64) {
 	}
 }
 
-/// Whether this process turned Vulkan's implicit layers off itself ([`headless_layers`]): the
-/// processes it starts (r-interface) get the environment they had.
-static LAYERS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[doc(hidden)]
+pub use super::in_base::own_loader_settings;
 
 /// Maximum texture views held in the bindless material descriptor array (`render::megabuffer`).
 pub const BINDLESS_MAX_TEXTURES: u32 = 8192;
@@ -796,15 +795,8 @@ fn headless_layers() {
 	if std::env::var_os("VK_LOADER_LAYERS_DISABLE").is_none() && std::env::var("R_OBJECT_VULKAN_LAYERS").map_or(true, |value| value != "1") {
 		// SAFETY: Windows' environment block is guarded by the system; read by the loader below
 		unsafe { std::env::set_var("VK_LOADER_LAYERS_DISABLE", "~implicit~") };
-		LAYERS_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+		super::in_base::mark_layers_off();
 	}
-}
-
-/// The environment variables of [`headless_layers`] this process set itself, for a child process
-/// that should load Vulkan as it would have.
-#[doc(hidden)]
-pub fn own_loader_settings() -> &'static [&'static str] {
-	if LAYERS_OFF.load(std::sync::atomic::Ordering::Relaxed) { &["VK_LOADER_LAYERS_DISABLE"] } else { &[] }
 }
 
 /// A process the render service does not start (`--no-service`, examples, calibration) loads only the

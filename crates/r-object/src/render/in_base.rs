@@ -3,6 +3,22 @@
 use parking_lot::Mutex;
 use std::collections::HashMap;
 
+/// Whether render::gpu turned Vulkan's implicit layers off itself. A child process
+/// (r-interface) keeps any setting that came from the caller.
+static LAYERS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[doc(hidden)]
+#[inline]
+pub fn mark_layers_off() {
+	LAYERS_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The loader settings this process set itself, to remove from a child's environment.
+#[doc(hidden)]
+pub fn own_loader_settings() -> &'static [&'static str] {
+	if LAYERS_OFF.load(std::sync::atomic::Ordering::Relaxed) { &["VK_LOADER_LAYERS_DISABLE"] } else { &[] }
+}
+
 /// Studio's level of detail for effects far from the camera: 1 within 200 studs, falling linearly to
 /// 0 at 1,000. A beam keeps that share of its segments (at least a tenth; `beams::lod_segments`), an
 /// emitter that share of what it emits by Rate (`particles::quads`; bursts keep all).

@@ -28,8 +28,6 @@ pub mod pixels;
 pub mod prices;
 pub mod report;
 mod slices;
-#[cfg(windows)]
-pub mod studio;
 pub mod timeline;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

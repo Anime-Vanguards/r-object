@@ -24,7 +24,10 @@ pub mod render {
     #[allow(unused_imports)]
     pub(crate) use crate::render::in_base::inner_pool_if_started;
 }
-pub mod script;
+pub mod script {
+    mod in_base;
+    pub use in_base::*;
+}
 pub mod service {
     pub mod http;
     #[doc(hidden)]
