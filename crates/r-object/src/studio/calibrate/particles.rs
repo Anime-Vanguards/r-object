@@ -14,6 +14,7 @@ use crate::render::camera::CameraSpec;
 use crate::scene::build::{ModelBuilder, PartSpec, cframe};
 use crate::scene::{Environment, Scene};
 
+
 /// What a particle run does before its capture: Luau for the capture Studio (after the model is
 /// loaded) and the same particles for r-object.
 #[derive(Clone, Debug)]
@@ -28,33 +29,6 @@ pub struct Setup {
 }
 
 impl Setup {
-	/// For live runs, r-object's mean image over `seeds` snapshots (each emitter's seed varied).
-	#[cfg(windows)]
-	pub fn mean_renders(&self, renderer: &crate::render::Renderer, scene: &Scene, request: &crate::render::ViewRequest, dir: &std::path::Path) -> anyhow::Result<()> {
-		if self.seeds == 0 {
-			return Ok(());
-		}
-		let mut sum: Vec<f32> = Vec::new();
-		let (mut width, mut height) = (0, 0);
-		for index in 0..self.seeds {
-			let mut scene = scene.clone();
-			for emitter in &mut scene.particles {
-				emitter.seed ^= (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-			}
-			let (images, _) = renderer.render(&scene, std::slice::from_ref(request))?;
-			let image = images.into_iter().next().ok_or_else(|| anyhow::anyhow!("no image"))?;
-			(width, height) = (image.width, image.height);
-			if sum.is_empty() {
-				sum = vec![0.0; image.rgba.len()];
-			}
-			for (total, &value) in sum.iter_mut().zip(&image.rgba) {
-				*total += value as f32;
-			}
-		}
-		let mean: Vec<u8> = sum.iter().map(|total| (total / self.seeds as f32).round() as u8).collect();
-		crate::output::write_png(&dir.join("r-object-mean.png"), width, height, &mean, true)
-	}
-
 	/// Gives r-object's emitters the particles the setup emits in Studio.
 	pub fn apply(&self, scene: &mut Scene) {
 		for emitter in &mut scene.particles {
@@ -79,7 +53,8 @@ pub fn setup(experiment: &str, run: &str) -> Option<Setup> {
 	setups().lock().ok()?.get(&(experiment.to_string(), run.to_string())).cloned()
 }
 
-pub(super) fn register(experiment: &str, run: &str, setup: Setup) {
+#[doc(hidden)]
+pub fn register(experiment: &str, run: &str, setup: Setup) {
 	if let Ok(mut setups) = setups().lock() {
 		setups.insert((experiment.to_string(), run.to_string()), setup);
 	}
@@ -87,7 +62,8 @@ pub(super) fn register(experiment: &str, run: &str, setup: Setup) {
 
 /// Studio: clear every emitter, emit a particle each (or its count by name), let them age `age`
 /// seconds, then freeze them.
-pub(super) fn freeze(age: f32, counts: &[(String, u32)]) -> Setup {
+#[doc(hidden)]
+pub fn freeze(age: f32, counts: &[(String, u32)]) -> Setup {
 	staggered(&[(age, 1)], counts)
 }
 
@@ -128,7 +104,8 @@ return #emitters",
 
 /// Studio: let every emitter run from empty for `wait` seconds (past its longest lifetime: its steady
 /// state); r-object draws its own steady state and the mean of `seeds` snapshots.
-fn steady(wait: f32, seeds: u32) -> Setup {
+#[doc(hidden)]
+pub fn steady(wait: f32, seeds: u32) -> Setup {
 	let luau = format!(
 		"local emitters = {{}}
 for _, e in workspace.RObjectCapture:GetDescendants() do
@@ -161,6 +138,7 @@ pub fn burst(name: &str) -> Option<(u32, u64)> {
 type Props = Vec<(&'static str, Variant)>;
 
 pub const SQUARE: &str = "rbxasset://textures/particles/SquareParticle.png";
+/// The arrow pointer: asymmetric both ways, so a shift of the pattern shows which way and how far.
 pub const ARROW: &str = "rbxasset://textures/ArrowCursor.png";
 
 pub fn solid(c: [f32; 3]) -> Variant {
@@ -185,7 +163,8 @@ pub fn add_emitter(model: &mut ModelBuilder, name: &str, at: Affine3A, set: &[(&
 }
 
 /// A ParticleEmitter with the experiments' defaults (see `add_emitter`) and `set` on top.
-pub(super) fn emitter_builder(name: &str, set: &[(&str, Variant)]) -> InstanceBuilder {
+#[doc(hidden)]
+pub fn emitter_builder(name: &str, set: &[(&str, Variant)]) -> InstanceBuilder {
 	let mut emitter = InstanceBuilder::new("ParticleEmitter")
 		.with_name(name)
 		.with_property("Rate", 0.0f32)
@@ -303,15 +282,7 @@ pub fn particle_age() -> Experiment {
 		add_emitter(&mut model, label, Affine3A::from_translation(center), &set);
 		centers.push(center);
 	}
-	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 10.0)), size: Vec3::new(200.0, 100.0, 1.0), color: [0, 0, 0], ..Default::default() });
-	let flat = Environment { brightness: 0.0, ambient: Vec3::splat(0.5), ..dark() };
-	let mut runs = Vec::new();
-	for age in [1.0f32, 2.5, 5.0, 7.5] {
-		let label = format!("age{age}");
-		runs.push(Run { label: label.clone(), environment: flat.clone(), camera: CameraSpec::LookAt { eye: [0.0, 0.0, -60.0], target: [0.0, 0.0, 0.0], fov: 30.0 } });
-		register(name, &label, freeze(age, &[]));
-	}
-	Experiment { name: name.into(), model, probes: Vec::new(), runs }
+	frozen_runs(name, model, &[1.0, 2.5, 5.0, 7.5], 60.0, 30.0)
 }
 
 /// Detail and Warp layers and AlphaErosion (Studio 0.749's beta "Particle Emitter Detail & Warp Effects", which must be
@@ -400,18 +371,18 @@ pub fn particle_layers() -> Experiment {
 	for ((label, set), center) in cases.into_iter().zip(&centers) {
 		add_emitter(&mut model, label, Affine3A::from_translation(*center), &[&[("Size", constant(2.0))][..], &saved[..], &set[..]].concat());
 	}
-	layers_runs(name, model)
+	frozen_runs(name, model, &[0.0, 2.0], 60.0, 30.0)
 }
 
-/// A layers experiment's runs: its particles frozen at ages 0 and 2 before a black wall, seen from the front in flat
-/// light.
-fn layers_runs(name: &str, mut model: ModelBuilder) -> Experiment {
+/// An experiment of particles frozen at these ages before a black wall, seen from the front in flat light, `distance`
+/// studs away.
+fn frozen_runs(name: &str, mut model: ModelBuilder, ages: &[f32], distance: f32, fov: f32) -> Experiment {
 	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 10.0)), size: Vec3::new(200.0, 100.0, 1.0), color: [0, 0, 0], ..Default::default() });
 	let flat = Environment { brightness: 0.0, ambient: Vec3::splat(0.5), ..dark() };
 	let mut runs = Vec::new();
-	for age in [0.0f32, 2.0] {
+	for &age in ages {
 		let label = format!("age{age}");
-		runs.push(Run { label: label.clone(), environment: flat.clone(), camera: CameraSpec::LookAt { eye: [0.0, 0.0, -60.0], target: [0.0, 0.0, 0.0], fov: 30.0 } });
+		runs.push(Run { label: label.clone(), environment: flat.clone(), camera: CameraSpec::LookAt { eye: [0.0, 0.0, -distance], target: [0.0, 0.0, 0.0], fov } });
 		register(name, &label, freeze(age, &[]));
 	}
 	Experiment { name: name.into(), model, probes: Vec::new(), runs }
@@ -438,7 +409,7 @@ pub fn particle_layers_absent() -> Experiment {
 		let center = Vec3::new(index as f32 * 6.0 - 9.0, 0.0, 0.0);
 		add_emitter(&mut model, label, Affine3A::from_translation(center), &[&[("Size", constant(2.0))][..], &set[..]].concat());
 	}
-	layers_runs(name, model)
+	frozen_runs(name, model, &[0.0, 2.0], 60.0, 30.0)
 }
 
 
@@ -484,28 +455,30 @@ pub fn particle_order() -> Experiment {
 	add_emitter(&mut model, "attachment-top", Affine3A::from_translation(d + Vec3::new(-3.0, 0.0, 0.0)) * turned, &[("Size", constant(0.5)), ("Speed", fixed(2.0))]);
 	add_emitter(&mut model, "attachment-right", Affine3A::from_translation(d + Vec3::new(0.0, -3.0, 0.0)) * turned, &[("Size", constant(0.5)), ("Speed", fixed(2.0)), ("EmissionDirection", Enum::from_u32(0).into())]);
 	let part = model.part(&PartSpec { name: "Emitter".into(), cframe: Affine3A::from_translation(d + Vec3::new(3.0, 0.0, 0.0)) * turned, size: Vec3::splat(0.05), transparency: 1.0, cast_shadow: false, ..Default::default() });
-	model.child(
-		part,
-		InstanceBuilder::new("ParticleEmitter")
-			.with_name("part-right")
-			.with_property("Rate", 0.0f32)
-			.with_property("Speed", fixed(2.0))
-			.with_property("Lifetime", NumberRange::new(10.0, 10.0))
-			.with_property("Size", constant(0.5))
-			.with_property("Transparency", constant(0.0))
-			.with_property("Color", solid([1.0, 1.0, 1.0]))
-			.with_property("TextureContent", rbx_dom_weak::types::Content::from_uri(SQUARE))
-			.with_property("LightEmission", 0.0f32)
-			.with_property("LightInfluence", 0.0f32)
-			.with_property("Rotation", fixed(0.0))
-			.with_property("RotSpeed", fixed(0.0))
-			.with_property("SpreadAngle", rbx_dom_weak::types::Vector2::new(0.0, 0.0))
-			.with_property("EmissionDirection", Enum::from_u32(0)),
-	);
+	model.child(part, moving_emitter("part-right").with_property("EmissionDirection", Enum::from_u32(0)));
 	runs.push(Run { label: "direction".into(), environment: flat.clone(), camera: camera(d) });
 	register(name, "direction", freeze(1.0, &[]));
 	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(60.0, 0.0, 12.0)), size: Vec3::new(300.0, 100.0, 1.0), color: [0, 0, 0], ..Default::default() });
 	Experiment { name: name.into(), model, probes: Vec::new(), runs }
+}
+
+/// The emitter under a part of `particle_order` and `particle_motion`: Speed 2, and only these
+/// properties set (`emitter_builder` sets more, which would change the models' capture keys).
+fn moving_emitter(name: &str) -> InstanceBuilder {
+	InstanceBuilder::new("ParticleEmitter")
+		.with_name(name)
+		.with_property("Rate", 0.0f32)
+		.with_property("Speed", fixed(2.0))
+		.with_property("Lifetime", NumberRange::new(10.0, 10.0))
+		.with_property("Size", constant(0.5))
+		.with_property("Transparency", constant(0.0))
+		.with_property("Color", solid([1.0, 1.0, 1.0]))
+		.with_property("TextureContent", rbx_dom_weak::types::Content::from_uri(SQUARE))
+		.with_property("LightEmission", 0.0f32)
+		.with_property("LightInfluence", 0.0f32)
+		.with_property("Rotation", fixed(0.0))
+		.with_property("RotSpeed", fixed(0.0))
+		.with_property("SpreadAngle", rbx_dom_weak::types::Vector2::new(0.0, 0.0))
 }
 
 /// Which emitters move their particles: Speed 2 from an attachment and from a tiny part, each unturned
@@ -519,23 +492,7 @@ pub fn particle_motion() -> Experiment {
 	add_emitter(&mut model, "attachment-turned", Affine3A::from_translation(Vec3::new(-2.0, -3.0, 0.0)) * turned, &moving());
 	for (label, x, rotation) in [("part", 2.0f32, Affine3A::IDENTITY), ("part-turned", 6.0, turned)] {
 		let part = model.part(&PartSpec { name: format!("{label}-part"), cframe: Affine3A::from_translation(Vec3::new(x, -3.0, 0.0)) * rotation, size: Vec3::splat(0.05), transparency: 1.0, cast_shadow: false, ..Default::default() });
-		model.child(
-			part,
-			InstanceBuilder::new("ParticleEmitter")
-				.with_name(label)
-				.with_property("Rate", 0.0f32)
-				.with_property("Speed", fixed(2.0))
-				.with_property("Lifetime", NumberRange::new(10.0, 10.0))
-				.with_property("Size", constant(0.5))
-				.with_property("Transparency", constant(0.0))
-				.with_property("Color", solid([1.0, 1.0, 1.0]))
-				.with_property("TextureContent", rbx_dom_weak::types::Content::from_uri(SQUARE))
-				.with_property("LightEmission", 0.0f32)
-				.with_property("LightInfluence", 0.0f32)
-				.with_property("Rotation", fixed(0.0))
-				.with_property("RotSpeed", fixed(0.0))
-				.with_property("SpreadAngle", rbx_dom_weak::types::Vector2::new(0.0, 0.0)),
-		);
+		model.child(part, moving_emitter(label));
 	}
 	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 12.0)), size: Vec3::new(200.0, 100.0, 1.0), color: [0, 0, 0], ..Default::default() });
 	let flat = Environment { brightness: 0.0, ambient: Vec3::splat(0.5), ..dark() };
@@ -1678,149 +1635,6 @@ pub fn particle_soft_size() -> Experiment {
 	Experiment { name: name.into(), model, probes: Vec::new(), runs }
 }
 
-
-/// A real model's particles at their steady state (`particle-model:<file>` or
-/// `particle-model:<file>|<instance path>` for a part of a place, e.g. an NPC with an aura): the
-/// default lighting and sky (a place's own sky need not load in the capture Studio), the default
-/// orbit view and a closer one; Studio's mean over a burst of frames against r-object's mean over seeded
-/// snapshots. Named after the model: `particle-model-<last two names of the path>`.
-pub fn particle_model(spec: &str) -> anyhow::Result<Experiment> {
-	let (path, select) = match spec.split_once('|') {
-		Some((path, select)) => (path, Some(select)),
-		None => (spec, None),
-	};
-	let names: Vec<String> = match select {
-		Some(select) => select.replace("[\"", ".").replace("\"]", ".").split('.').filter(|name| !name.is_empty()).map(str::to_string).collect(),
-		None => vec![std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned()],
-	};
-	let label: String = names[names.len().saturating_sub(2)..].join("-").to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-	let name = format!("particle-model-{label}");
-	let name = name.as_str();
-	let mut document = crate::scene::load::read_file(std::path::Path::new(path))?;
-	if let Some(select) = select {
-		document.select(select)?;
-	}
-	let scene = crate::scene::extract::extract(&document);
-	let longest = scene.particles.iter().map(|emitter| emitter.lifetime.0.max(emitter.lifetime.1) / emitter.time_scale.max(0.05)).fold(0.0f32, f32::max);
-	let environment = Environment::default();
-	let mut model = ModelBuilder::new("ParticleModel");
-	let roots = document.roots.clone();
-	model.dom = document.dom;
-	let container = model.dom.insert(model.dom.root_ref(), InstanceBuilder::new("Model").with_name("ParticleModel"));
-	for root in roots {
-		model.dom.transfer_within(root, container);
-	}
-	model.model = container;
-	let runs = vec![
-		Run { label: "orbit".into(), environment: environment.clone(), camera: CameraSpec::Orbit { yaw: 30.0, pitch: 20.0, distance: None, padding: 0.08, target: None, fov: 50.0 } },
-		Run { label: "close".into(), environment, camera: CameraSpec::Orbit { yaw: -20.0, pitch: 10.0, distance: None, padding: 0.3, target: None, fov: 30.0 } },
-	];
-	for run in &runs {
-		register(name, &run.label, steady(longest.min(20.0) + 0.5, 16));
-	}
-	Ok(Experiment { name: name.into(), model, probes: Vec::new(), runs })
-}
-
-/// A scene's emitters in their steady state seen from its own camera (`particle-view:<file>|<instance
-/// path>|<eye x,y,z>|<target x,y,z>|<fov>`, e.g. a cutscene record's scene.rbxm and a camera of its
-/// track): every emitter under the path switched on at its own TimeScale, over black (a black wall
-/// 3,000 studs past the target), in the dark; Studio's mean over a burst of frames against r-object's mean
-/// over seeded snapshots; a sixth field keeps only the emitters of those names (comma-separated, empty:
-/// all) and names the experiment after them, a seventh lays the file's Lighting children at those paths
-/// (comma-separated: post effects, an Atmosphere, a Sky) over the dark. Named
-/// `particle-view-<last two names of the path>[-<kept>][-lit]`.
-pub fn particle_view(spec: &str) -> anyhow::Result<Experiment> {
-	let fields: Vec<&str> = spec.split('|').collect();
-	anyhow::ensure!((5..=7).contains(&fields.len()), "particle-view:<file>|<instance path>|<eye x,y,z>|<target x,y,z>|<fov>[|<emitter names>[|<Lighting child paths>]]");
-	let kept: Option<Vec<&str>> = fields.get(5).filter(|names| !names.trim().is_empty()).map(|names| names.split(',').map(str::trim).collect());
-	let mut environment = dark();
-	if let Some(paths) = fields.get(6) {
-		for path in paths.split(',').map(str::trim).filter(|path| !path.is_empty()) {
-			// Lighting's own properties as Name=value (a colour as r/g/b, 0-1)
-			if let Some((property, value)) = path.split_once('=') {
-				let numbers: Vec<f32> = value.split('/').map(|part| part.trim().parse::<f32>()).collect::<Result<_, _>>()?;
-				let color = |numbers: &[f32]| if numbers.len() == 3 { Vec3::new(numbers[0], numbers[1], numbers[2]) } else { Vec3::splat(numbers[0]) };
-				match property.trim() {
-					"ClockTime" => environment.clock_time = numbers[0],
-					"Brightness" => environment.brightness = numbers[0],
-					"GeographicLatitude" => environment.geographic_latitude = numbers[0],
-					"EnvironmentDiffuseScale" => environment.environment_diffuse_scale = numbers[0],
-					"EnvironmentSpecularScale" => environment.environment_specular_scale = numbers[0],
-					"ExposureCompensation" => environment.exposure_compensation = numbers[0],
-					"Ambient" => environment.ambient = color(&numbers),
-					"OutdoorAmbient" => environment.outdoor_ambient = color(&numbers),
-					"ColorShift_Top" => environment.color_shift_top = color(&numbers),
-					"ColorShift_Bottom" => environment.color_shift_bottom = color(&numbers),
-					other => anyhow::bail!("particle-view: no Lighting property {other:?}"),
-				}
-				continue;
-			}
-			let mut lighting = crate::scene::load::read_file(std::path::Path::new(fields[0]))?;
-			lighting.select(path)?;
-			let child = lighting.dom.get_by_ref(lighting.roots[0]).ok_or_else(|| anyhow::anyhow!("broken DOM"))?;
-			environment.apply_child(child);
-		}
-	}
-	let vector = |text: &str| -> anyhow::Result<Vec3> {
-		let values: Vec<f32> = text.split(',').map(|value| value.trim().parse::<f32>()).collect::<Result<_, _>>()?;
-		anyhow::ensure!(values.len() == 3, "{text:?} is not x,y,z");
-		Ok(Vec3::new(values[0], values[1], values[2]))
-	};
-	let (eye, target, fov) = (vector(fields[2])?, vector(fields[3])?, fields[4].trim().parse::<f32>()?);
-	let names: Vec<String> = fields[1].replace("[\"", ".").replace("\"]", ".").split('.').filter(|name| !name.is_empty()).map(str::to_string).collect();
-	let mut label: String = names[names.len().saturating_sub(2)..].join("-");
-	if let Some(kept) = &kept {
-		label = format!("{label}-{}", kept.join("-"));
-	}
-	if fields.len() == 7 {
-		label.push_str("-lit");
-	}
-	let label: String = label.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-	let name = format!("particle-view-{label}");
-	let mut document = crate::scene::load::read_file(std::path::Path::new(fields[0]))?;
-	document.select(fields[1])?;
-	let mut longest = 0.0f32;
-	for referent in document.dom.descendants_of(document.dom.root_ref()).map(|instance| instance.referent()).collect::<Vec<_>>() {
-		let Some(instance) = document.dom.get_by_ref_mut(referent) else { continue };
-		if instance.class == "ParticleEmitter" {
-			if kept.as_ref().is_some_and(|kept| !kept.contains(&instance.name.as_str())) {
-				document.dom.destroy(referent);
-				continue;
-			}
-			instance.properties.insert("Enabled".into(), true.into());
-		}
-	}
-	let scene = crate::scene::extract::extract(&document);
-	for emitter in &scene.particles {
-		longest = longest.max(emitter.lifetime.0.max(emitter.lifetime.1) / emitter.time_scale.max(0.05));
-	}
-	let mut model = ModelBuilder::new("ParticleView");
-	let roots = document.roots.clone();
-	model.dom = document.dom;
-	let container = model.dom.insert(model.dom.root_ref(), InstanceBuilder::new("Model").with_name("ParticleView"));
-	for root in roots {
-		model.dom.transfer_within(root, container);
-	}
-	model.model = container;
-	let ahead = (target - eye).normalize();
-	model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_rotation_translation(glam::Quat::from_rotation_arc(Vec3::Z, ahead), target + ahead * 3000.0), size: Vec3::new(2048.0, 2048.0, 1.0), color: [0, 0, 0], cast_shadow: false, ..Default::default() });
-	let runs = vec![Run { label: "view".into(), environment, camera: CameraSpec::LookAt { eye: eye.into(), target: target.into(), fov } }];
-	let luau = format!(
-		"local emitters = {{}}
-for _, e in workspace.RObjectCapture:GetDescendants() do
-	if e:IsA(\"ParticleEmitter\") then
-		e.Enabled = true
-		e:Clear()
-		table.insert(emitters, e)
-	end
-end
-task.wait({})
-return #emitters",
-		longest.min(30.0) + 0.5
-	);
-	register(&name, "view", Setup { luau, bursts: Vec::new(), counts: Vec::new(), seeds: 64 });
-	Ok(Experiment { name, model, probes: Vec::new(), runs })
-}
 
 /// How particles face the camera: Squash at several values, VelocityParallel moving diagonally on
 /// screen (and with a Rotation), VelocityPerpendicular moving sideways and up seen obliquely,

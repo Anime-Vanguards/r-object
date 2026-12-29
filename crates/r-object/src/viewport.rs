@@ -104,7 +104,7 @@ pub fn view_request(snapshot: &Snapshot) -> Result<ViewRequest> {
 	}
 	ensure!(snapshot.skybox_orientation.iter().all(|angle| angle.is_finite()), "viewport skyboxOrientation must be finite");
 	let background = match &snapshot.background {
-		Some(fill) => Background::Frame { color: fill.color, alpha: 1.0 - fill.transparency.clamp(0.0, 1.0) },
+		Some(fill) => Background::Frame { color: fill.color, alpha: 1.0 - fill.transparency.clamp(0.0, 1.0), under: false },
 		None => Background::Transparent,
 	};
 	let mut view = ViewRequest { width: snapshot.width, height: snapshot.height, camera: snapshot.camera.clone(), background, bloom: false, ..Default::default() };
@@ -171,7 +171,7 @@ pub fn render(renderer: &Renderer, request: &Value) -> Result<Value> {
 	scene.in_viewport_frame(lighting(&snapshot, &document, frame));
 
 	// the meshes and textures not on disk yet, many at a time (as `r-object render` does); the render then reads the disk
-	renderer.assets.warm(&crate::render::downloads(&scene));
+	renderer.assets.warm(&crate::render::view_downloads(&scene));
 	let (images, stats) = renderer.render(&scene, std::slice::from_ref(&view))?;
 	ensure!(stats.missing.is_empty(), "ViewportFrame assets unavailable: {}", stats.missing.join("; "));
 	let image = &images[0];
@@ -432,7 +432,7 @@ mod tests {
 		let samples = |fields: Value| view_request(&parsed(with(fields))).unwrap().msaa;
 		assert_eq!([json!({ "quality": 10 }), json!({ "quality": 17 }), json!({ "quality": 18 })].map(samples), [1, 2, 4]);
 		assert_eq!([json!({ "quality": 10, "deviceScale": 1.5 }), json!({ "quality": 10, "deviceScale": 2 })].map(samples), [1, 4]);
-		let before = format!("{:?}", ViewRequest { width: 64, height: 64, camera: parsed(snapshot(64)).camera, background: Background::Frame { color: [0.0, 0.0, 1.0], alpha: 1.0 }, bloom: false, ..Default::default() });
+		let before = format!("{:?}", ViewRequest { width: 64, height: 64, camera: parsed(snapshot(64)).camera, background: Background::Frame { color: [0.0, 0.0, 1.0], alpha: 1.0, under: false }, bloom: false, ..Default::default() });
 		for fields in [json!({}), json!({ "deviceScale": 1 }), json!({ "deviceScale": 3 })] {
 			assert_eq!(format!("{:?}", view_request(&parsed(with(fields.clone()))).unwrap()), before, "{fields}");
 		}
@@ -466,9 +466,7 @@ mod tests {
 			value.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
 			let reply = worker.answer(&json!({ "viewport": value, "out": out }).to_string());
 			assert!(reply["error"].is_null(), "{reply}");
-			let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&out).unwrap())).read_info().unwrap();
-			let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
-			reader.next_frame(&mut rgba).unwrap();
+			let (_, _, rgba) = crate::output::decode_png(&out).unwrap();
 			rgba.as_chunks::<4>().0.to_vec()
 		};
 		// the block is white and the fill blue, so red is the block's share of a pixel
@@ -544,9 +542,7 @@ mod tests {
 			});
 			let reply = worker.answer(&json!({ "viewport": value, "out": out }).to_string());
 			assert!(reply["error"].is_null(), "{reply}");
-			let mut reader = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&out).unwrap())).read_info().unwrap();
-			let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
-			reader.next_frame(&mut rgba).unwrap();
+			let (_, _, rgba) = crate::output::decode_png(&out).unwrap();
 			// the ball's middle, 5 x 5 pixels (it is about 22 pixels across)
 			let mut sum = [0f32; 3];
 			for y in 30..35 {
@@ -598,11 +594,8 @@ mod tests {
 		let out = state.join("frame.png");
 		let reply = worker.answer(&json!({ "viewport": snapshot(64), "out": out }).to_string());
 		assert_eq!(reply["background"], json!(true), "{reply}");
-		let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&out).unwrap()));
-		let mut reader = decoder.read_info().unwrap();
-		let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
-		let info = reader.next_frame(&mut rgba).unwrap();
-		assert_eq!((info.width, info.height), (64, 64));
+		let (width, height, rgba) = crate::output::decode_png(&out).unwrap();
+		assert_eq!((width, height), (64, 64));
 		let pixel = |x: usize, y: usize| &rgba[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4];
 		assert_eq!(pixel(1, 1), [0, 0, 255, 255], "the fill at a corner");
 		let middle = pixel(32, 32);

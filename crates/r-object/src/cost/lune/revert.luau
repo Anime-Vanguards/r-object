@@ -43,7 +43,14 @@ local function value(kind: string, raw: any): any
 end
 local NAMES = { Color3uint8 = "Color", MaterialVariantSerialized = "MaterialVariant" }
 
-local reverted = 0
+-- (a change can be found on its target and on what it parked: counted once)
+local reverted, counted = 0, {}
+local function count(key: string)
+	if not counted[key] then
+		counted[key] = true
+		reverted += 1
+	end
+end
 -- set properties and cloned appearances, on every instance that lists a key
 for _, instance in game:GetDescendants() do
 	local cloneKey = instance:GetAttribute("RObjectCostKey")
@@ -56,14 +63,25 @@ for _, instance in game:GetDescendants() do
 		continue
 	end
 	local left = {}
-	for key in string.gmatch(keys, "[^,]+") do
+	-- the keys are joined by commas and a name in one can hold commas too: the shortest run of pieces that is a key of the list
+	local pieces, at = string.split(keys, ","), 1
+	while at <= #pieces do
+		local key, last = pieces[at], at
+		while not byKey[key] and last < #pieces do
+			last += 1
+			key ..= "," .. pieces[last]
+		end
 		local change = byKey[key]
+		if not change then
+			key, last = pieces[at], at
+		end
+		at = last + 1
 		if change and (not wanted or wanted[key]) then
 			if change.op == "set" then
 				local target: any = instance
 				target[NAMES[change.property] or change.property] = value(change.valueType, change.before)
 			end
-			reverted += 1
+			count(key)
 		else
 			table.insert(left, key)
 		end
@@ -81,7 +99,7 @@ if removed then
 				instance.Parent = back.Value
 				back:Destroy()
 				instance:SetAttribute("RObjectCostKey", nil)
-				reverted += 1
+				count(key)
 			end
 		end
 	end

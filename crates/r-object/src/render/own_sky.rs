@@ -15,9 +15,12 @@ const SIDES: [&str; 6] = ["bk", "dn", "ft", "lf", "rt", "up"];
 
 /// The sky's radiance straight up, at the horizon and straight down: the gradient r-object has always drawn where it had no sky
 /// image ([`environment::gradient`]).
-pub(super) const ZENITH: Vec3 = Vec3::new(0.22, 0.42, 0.85);
-pub(super) const HORIZON: Vec3 = Vec3::new(0.62, 0.74, 0.92);
-pub(super) const GROUND: Vec3 = Vec3::new(0.35, 0.33, 0.3);
+#[doc(hidden)]
+pub const ZENITH: Vec3 = Vec3::new(0.22, 0.42, 0.85);
+#[doc(hidden)]
+pub const HORIZON: Vec3 = Vec3::new(0.62, 0.74, 0.92);
+#[doc(hidden)]
+pub const GROUND: Vec3 = Vec3::new(0.35, 0.33, 0.3);
 
 /// Texels a side of a side's image: the gradient has no detail finer than them.
 const SIDE: u32 = 256;
@@ -31,10 +34,31 @@ enum Body {
 	Moon,
 }
 
+fn side(path: &str) -> Option<usize> {
+	let name = path.strip_prefix("textures/sky/sky512_")?.strip_suffix(".tex")?;
+	SIDES.iter().position(|side| *side == name)
+}
+
+/// The diffuse light of our gradient, leaving its picture and reflections alone. On the grey board 8 studs off in
+/// render::post's near outline test, r-object draws [156, 185, 200] with the installed sky and [156, 162, 171] with the
+/// gradient alone. The dimmer light puts more of the blurred edge in the toe of the tone curve. These gains on the sky
+/// light give [156, 186, 202] without changing the blur.
+#[doc(hidden)]
+pub fn light_scale(face: &r_object_assets::Fetched) -> Vec3 {
+	if face.source == r_object_assets::Source::StandIn
+		&& let Ok(r_object_assets::ContentId::StudioAsset(path)) = r_object_assets::ContentId::parse(&face.uri)
+		&& side(&path.to_ascii_lowercase()).is_some()
+	{
+		Vec3::new(1.0, 2.1, 2.4)
+	} else {
+		Vec3::ONE
+	}
+}
+
 /// The stand-in for the default sky's file at the `rbxasset://` path `path` (in small letters), when it is one of them.
 pub(super) fn file(path: &str) -> Option<Image> {
-	if let Some(name) = path.strip_prefix("textures/sky/sky512_").and_then(|name| name.strip_suffix(".tex")) {
-		return SIDES.iter().position(|side| *side == name).map(side_image);
+	if let Some(index) = side(path) {
+		return Some(side_image(index));
 	}
 	match path {
 		"sky/sun.jpg" => Some(body_image(Body::Sun)),

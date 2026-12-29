@@ -1,7 +1,7 @@
 //! Submitted images whose readbacks can finish while the caller prepares the next frame.
 
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Instant;
+use web_time::Instant;
 
 use super::gpu::Submitted;
 
@@ -143,7 +143,8 @@ impl<'a> PendingView<'a> {
 
 	/// Streams tightly packed NV12 and, at sheet moments, the exact lossless RGBA. Frames with
 	/// CPU overlays convert after composition instead, so their colour and ordering stay intact.
-	pub(crate) fn with_nv12<T>(mut self, stats: &mut RenderStats, consume: impl FnOnce(&[u8], Option<&[u8]>, Option<super::nv12::Nv12Stats>) -> Result<T>) -> Result<T> {
+	#[doc(hidden)]
+	pub fn with_nv12<T>(mut self, stats: &mut RenderStats, consume: impl FnOnce(&[u8], Option<&[u8]>, Option<super::nv12::Nv12Stats>) -> Result<T>) -> Result<T> {
 		let Some(mut rows) = self.nv12.take() else {
 			let flatten = self.flatten;
 			let mut conversion_ms = 0.0;
@@ -179,7 +180,8 @@ impl<'a> PendingView<'a> {
 	/// [`PendingView::with_nv12`], the frame's NV12 kept after it ([`Held`]: its staging buffer, unmapped
 	/// and not given back, or the bytes converted on the CPU) for the encoder to take again when the next
 	/// frame is the same one (video.rs).
-	pub(crate) fn with_nv12_held<T>(mut self, stats: &mut RenderStats, consume: impl FnOnce(&[u8], Option<&[u8]>, Option<super::nv12::Nv12Stats>) -> Result<T>) -> Result<(T, Held<'a>)> {
+	#[doc(hidden)]
+	pub fn with_nv12_held<T>(mut self, stats: &mut RenderStats, consume: impl FnOnce(&[u8], Option<&[u8]>, Option<super::nv12::Nv12Stats>) -> Result<T>) -> Result<(T, Held<'a>)> {
 		let (renderer, submission) = (self.renderer, self.submission);
 		let Some(mut rows) = self.nv12.take() else {
 			let flatten = self.flatten;
@@ -212,7 +214,8 @@ impl<'a> PendingView<'a> {
 
 	/// [`PendingView::with_rgba`], the frame's RGBA kept after it as [`PendingView::with_nv12_held`] keeps
 	/// NV12.
-	pub(crate) fn with_rgba_held<T>(mut self, stats: &mut RenderStats, consume: impl FnOnce(ViewImage, &[u8]) -> Result<T>) -> Result<(T, Held<'a>)> {
+	#[doc(hidden)]
+	pub fn with_rgba_held<T>(mut self, stats: &mut RenderStats, consume: impl FnOnce(ViewImage, &[u8]) -> Result<T>) -> Result<(T, Held<'a>)> {
 		let (renderer, submission) = (self.renderer, self.submission);
 		let contiguous = self.rgba.as_ref().is_some_and(|rows| rows.readback.bytes_per_row == self.image.width * 4);
 		if !contiguous || self.highlight.is_some() || self.gui.is_some() || self.ids.is_some() || self.layers.is_some() {
@@ -280,7 +283,7 @@ impl<'a> PendingView<'a> {
 				width,
 				height,
 				opaque: layers.opaque.read(gpu, submission, width)?,
-				depth: layers.depth.read(gpu, submission, width)?,
+				depth: self.image.camera.nearness(layers.depth.read(gpu, submission, width)?),
 				blended: layers.pixels.read(gpu, submission, width)?,
 				part_blended: layers.parts.read(gpu, submission, layers.part_count)?,
 			});
@@ -310,7 +313,7 @@ impl<'a> PendingView<'a> {
 			self.image.ids = Some(ids.read(gpu, submission, self.image.width)?);
 		}
 		if let Some(depth) = &mut self.depth {
-			self.image.depth = Some(depth.read(gpu, submission, self.image.width)?);
+			self.image.depth = Some(self.image.camera.nearness(depth.read(gpu, submission, self.image.width)?));
 		}
 		self.read_layers()?;
 		// The staging buffer was detached from the render's lease until its mapping finished.
@@ -325,7 +328,8 @@ impl<'a> PendingView<'a> {
 /// A frame's pixels as the encoder took them, kept to be taken again ([`PendingView::with_nv12_held`]):
 /// its staging buffer, mapped again when they are (its GPU work long done), given back to the pool when
 /// this goes; or bytes made on the CPU.
-pub(crate) struct Held<'a> {
+#[doc(hidden)]
+pub struct Held<'a> {
 	renderer: &'a Renderer,
 	submission: Submitted,
 	source: HeldSource,
@@ -338,7 +342,8 @@ enum HeldSource {
 
 impl Held<'_> {
 	/// The kept pixels, the same bytes as when first taken.
-	pub(crate) fn with<T>(&self, consume: impl FnOnce(&[u8]) -> T) -> Result<T> {
+	#[doc(hidden)]
+	pub fn with<T>(&self, consume: impl FnOnce(&[u8]) -> T) -> Result<T> {
 		match &self.source {
 			HeldSource::Owned(bytes) => Ok(consume(bytes)),
 			HeldSource::Buffer { buffer, length, size } => {

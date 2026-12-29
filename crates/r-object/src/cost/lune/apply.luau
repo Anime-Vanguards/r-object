@@ -141,6 +141,10 @@ for _, change in list.changes do
 		addKey(target, change.key)
 	elseif op == "surfaceAppearance" then
 		local source = resolved[change.key .. "#from"]
+		if change.fromSteps and not source then
+			table.insert(missing, change.key .. " (its source is not in this place)")
+			continue
+		end
 		for _, child in target:GetChildren() do
 			if child.ClassName == "SurfaceAppearance" then
 				park(child, change.key)

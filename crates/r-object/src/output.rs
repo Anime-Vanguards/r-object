@@ -92,7 +92,8 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 /// way at once (two devices' pipeline caches, two jobs' summaries of one folder) each have their own and
 /// neither renames the other's half-written file into place. Its extension begins with `tmp`
 /// ([`crate::clean`] knows a leftover one by that).
-pub(crate) fn temporary_of(path: &Path) -> PathBuf {
+#[doc(hidden)]
+pub fn temporary_of(path: &Path) -> PathBuf {
 	static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 	path.with_extension(format!("tmp{}-{}", std::process::id(), WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
 }
@@ -143,18 +144,23 @@ pub fn write_atomic_with(path: &Path, write: impl FnOnce(&mut BufWriter<std::fs:
 
 /// Whether two files hold the same bytes, read a chunk at a time.
 fn same_files(a: &Path, b: &Path) -> bool {
-	use std::io::Read;
 	let (Ok(meta_a), Ok(meta_b)) = (std::fs::metadata(a), std::fs::metadata(b)) else { return false };
 	if !meta_b.is_file() || meta_a.len() != meta_b.len() {
 		return false;
 	}
 	let (Ok(file_a), Ok(file_b)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
-	let (mut reader_a, mut reader_b) = (std::io::BufReader::with_capacity(1 << 20, file_a), std::io::BufReader::with_capacity(1 << 20, file_b));
+	same_bytes(file_a, file_b)
+}
+
+/// Whether `a` and `b` read the same bytes to their ends, a chunk at a time (no when a read fails).
+pub(crate) fn same_bytes(a: impl std::io::Read, b: impl std::io::Read) -> bool {
+	use std::io::Read;
+	let (mut reader_a, mut reader_b) = (std::io::BufReader::with_capacity(1 << 20, a), std::io::BufReader::with_capacity(1 << 20, b));
 	let (mut chunk_a, mut chunk_b) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
 	loop {
 		let Ok(read) = reader_a.read(&mut chunk_a) else { return false };
 		if read == 0 {
-			return true;
+			return matches!(reader_b.read(&mut chunk_b), Ok(0));
 		}
 		if reader_b.read_exact(&mut chunk_b[..read]).is_err() || chunk_a[..read] != chunk_b[..read] {
 			return false;
@@ -187,16 +193,7 @@ pub fn unchanged(path: &Path, bytes: &[u8]) -> bool {
 
 pub fn decode_png(path: &Path) -> Result<(u32, u32, Vec<u8>)> {
 	let file = std::fs::File::open(path).with_context(|| format!("opening {}", path.display()))?;
-	decode_png_from(std::io::BufReader::new(file))
-}
-
-/// [`decode_png`] of a PNG file's bytes.
-pub fn decode_png_bytes(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>)> {
-	decode_png_from(std::io::Cursor::new(bytes))
-}
-
-fn decode_png_from(reader: impl std::io::BufRead + std::io::Seek) -> Result<(u32, u32, Vec<u8>)> {
-	let mut decoder = png::Decoder::new(reader);
+	let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
 	decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
 	let mut reader = decoder.read_info().context("PNG header")?;
 	let mut buffer = vec![0; reader.output_buffer_size().context("PNG size")?];
@@ -351,7 +348,7 @@ static STATE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 /// They differ in where macOS keeps the cache. The first call decides, so r-object's binary calls
 /// [`init_binary`] before it.
 pub fn store_dir() -> Option<PathBuf> {
-	if cfg!(test) {
+	if crate::testing::on() {
 		return None;
 	}
 	static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();

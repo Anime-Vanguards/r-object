@@ -1,9 +1,18 @@
 """Tests of board.py: python tools/board/test_board.py"""
+import collections
 import contextlib
+import hashlib
 import io
 import json
+import math
+import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -152,6 +161,17 @@ class LightingSets(unittest.TestCase):
 	def test_a_case_naming_none_of_the_three_gets_no_sets(self):
 		self.assertEqual(self.sets(ClockTime=14.5), [])
 
+	def test_the_loop_reads_a_set_as_r_object_does(self):
+		import loop
+		read = [loop.set_value(text) for text in ("4", "true", "[1, 0.5]", "rbxassetid://9873295432")]
+		self.assertEqual(read, [4, True, [1, 0.5], "rbxassetid://9873295432"])
+
+	def test_an_uploaded_map_reaches_r_object_as_a_set(self):
+		plates = [{"maps": {"ColorMap": [0, 0, 0]}}, {"maps": {"ColorMap": [0, 0, 0], "NormalMap": "rbxassetid://9873295432"}}]
+		self.assertEqual(board.map_sets({"context": {"plates": plates}}),
+			["--set", 'Plate2.SurfaceAppearance.NormalMapContent=rbxassetid://9873295432'])
+		self.assertEqual(board.map_sets({"context": {}}), [])
+
 
 class Places(unittest.TestCase):
 	def test_a_place_case_is_keyed_by_its_file_and_drawn_from_it(self):
@@ -185,6 +205,863 @@ class Stages(unittest.TestCase):
 		lighting = next(item for item in root.iter("Item") if item.get("class") == "Lighting")
 		saved = {value.get("name"): value.text for value in lighting.find("Properties")}
 		self.assertEqual(saved, {"Name": "Lighting", "LightingStyle": "0", "PrioritizeLightingQuality": "true", "Technology": "4"})
+
+
+class Recordings(unittest.TestCase):
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.root = Path(tmp.name)
+		self.case = {"group": "shapes", "name": "block", "key": "x", "size": [320, 180], "quality": 21, "context": {},
+			"camera": {"eye": [0, 0, 1], "target": [0, 0, 0], "fov": 50}}
+		fov = math.degrees(2 * math.atan(math.tan(math.radians(25)) * 224 / 180))
+		self.camera = {"mode": "lookAt", **self.case["camera"], "fov": fov}
+		self.args = ["--size", "324x224@1.5", "--quality", "21", "--camera", json.dumps(self.camera, sort_keys=True)]
+		for name, value in (("CACHE", self.root), ("CLIENT", {"id": "default"}), ("REFS_FROM", {}), ("CHECKED_TAKES", {})):
+			self.enter_patch(mock.patch.object(board, name, value))
+
+	def enter_patch(self, patch):
+		patch.start()
+		self.addCleanup(patch.stop)
+
+	def take(self, folder, n, scale=1.5, key="x"):
+		path = self.root / folder / key / f"take-{n}.webp"
+		path.parent.mkdir(parents=True, exist_ok=True)
+		path.touch()
+		path.with_suffix(".json").write_text(json.dumps({"view": [324, 224], "centre_of_view": True, "device_scale": scale}))
+		return path
+
+	def test_render_uses_the_selected_recording_for_both_frames(self):
+		paths = [self.take("checked", n) for n in (1, 2)]
+		self.take("refs/default", 1, scale=1)
+		checked = self.root / "checked.json"
+		checked.write_text(json.dumps({"x": list(map(str, paths))}))
+		refs = self.root / "refs.json"
+		refs.write_text(json.dumps([{"client": {"id": "studio-edit", "directory": str(self.root / "other")}, "keys": ["x"]}]))
+		studio = [self.take("other", n, scale=2) for n in (1, 2)]
+		seen = []
+
+		def draw(c, exe, out):
+			seen.append((board.takes(c), board.recorded_view(c), board.recorded_scale(c)))
+			return c, None
+
+		args = ["board.py", "render", "--r-object", "unused", "--run", str(self.root), "--checked-takes", str(checked)]
+		with mock.patch.object(board, "ExclusiveGate"), mock.patch.object(board, "all_cases", return_value=[self.case]), \
+				mock.patch.object(board, "has_maps", return_value=True), mock.patch.object(board, "render_case", side_effect=draw), \
+				contextlib.redirect_stderr(io.StringIO()):
+			for extra in (["--refs-from", str(refs)], []):
+				with mock.patch.object(sys, "argv", args + extra):
+					board.main()
+		self.assertEqual(seen, [(studio, (324, 224), 2)] * 2 + [(paths, (324, 224), 1.5)] * 2)
+
+	def output(self, name="x", size=(320, 180)):
+		from PIL import Image
+		path = self.root / "shapes" / f"{name}.png"
+		path.parent.mkdir(exist_ok=True)
+		Image.new("RGB", size, "white").save(path)
+		path.with_suffix(".given.json").write_text(json.dumps({"args": self.args}))
+		return path
+
+	def inputs(self, key="x"):
+		from PIL import Image
+		for n in (1, 2):
+			Image.new("RGB", self.case["size"], "white").save(self.take("refs/default", n, key=key), lossless=True)
+		return self.output(key)
+
+	def publish(self, cases, *extra):
+		args = ["board.py", "score", "--run", str(self.root), "--write", "--frames", *extra]
+		client = {"id": "default", "source": "studio-public-api", "studio": "test", "build": "test"}
+		with mock.patch.object(sys, "argv", args), mock.patch.object(board, "HERE", self.root), \
+				mock.patch.object(board, "CLIENT", client), mock.patch.object(board, "SCORE_THREADS", 1), \
+				mock.patch.object(board, "load_groups", return_value=[("shapes", "Shapes", cases)]), contextlib.redirect_stderr(io.StringIO()):
+			board.main()
+
+	def test_a_same_size_crop_cannot_hide_a_different_render_view_scale_quality_or_camera(self):
+		self.case["context"] = {"world": [{"props": [["Material", {"$e": "Material.Plastic"}]]}]}
+		primary = self.inputs()
+		flat = self.output("x-flat")
+		for path in (primary, flat):
+			given = path.with_suffix(".given.json")
+			bad = [[], ["--size", "320x180@1.5", *self.args[2:]], ["--size", "324x224@1", *self.args[2:]],
+				[*self.args[:3], "1", *self.args[4:]], self.args[:-2], self.args + ["--camera"],
+				self.args + self.args[-2:], self.args + ["--camera={}"], [*self.args[:-1], "{"]]
+			for change in ({"mode": "other"}, {"eye": [0, 0, 2]}, {"target": [1, 0, 0]},
+					{"fov": 50}, {"fov": self.camera["fov"] + 1e-10}):
+				bad.append([*self.args[:-1], json.dumps({**self.camera, **change})])
+			for args in bad:
+				with self.subTest(path=path.name, args=args), self.assertRaisesRegex(SystemExit, "needs --"):
+					given.write_text(json.dumps({"args": args}))
+					board.check_render_settings(self.case, self.root, {"view": [324, 224]})
+			given.write_text(json.dumps({"args": self.args}))
+		board.check_render_settings(self.case, self.root, {"view": [324, 224]})
+
+	def start(self, take, parts, **other):
+		"""take-<n>.start.json beside a take, as starts.py writes it: `parts` as (x, pixels, start or None)."""
+		import starts
+		clear = [dict(at=[x, 0, 0], material="Slate", px=px, start=at or [0, 0], why=None if at else "no start is clearly the best") for x, px, at in parts]
+		got = {"version": starts.VERSION, "take_sha256": hashlib.sha256(take.read_bytes()).hexdigest(), "parts": clear, "elsewhere": [],
+			"why": None if any(p[2] for p in parts) else "no start is clearly the best", **other}
+		take.with_name(f"{take.stem}.start.json").write_text(json.dumps(got))
+
+	def test_a_scene_takes_the_starts_of_the_take_that_shows_most_of_them(self):
+		self.enter_patch(mock.patch.dict(board.STARTS, on=True))
+		one, two = (self.take("refs/default", n) for n in (1, 2))
+		self.assertIsNone(board.texture_starts(self.case))      # (nothing was searched)
+		self.start(one, [(0, 900, None), (4, 500, (3, 63))])
+		self.start(two, [(0, 900, (7, 8)), (4, 500, None)], elsewhere=["Wood on a WedgePart"])
+		self.assertEqual(board.texture_starts(self.case), {"take": "take-2", "starts": [{"at": [0, 0, 0], "start": [7, 8]}], "parts": 1, "of": 3})
+		# starts found in another picture than the take's, or by another version of the search, are none
+		two.write_bytes(b"recorded again")
+		self.assertEqual(board.texture_starts(self.case)["take"], "take-1")
+		self.start(one, [(4, 500, (3, 63))], version=0)
+		self.assertEqual(board.texture_starts(self.case), {"why": "its take or the search is newer than its starts"})
+		self.start(one, [(0, 900, None)])
+		self.assertEqual(board.texture_starts(self.case)["why"], "no start is clearly the best")
+		with mock.patch.dict(board.STARTS, on=False):
+			self.assertIsNone(board.texture_starts(self.case))
+
+	def test_a_picture_drawn_with_other_starts_than_its_takes_have_is_not_scored(self):
+		png, take = self.inputs(), self.root / "refs/default/x/take-1.webp"
+		board.check_render_settings(self.case, self.root)
+		self.enter_patch(mock.patch.dict(board.STARTS, on=True))
+		board.check_render_settings(self.case, self.root)      # (none stored)
+		self.start(take, [(0, 900, (7, 8))])
+		with self.assertRaisesRegex(SystemExit, "Render again with the same --texture-starts"):
+			board.check_render_settings(self.case, self.root)
+		drawn = ["--texture-starts", json.dumps([{"at": [0, 0, 0], "start": [7, 8]}])]
+		png.with_suffix(".given.json").write_text(json.dumps({"args": [*self.args, *drawn]}))
+		board.check_render_settings(self.case, self.root)
+		with mock.patch.dict(board.STARTS, on=False), self.assertRaisesRegex(SystemExit, "--texture-starts"):
+			board.check_render_settings(self.case, self.root)
+
+	def test_full_view_and_cropped_cameras(self):
+		case = dict(self.case, size=[640, 360])
+		self.assertAlmostEqual(board.render_camera(case, (644, 404))["fov"], 55.246198337765435)
+		self.assertEqual(board.render_camera(case, (640, 360)), {"mode": "lookAt", **case["camera"]})
+		case["camera"] = {**case["camera"], "fov": 0.5}
+		self.assertEqual(board.render_camera(case, (640, 360))["fov"], 1)
+		case["camera"]["fov"] = 120
+		with self.assertRaises(ValueError):
+			board.render_camera(case, (644, 404))
+
+	def test_a_mapped_material_requires_a_flat_even_without_a_loaded_check(self):
+		self.case["context"] = {"world": [{"props": [["Material", {"$e": "Material.Plastic"}]]}]}
+		self.inputs()
+		self.assertFalse(board.needs_loaded_check(self.case, board.takes(self.case)))
+		with self.assertRaisesRegex(SystemExit, "missing required"):
+			self.publish([self.case])
+		self.case["place_file"] = "scene.rbxl"
+		self.publish([self.case])
+
+	def test_each_take_must_describe_the_case_and_a_possible_centre_crop(self):
+		self.inputs()
+		meta = self.root / "refs/default/x/take-2.json"
+		good = json.loads(meta.read_text())
+		for change in ({"quality": 1}, {"render_quality_level": 1}, {"edit_quality": "Enum.QualityLevel.Level01"},
+				{"client_settings": {"render_quality_set_by_tool": 1}}, {"size": [318, 180]}, {"view": [318, 180]},
+				{"view": [324, 221]}, {"view": [324, 226]}, {"centre_of_view": False},
+				{"device_scale": 0}, {"device_scale": -1}, {"device_scale": 1}, {"device_scale": float("inf")}):
+			meta.write_text(json.dumps({**good, **change}))
+			with self.subTest(change=change), self.assertRaises(SystemExit):
+				board.check_render_settings(self.case, self.root, {"view": [324, 224]})
+		meta.write_text(json.dumps({**good, "size": self.case["size"], "quality": 21, "edit_quality": "Enum.QualityLevel.Level21"}))
+		board.check_render_settings(self.case, self.root, {"view": [324, 224]})
+
+	def test_draw_checks_the_original_before_cutting_the_centre(self):
+		from PIL import Image
+		self.take("refs/default", 1)
+		for name, size, code, errors in (("short", (320, 180), 0, []), ("wide", (326, 224), 0, []),
+				("failed", (324, 224), 1, []), ("stopped", (324, 224), 0, ["stopped"]), ("ok", (324, 224), 0, [])):
+			out = self.root / name
+			view = self.root / f"{name}.png"
+			image = Image.new("RGB", size)
+			image.putpixel((2, 22), (255, 0, 0))
+			image.save(view)
+			result = {"views": [{"file": str(view)}], "script": {"errors": errors}}
+			process = mock.Mock(returncode=code, stdout=json.dumps(result), stderr="")
+			with mock.patch.object(board, "r_object_script", return_value=""), mock.patch.object(board.subprocess, "run", return_value=process):
+				_, err = board.render_case(self.case, "unused", out)
+			png = out / "shapes/x.png"
+			self.assertEqual(png.with_suffix(".errors.json").exists(), bool(errors))
+			if name != "ok":
+				self.assertTrue(err, name)
+				self.assertFalse(png.exists())
+				self.assertFalse(png.with_suffix(".given.json").exists())
+				continue
+			self.assertIsNone(err)
+			with Image.open(png) as crop:
+				self.assertEqual(crop.size, (320, 180))
+				self.assertEqual(crop.getpixel((0, 0)), (255, 0, 0))
+			board.check_render_settings(self.case, out, {"view": [324, 224]})
+
+	def test_a_case_may_name_its_view_and_where_its_frame_lies_in_it(self):
+		from PIL import Image
+		import loop
+		self.case.update(view=[324, 224], at=[0, 44])
+		meta = self.take("refs/default", 1).with_suffix(".json")
+		for wrong in ({}, {"view": [324, 224]}, {"view": [324, 224], "centre_of_view": True}, {"view": [324, 224], "frame_at": [2, 22]},
+				{"view": [640, 360], "frame_at": [0, 44]}):
+			meta.write_text(json.dumps(wrong))
+			with self.subTest(wrong=wrong), self.assertRaisesRegex(SystemExit, r"is not the frame at \[0, 44\]"):
+				board.recorded_view(self.case)
+		meta.write_text(json.dumps({"view": [324, 224], "frame_at": [0, 44], "device_scale": 1.5}))
+		self.assertEqual(board.recorded_view(self.case), (324, 224))
+		self.assertEqual(board.render_camera(self.case, (324, 224)), {"mode": "lookAt", **self.case["camera"]})     # (the whole view's camera)
+		image = Image.new("RGB", (324, 224))
+		image.putpixel((0, 44), (255, 0, 0))
+		image.save(self.root / "render.png")
+		process = mock.Mock(returncode=0, stdout=json.dumps({"views": [{"file": str(self.root / "render.png")}]}), stderr="")
+		with mock.patch.object(board, "r_object_script", return_value=""), mock.patch.object(board.subprocess, "run", return_value=process):
+			self.assertIsNone(board.render_case(self.case, "unused", self.root / "run")[1])
+		with Image.open(self.root / "run/shapes/x.png") as frame:
+			self.assertEqual((frame.size, frame.getpixel((0, 0))), ((320, 180), (255, 0, 0)))
+		board.check_render_settings(self.case, self.root / "run")
+		self.assertEqual((loop.read_view(self.case, self.root).shape, loop.read_view(self.case, self.root)[0, 0, 0]), ((180, 320, 3), 255))
+
+	def test_wrong_or_unreadable_final_png_cannot_stand_even_for_an_unused_flat(self):
+		self.inputs()
+		self.case["context"] = {"world": [{"props": [["Material", {"$e": "Material.Plastic"}]]}]}
+		for name in ("x-flat", "x"):
+			path = self.output(name, (324, 224))
+			with self.assertRaisesRegex(SystemExit, "320x180 PNG"):
+				self.publish([self.case])
+			path.write_bytes(b"broken")
+			with self.assertRaisesRegex(SystemExit, "cannot read"):
+				self.publish([self.case])
+			self.output(name)
+
+	def test_a_wrong_size_take_cannot_broadcast_across_the_render(self):
+		from PIL import Image
+		self.inputs()
+		Image.new("RGB", (1, 180), "white").save(self.take("refs/default", 2), lossless=True)
+		with self.assertRaisesRegex(SystemExit, "expected 320x180"):
+			self.publish([self.case])
+
+	def test_stopped_scripts_cannot_count_even_with_identical_pixels_and_checked_takes(self):
+		self.case["context"] = {"world": [{"props": [["Material", {"$e": "Material.Plastic"}]]}]}
+		primary = self.inputs()
+		flat = self.output("x-flat")
+		checked = board.takes(self.case)
+		for frame in (flat, primary):
+			frame.with_suffix(".errors.json").write_text('["stopped"]')
+			with mock.patch.object(board, "CHECKED_TAKES", {"x": checked}):
+				res = board.score_case(self.case, self.root)
+				self.assertEqual(res["status"], "differs")
+				self.assertEqual(res["rObjectErrors"], ["stopped"])
+			with self.assertRaisesRegex(SystemExit, "stopped script"):
+				self.publish([self.case])
+		self.assertFalse((self.root / "scores.json").exists())
+
+	def test_preflight_sees_a_stale_floor_before_it_can_exclude_a_later_row(self):
+		self.inputs()
+		self.inputs("y")
+		second = dict(self.case, key="y", name="other", context={"world": [{"props": [["Material", {"$e": "Material.Wood"}]]}]})
+		flat = self.output("y-flat")
+		flat.with_suffix(".given.json").write_text(json.dumps({"args": [*self.args[:-1], json.dumps({**self.camera, "fov": 50})]}))
+		with mock.patch.object(board, "score_case", side_effect=AssertionError), self.assertRaisesRegex(SystemExit, "y-flat.png needs --camera"):
+			self.publish([self.case, second])
+
+	def test_a_late_failure_keeps_the_old_frames_and_both_json_files(self):
+		self.inputs()
+		self.inputs("y")
+		second = dict(self.case, key="y", name="other")
+		frame = self.root / "frames/shapes/block.client.webp"
+		frame.parent.mkdir(parents=True)
+		files = [frame, self.root / "board.json", self.root / "scores.json"]
+		for path in files:
+			path.write_bytes(b"old")
+		write = board.frame_images
+
+		def fail_second(c, *args):
+			if c["key"] == "y":
+				raise OSError("second image failed")
+			return write(c, *args)
+
+		with mock.patch.object(board, "frame_images", side_effect=fail_second), self.assertRaisesRegex(OSError, "second image failed"):
+			self.publish([self.case, second])
+		self.assertTrue(all(path.read_bytes() == b"old" for path in files))
+		with mock.patch.object(board, "frame_images", return_value=[{"src": "shapes/absent.webp"}]), \
+				self.assertRaisesRegex(SystemExit, "missing page frame"):
+			self.publish([self.case])
+		self.assertTrue(all(path.read_bytes() == b"old" for path in files))
+		check = self.root / "check.json"
+		check.write_text('{"cases":[]}')
+		with self.assertRaisesRegex(SystemExit, "held client take"):
+			self.publish([self.case], "--client-check", str(check))
+		self.assertTrue(all(path.read_bytes() == b"old" for path in files))
+		self.publish([self.case, second])
+		self.assertTrue(all(path.read_bytes() != b"old" for path in files))
+		self.assertTrue((frame.parent / "other.client.webp").is_file())
+		self.assertEqual([r["status"] for r in json.loads(files[1].read_text())["cases"]], ["matches", "matches"])
+
+	def test_a_missing_primary_stays_a_miss(self):
+		from PIL import Image
+		for n in (1, 2):
+			Image.new("RGB", self.case["size"]).save(self.take("refs/default", n), lossless=True)
+		self.publish([self.case])
+		row, = json.loads((self.root / "board.json").read_text())["cases"]
+		self.assertEqual(row["status"], "differs")
+		self.assertIn("drew nothing", row["reason"])
+
+	def test_write_refuses_a_stale_crop_and_keeps_the_recording_path_private(self):
+		from PIL import Image
+		client = {"id": "studio-edit", "source": "studio-public-api", "studio": "test", "build": "test"}
+		refs = self.root / "refs.json"
+		refs.write_text(json.dumps([{"client": {**client, "directory": str(self.root / "other")}, "keys": ["x"]}]))
+		frame = Image.new("RGB", self.case["size"], "white")
+		for n in (1, 2):
+			frame.save(self.take("other", n), lossless=True)
+		group = self.root / "shapes"
+		group.mkdir()
+		frame.save(group / "x.png")
+		args = ["board.py", "score", "--run", str(self.root), "--refs-from", str(refs), "--write"]
+		with mock.patch.object(sys, "argv", args), mock.patch.object(board, "HERE", self.root), \
+				mock.patch.object(board, "CLIENT", {**client, "id": "default"}), contextlib.redirect_stderr(io.StringIO()), \
+				mock.patch.object(board, "load_groups", return_value=[("shapes", "Shapes", [self.case])]):
+			given = group / "x.given.json"
+			given.write_text(json.dumps({"args": ["--size", "320x180@1", "--quality", "21"]}))
+			with self.assertRaisesRegex(SystemExit, "needs --size"):
+				board.main()
+			self.assertFalse((self.root / "board.json").exists())
+			given.write_text(json.dumps({"args": self.args}))
+			board.main()
+			result = json.loads((self.root / "board.json").read_text())
+			self.assertEqual(result["otherClients"], [{**client, "cases": 1}])
+			self.assertEqual(result["cases"][0]["view"], [324, 224])
+
+	def test_a_client_holdout_cannot_come_from_unchecked_takes(self):
+		checked = [self.take("checked", n) for n in (1, 2)]
+		board.CHECKED_TAKES["x"] = checked
+		self.take("refs/default", 3)
+		self.assertEqual(board.score_case(self.case, self.root, held=3)["status"], "uncaptured")
+		third = self.take("checked", 3)
+		board.CHECKED_TAKES["x"] = [*checked, third]
+		self.assertEqual(board.sides(self.case, self.root, held=3), (checked, third))
+
+
+def night_sky(seed, stars=120, height=None, wide=False, where=lambda y, x: True):
+	"""A dark sky over a grey floor, with `stars` stars at places of its own, `height` levels over it (any from 20 to 199 without one),
+	`wide` when each fills its 3 x 3 px, only at the places `where` allows."""
+	import numpy as np
+	rng = np.random.default_rng(seed)
+	img = np.full((180, 320, 3), 10, dtype=np.uint8)
+	img[140:] = 120
+	cells = [(y, x) for y in range(8, 130, 7) for x in range(8, 312, 7) if where(y, x)]
+	for i in rng.permutation(len(cells))[:stars]:
+		y, x = cells[i]
+		up = height or int(rng.integers(20, 200))
+		if wide:
+			img[y - 1:y + 2, x - 1:x + 2] = 10 + up * 3 // 4
+		img[y, x] = 10 + up
+	return img
+
+
+def made_up_takes(root, case, takes, sessions=None):
+	"""Writes `takes` as the settled takes of `case` by the client "made-up" of the cache `root`, each of the session `sessions` names."""
+	from PIL import Image
+	refs = root / "refs" / "made-up" / case["key"]
+	refs.mkdir(parents=True)
+	for n, take in enumerate(takes, 1):
+		Image.fromarray(take).save(refs / f"take-{n}.webp", lossless=True)
+		(refs / f"take-{n}.json").write_text(json.dumps({"settled": True, **({"session": sessions[n - 1]} if sessions else {})}))
+
+
+class Kept(unittest.TestCase):
+	"""What a run keeps on the drive (render_case, drawn-with, thinned.json)."""
+
+	def setUp(self):
+		tmp = tempfile.TemporaryDirectory()
+		self.addCleanup(tmp.cleanup)
+		self.root = Path(tmp.name)
+		self.drawn, self.commands, self.colour, self.fails, self.real_run = 0, [], "red", None, board.subprocess.run
+		board.DRAWN_WITH.clear()
+		for patch in (mock.patch.object(board, "RUNS", self.root / "runs"), mock.patch.object(board, "CLIENT", None),
+				mock.patch.object(board.subprocess, "run", side_effect=self.draw), mock.patch.dict(board.STARTS)):
+			patch.start()
+			self.addCleanup(patch.stop)
+
+	def draw(self, cmd, **_):
+		"""r-object: its picture and the rest of what it writes, in the folder it is told."""
+		from PIL import Image
+		if cmd[0] == "git":
+			return mock.Mock(returncode=128, stdout=b"", stderr=b"")
+		self.drawn += 1
+		self.commands.append(cmd)
+		self.assertIn("local CONTEXT = ", Path(cmd[2]).read_text(encoding="utf-8"))
+		if isinstance(self.fails, Exception):
+			raise self.fails
+		if self.fails:
+			return mock.Mock(returncode=1, stdout=json.dumps({"views": []}), stderr=self.fails)
+		view = Path(cmd[cmd.index("--out") + 1])
+		(view / "record").mkdir(parents=True)
+		(view / "record/scene.rbxm").write_bytes(b"scene")
+		Image.new("RGB", (320, 180), self.colour).save(view / "render.png")
+		return mock.Mock(returncode=0, stdout=json.dumps({"views": [{"file": str(view / "render.png")}]}), stderr="")
+
+	def case(self, key, **context):
+		return {"group": "shapes", "name": key, "key": key, "scene": "world", "size": [320, 180], "quality": 21, "context": context,
+			"camera": {"eye": [0, 0, 1], "target": [0, 0, 0], "fov": 50}}
+
+	def files(self, folder):
+		return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if "drawn-with" not in p.relative_to(folder).parts)
+
+	def with_place(self):
+		return mock.patch.object(board, "r_object_side", side_effect=lambda c: (c["context"], "<roblox>a place</roblox>"))
+
+	def test_a_run_keeps_the_frame_what_was_given_and_the_log(self):
+		run = board.run_dir("one")
+		with self.with_place():
+			for key in ("a", "b"):
+				self.assertEqual(board.render_case(self.case(key, marker=key), "unused", run)[1], None)
+			script = board.r_object_script(self.case("a", marker="a"))
+		self.assertEqual(self.files(run), ["shapes", *(f"shapes/{k}.{end}" for k in "ab" for end in ("given.json", "log", "png"))])
+		given = board.read_given(run / "shapes/a.given.json")
+		self.assertEqual(given["script"], script)
+		self.assertEqual(given["place"], "<roblox>a place</roblox>")
+		self.assertLess((run / "shapes/a.given.json").stat().st_size, len(given["script"]) / 2)
+
+	def test_a_frame_is_drawn_again_only_when_what_is_given_changed(self):
+		run = board.run_dir("one")
+		for marker, drawn in ((1, 1), (1, 1), (2, 2), (2, 2)):
+			board.render_case(self.case("a", marker=marker), "unused", run)
+			self.assertEqual(self.drawn, drawn)
+		# a run from before 24 December 2026 has the texts as they are
+		given = run / "shapes/a.given.json"
+		given.write_text(json.dumps(board.read_given(given)), encoding="utf-8")
+		board.render_case(self.case("a", marker=2), "unused", run)
+		self.assertEqual(self.drawn, 2)
+
+	def test_the_folder_r_object_draws_into_stays_where_it_is_named(self):
+		run = board.run_dir("one")
+		board.render_case(self.case("a"), "unused", run, folder=run / "shapes")
+		self.assertTrue((run / "shapes/a/record/scene.rbxm").is_file())
+
+	def test_what_r_object_draws_from_stays_when_the_drawing_is_caught_or_fails(self):
+		# loop.py (and a lane's script like it) catches the command and draws later, from the files it names
+		run, self.fails = board.run_dir("one"), InterruptedError("caught")
+		with self.with_place():
+			with self.assertRaises(InterruptedError):
+				board.render_case(self.case("a", marker=1), "unused", run)
+			cmd = self.commands[-1]
+			self.assertEqual(Path(cmd[2]).read_text(encoding="utf-8"), board.r_object_script(self.case("a", marker=1)))
+			self.assertEqual(Path(cmd[cmd.index("--materials-from") + 1]).read_text(encoding="utf-8"), "<roblox>a place</roblox>")
+			self.fails = "out of memory"
+			self.assertIn("out of memory", board.render_case(self.case("a", marker=1), "unused", run)[1])
+			self.assertEqual(self.files(run), ["shapes", "shapes/a.log", "shapes/a.luau", "shapes/a.materials.rbxlx"])
+			self.fails = None
+			self.assertIsNone(board.render_case(self.case("a", marker=1), "unused", run)[1])
+		self.assertEqual(self.files(run), ["shapes", "shapes/a.given.json", "shapes/a.log", "shapes/a.png"])
+
+	def test_drawing_again_leaves_a_run_that_shares_the_files_as_it_was(self):
+		one, two = board.run_dir("one"), board.run_dir("two")
+		board.render_case(self.case("a", marker=1), "unused", one)
+		(one / "shapes/a.luau").write_text("an older run's script", encoding="utf-8")
+		was = {p.name: p.read_bytes() for p in (one / "shapes").iterdir()}
+		(two / "shapes").mkdir(parents=True)
+		for name in was:
+			os.link(one / "shapes" / name, two / "shapes" / name)
+		self.colour = "blue"
+		board.render_case(self.case("a", marker=2), "unused", two)
+		self.assertEqual({p.name: p.read_bytes() for p in (one / "shapes").iterdir()}, was)
+		self.assertNotEqual((two / "shapes/a.png").read_bytes(), was["a.png"])
+
+	def test_two_cases_of_one_key_are_drawn_one_after_the_other(self):
+		# (Density-0.3 and Haze-0 of the atmosphere scenes are one scene, so one frame and one script)
+		run, second, results = board.run_dir("one"), [], []
+		draw = self.draw
+
+		def slow(cmd, **kw):
+			done = draw(cmd, **kw)
+			if not second:
+				second.append(threading.Thread(target=lambda: results.append(board.render_case({**self.case("a"), "name": "Haze-0"}, "unused", run))))
+				second[0].start()
+				second[0].join(0.3)
+			return done
+		with mock.patch.object(board.subprocess, "run", side_effect=slow):
+			results.append(board.render_case({**self.case("a"), "name": "Density-0.3"}, "unused", run))
+			second[0].join()
+		self.assertEqual({c["name"]: err for c, err in results}, {"Density-0.3": None, "Haze-0": None})
+		self.assertEqual(self.drawn, 1)
+		self.assertEqual(self.files(run), ["shapes", "shapes/a.given.json", "shapes/a.log", "shapes/a.png"])
+
+	def test_the_notes_of_a_run_that_shares_them_stay_as_they_were(self):
+		args = mock.Mock(run="one", groups=None, per_group=0, limit=0, parallel=1, r_object="unused")
+		one, two = board.run_dir("one"), board.run_dir("two")
+		with mock.patch.object(board, "load_recordings"), mock.patch.object(board, "ExclusiveGate"), mock.patch.object(board, "all_cases", return_value=[]):
+			board.cmd_render(args)
+			(one / "render-failures.json").write_text('{"a failure": "of the first run"}', encoding="utf-8")
+			was = {f: (one / f).read_bytes() for f in ("render-failures.json",)}
+			two.mkdir(parents=True)
+			for name in was:
+				os.link(one / name, two / name)
+			args.run = "two"
+			board.cmd_render(args)
+		self.assertEqual({f: (one / f).read_bytes() for f in was}, was)
+		self.assertEqual((two / "render-failures.json").read_text(encoding="utf-8"), "{}")
+		self.assertEqual(self.files(two), ["render-failures.json"])
+
+	def programs(self):
+		"""The three programs in checkouts of their own, and what names them: (paths by name, environment, machine.json)."""
+		paths = {"r_object": self.root / "r-object.exe", "r_interface": self.root / "gui/target/r-interface.exe",
+			"r_engine": self.root / "engine/target/release" / ("r-engine.exe" if os.name == "nt" else "r-engine")}
+		for name, path in paths.items():
+			path.parent.mkdir(parents=True, exist_ok=True)
+			path.write_bytes(name.encode())
+		return paths, {"R_OBJECT_R_ENGINE": str(self.root / "engine")}, {"rInterface": str(self.root / "gui"), "rInterfaceBin": str(paths["r_interface"])}
+
+	def note_of(self, run, key):
+		"""The id a frame's given.json names and the note it stands for, or (None, None)."""
+		name = json.loads((run / f"shapes/{key}.given.json").read_text(encoding="utf-8"))["drawn_with"]
+		return name, name and json.loads((run / f"drawn-with/{name}.json").read_text(encoding="utf-8"))
+
+	def test_a_frame_says_which_build_drew_it(self):
+		run, (paths, env, machine) = board.run_dir("one"), self.programs()
+		exe = paths["r_object"]
+
+		def drawn(key, gui=False, **context):
+			self.assertIsNone(board.render_case({**self.case(key, **context), "gui": gui}, str(exe), run)[1])
+			return self.note_of(run, key)
+		env.update(R_OBJECT_SHADER_DIR="shaders", R_OBJECT_TUNE_AO="radius=1", R_OBJECT_MARKER="a value of someone else's", UNRELATED="x")
+		with mock.patch.dict(os.environ, env), mock.patch.dict(board.MACHINE, machine):
+			first, note = drawn("a", marker=1)
+			for name in ("r_object", "r_engine"):
+				self.assertEqual(note[name], {"path": str(paths[name].resolve()), "sha256": hashlib.sha256(name.encode()).hexdigest()})
+			self.assertNotIn("r_interface", note)
+			self.assertEqual((note["settings"]["R_OBJECT_SHADER_DIR"], note["settings"]["R_OBJECT_TUNE_AO"]), ("shaders", "radius=1"))
+			# of a setting that isn't known to matter the name is kept, not the value; of what isn't r-object's nothing
+			self.assertIn("R_OBJECT_MARKER", note["other_settings_set"])
+			self.assertNotIn("someone else", json.dumps(note))
+			self.assertNotIn("UNRELATED", json.dumps(note))
+			self.assertEqual(drawn("gui", gui=True)[1]["r_interface"], {"path": str(paths["r_interface"].resolve()), "sha256": hashlib.sha256(b"r_interface").hexdigest()})
+			# another build at the same path: the frame it draws names it, the one kept from before still names the first
+			exe.write_bytes(b"the next build")
+			self.assertEqual(drawn("a", marker=1)[0], first)
+			second, note = drawn("b")
+			self.assertNotEqual(second, first)
+			self.assertEqual(note["r_object"]["sha256"], hashlib.sha256(b"the next build").hexdigest())
+			self.assertEqual(drawn("c")[0], second)
+			self.assertEqual(drawn("a", marker=2)[0], second)
+
+	def test_a_frame_names_no_build_when_a_program_changed_before_its_note_was_done(self):
+		run, (paths, env, machine) = board.run_dir("one"), self.programs()
+		draw, n = self.draw, 0
+
+		def drawn(key):
+			self.assertIsNone(board.render_case({**self.case(key), "gui": True}, str(paths["r_object"]), run)[1])
+			self.assertTrue((run / f"shapes/{key}.png").exists())
+			return self.note_of(run, key)[0]
+		with mock.patch.dict(os.environ, env), mock.patch.dict(board.MACHINE, machine):
+			for name, path in paths.items():
+				for known in (False, True):  # (whether an earlier frame made the note of these programs already)
+					with self.subTest(program=name, known=known):
+						n += 1
+						path.write_bytes(f"{name} {n}".encode())
+						if known:
+							self.assertIsNotNone(drawn(f"{name}-first"))
+						notes = self.files_of_notes(run)
+						# while r-object draws
+						with mock.patch.object(board.subprocess, "run", side_effect=lambda cmd, **kw: (path.write_bytes(f"{name} {n}, swapped".encode()), draw(cmd, **kw))[1]):
+							self.assertIsNone(drawn(f"{name}-{n}"))
+						self.assertEqual(self.files_of_notes(run), notes)
+				# between the frame and the end of its note
+				with self.subTest(program=name, while_noting=True), mock.patch.object(board, "checkout_of", side_effect=lambda *_: path.write_bytes(f"{name}, swapped late".encode()) and None):
+					notes = self.files_of_notes(run)
+					self.assertIsNone(drawn(f"{name}-late"))
+					self.assertEqual(self.files_of_notes(run), notes)
+			# after a note that was there already was looked up
+			self.assertIsNotNone(drawn("known"))
+			now = board.programs_now(str(paths["r_object"]), {**env, "R_INTERFACE_BIN": machine["rInterfaceBin"]})
+			with mock.patch.object(board, "programs_now", side_effect=[now, now, now[:2]]):
+				self.assertIsNone(drawn("known-late"))
+
+	def files_of_notes(self, run):
+		return {p.name: p.read_bytes() for p in run.glob("drawn-with/*")}
+
+	def test_a_note_that_cannot_be_made_costs_no_frame(self):
+		run, (paths, env, machine) = board.run_dir("one"), self.programs()
+		with mock.patch.dict(os.environ, env), mock.patch.dict(board.MACHINE, machine), mock.patch("sys.stderr"):
+			for key, broken in (("a", mock.patch.object(board, "write_new", side_effect=OSError("no room"))),
+					("b", mock.patch.object(board, "checkout_of", side_effect=board.subprocess.TimeoutExpired("git", 60))),
+					("c", mock.patch.object(board.Path, "stat", side_effect=PermissionError("held")))):
+				if key == "c":  # (the look at the programs alone: the rest of a drawing looks at files too)
+					look = board.programs_now
+					broken = mock.patch.object(board, "programs_now", side_effect=lambda *a, _broken=broken: self.within(_broken, look, *a))
+				with self.subTest(key=key), broken:
+					self.assertIsNone(board.render_case(self.case(key), str(paths["r_object"]), run)[1])
+				self.assertTrue((run / f"shapes/{key}.png").exists())
+				self.assertIsNone(self.note_of(run, key)[0])
+			self.assertEqual(list(run.glob("drawn-with/*")), [])
+			self.assertIsNone(board.render_case(self.case("d"), str(self.root / "no such program"), run)[1])
+			self.assertIsNone(self.note_of(run, "d")[0])
+
+	def within(self, patch, call, *args):
+		with patch:
+			return call(*args)
+
+	def test_a_note_looks_only_into_the_checkouts_of_its_programs(self):
+		def git(folder, *a):
+			return self.real_run(["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@t", *a], capture_output=True, check=True).stdout.decode().strip()
+		ours, other = self.root / "ours", self.root / "other"
+		for repo, marker in ((ours, "crates/r-object/Cargo.toml"), (other, "somebody.txt")):
+			(repo / marker).parent.mkdir(parents=True)
+			(repo / "target/release").mkdir(parents=True)
+			(repo / marker).write_text('[package]\nname = "r-object"\n')
+			git(self.root, "init", "-q", str(repo))
+			git(repo, "add", ".")
+			git(repo, "commit", "-qm", "first")
+			(repo / marker).write_text('[package]\nname = "r-object"\nedition = "2024"\n')
+			(repo / "new.rs").write_text("")
+		with mock.patch.object(board.subprocess, "run", side_effect=self.real_run):
+			got = board.checkout_of("r_object", ours / "target/release")
+			self.assertEqual((Path(got.pop("checkout")).resolve(), got), (ours.resolve(),
+				{"project": "r_object", "commit": git(ours, "rev-parse", "HEAD"), "changed": ["crates/r-object/Cargo.toml"]}))
+			for name, folder in (("r_object", other / "target/release"), ("r_engine", ours), ("r_object", self.root)):
+				self.assertIsNone(board.checkout_of(name, folder))
+		failing = lambda cmd, **kw: mock.Mock(returncode=129, stdout=b"half", stderr=b"") if "diff" in cmd else self.real_run(cmd, **kw)
+		with mock.patch.object(board.subprocess, "run", side_effect=failing):
+			self.assertIsNone(board.checkout_of("r_object", ours)["changed"])
+
+	def test_a_run_whose_pictures_were_let_go_is_not_scored(self):
+		run, case = board.run_dir("one"), self.case("a")
+		board.render_case(case, "unused", run)
+		args = mock.Mock(run="one", client_take=None, write=False, frames=False, texture_starts=False, **{name: None for name in ("unscored", "notes", "unverified",
+			"texture_pending", "unchecked_notes", "variants_unverified", "chance")})
+		with mock.patch.object(board, "load_recordings"), mock.patch.object(board, "load_textures"), \
+				mock.patch.object(board, "load_groups", return_value=[("shapes", "Shapes", [case])]), \
+				mock.patch.object(board, "check_render_settings", side_effect=RuntimeError("scoring")):
+			for gone, stops in (([], (RuntimeError, "scoring")), (["shapes/other.png"], (RuntimeError, "scoring")),
+					(["shapes/a-flat.png"], (SystemExit, "let go"))):
+				(run / "thinned.json").write_text(json.dumps({"gone": gone}), encoding="utf-8")
+				with self.assertRaisesRegex(*stops):
+					board.cmd_score(args)
+			# drawn again, its pictures are all there
+			(run / "shapes/a-flat.png").write_bytes(b"a picture")
+			with self.assertRaisesRegex(RuntimeError, "scoring"):
+				board.cmd_score(args)
+
+
+class Shared(Kept):
+	"""Runs whose frames are one file with the same frame of earlier runs (BOARD_FRAME_POOL). Everything a run keeps without sharing it keeps with it:
+	the tests of Kept run here too."""
+
+	def setUp(self):
+		super().setUp()
+		self.pool = self.root / "pool"
+		for patch in (mock.patch.dict(os.environ, {"BOARD_FRAME_POOL": str(self.pool)}), mock.patch.object(board, "SHARING_FAILED", set())):
+			patch.start()
+			self.addCleanup(patch.stop)
+
+	def draw(self, cmd, **kw):
+		return self.real_run(cmd, **kw) if cmd[0] == "icacls" else super().draw(cmd, **kw)
+
+	def render(self, run, key="a", **context):
+		self.assertIsNone(board.render_case(self.case(key, **context), "unused", board.run_dir(run))[1])
+		return board.run_dir(run) / f"shapes/{key}.png"
+
+	def pooled(self):
+		return sorted(p for p in self.pool.rglob("*") if p.is_file())
+
+	def assert_whole(self, *files):
+		"""Every file of the pool is what its name says and takes no writing, nothing half made is left, and `files` are as they were."""
+		for p in self.pooled():
+			self.assertRegex(p.name, r"^[0-9a-f]{64}\.png$")
+			self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), p.stem)
+			self.assertTrue(board.takes_no_writing(p))
+		for path, was in files:
+			self.assertEqual(path.read_bytes(), was)
+			self.assertTrue(board.takes_no_writing(path))
+		for run in board.RUNS.glob("*"):
+			self.assertEqual([p.name for p in run.rglob("*.png.*")], [])
+
+	def test_the_same_frame_of_two_runs_is_one_file(self):
+		with mock.patch.dict(os.environ, {"BOARD_FRAME_POOL": "0"}):
+			own = self.render("own")
+		one, two, other = self.render("one"), self.render("two"), self.render("two", "b")
+		self.colour = "blue"
+		blue = self.render("one", "c")
+		self.assertTrue(one.samefile(two) and one.samefile(other))
+		self.assertEqual([p.samefile(one) for p in (own, blue)], [False, False])
+		self.assertEqual(own.read_bytes(), one.read_bytes())
+		self.assertEqual(len(self.pooled()), 2)
+		self.assertFalse((one.with_suffix(".given.json")).samefile(two.with_suffix(".given.json")))
+		self.assert_whole((one, own.read_bytes()), (two, own.read_bytes()))
+
+	def test_sharing_is_off_unless_a_folder_is_named(self):
+		for named, pool in ((None, None), ("", None), ("0", None), ("off", None), ("y", Path("y"))):
+			with self.subTest(named=named), mock.patch.dict(os.environ):
+				os.environ.pop("BOARD_FRAME_POOL")
+				if named is not None:
+					os.environ["BOARD_FRAME_POOL"] = named
+				self.assertEqual(board.frame_pool(), pool)
+
+	def test_a_program_that_writes_into_a_shared_frame_is_refused(self):
+		from PIL import Image
+		one, two = self.render("one"), self.render("two")
+		was, (held,) = one.read_bytes(), self.pooled()
+		(self.root / "x").write_bytes(b"something else")
+		tries = [lambda: open(one, "r+b"), lambda: open(one, "wb"), lambda: open(one, "ab"), lambda: os.truncate(one, 1), lambda: one.write_text("x"),
+			lambda: shutil.copyfile(self.root / "x", one), lambda: Image.new("RGB", (4, 4)).save(one), lambda: open(held, "wb")]
+		if os.name == "nt":
+			tries.append(lambda: self.real_run(["cmd", "/c", f'echo x> "{one}"'], capture_output=True, check=True))
+		for n, write in enumerate(tries):
+			with self.subTest(n), self.assertRaises((PermissionError, subprocess.CalledProcessError)):
+				write()
+			self.assert_whole((one, was), (two, was), (held, was))
+
+	def test_a_frame_drawn_anew_or_deleted_changes_no_other_run(self):
+		one, two = self.render("one", marker=1), self.render("two", marker=1)
+		was, (held,) = one.read_bytes(), self.pooled()
+		self.colour = "blue"
+		self.assertEqual(self.render("two", marker=2), two)
+		new = two.read_bytes()
+		self.assertNotEqual(new, was)
+		self.assertTrue(one.samefile(held))
+		self.assert_whole((one, was), (held, was), (two, new))
+		# (a program that puts its own file there, or takes the frame away)
+		(self.root / "x").write_bytes(b"something else")
+		os.replace(self.root / "x", two)
+		self.assert_whole((one, was), (held, was))
+		self.assertEqual(two.read_bytes(), b"something else")
+		self.render("three", marker=1)
+		shutil.rmtree(board.run_dir("three"))
+		self.assert_whole((one, was), (held, was))
+
+	def test_writers_of_the_same_frame_at_once_end_with_one_file(self):
+		own = self.root / "own.png"
+		with mock.patch.dict(os.environ, {"BOARD_FRAME_POOL": "0"}):
+			shutil.copyfile(self.render("own"), own)
+		frames = [self.root / f"many/{n}.png" for n in range(24)]
+		frames[0].parent.mkdir()
+		for f in frames:
+			shutil.copyfile(own, f)
+		# (three programs of eight threads: the pool isn't there yet, and each starts when all are ready)
+		code = ("import sys, threading, time, pathlib; sys.path.insert(0, sys.argv[1]); import board\n"
+			"go = pathlib.Path(sys.argv[2]); files = [pathlib.Path(f) for f in sys.argv[3:]]; got = {}\n"
+			"def share(f):\n\twhile not go.exists(): pass\n\tgot[f] = board.share_frame(f)\n"
+			"threads = [threading.Thread(target=share, args=(f,)) for f in files]; [t.start() for t in threads]\n"
+			"print('ready', flush=True); [t.join() for t in threads]; print(all(got.values()), len(got))\n")
+		running = [subprocess.Popen([sys.executable, "-c", code, str(Path(board.__file__).parent), str(self.root / "go"), *map(str, frames[n::3])],
+			stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) for n in range(3)]
+		for p in running:
+			self.assertEqual(p.stdout.readline().strip(), "ready")
+		(self.root / "go").touch()
+		self.assertEqual([p.communicate(timeout=60)[0].strip() for p in running], ["True 8"] * 3)
+		(held,) = self.pooled()
+		self.assertTrue(all(f.samefile(held) for f in frames))
+		self.assertEqual(sorted(p.name for p in frames[0].parent.iterdir()), sorted(f.name for f in frames))
+		self.assert_whole(*((f, own.read_bytes()) for f in frames))
+		self.assertEqual([p.name for p in self.root.glob(".pool-*")], [])
+
+	@unittest.skipUnless(os.name == "nt", "only Windows refuses a file whose name a rename still holds")
+	def test_a_frame_whose_name_another_run_is_just_giving_is_shared(self):
+		import ctypes
+		kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+		kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, *[ctypes.c_uint32] * 2, ctypes.c_void_p, *[ctypes.c_uint32] * 2, ctypes.c_void_p]
+		kernel.CreateFileW.restype, kernel.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
+		one, writable = self.render("one"), self.root / "writable"
+		writable.write_bytes(b"")
+		(held,) = self.pooled()
+		for path in (held, writable):
+			# (as a rename holds the name until it returns: DELETE, and others may read, write and delete)
+			handle = kernel.CreateFileW(str(path), 0x10000, 7, None, 3, 0, None)
+			self.assertNotEqual(handle, ctypes.c_void_p(-1).value)
+			self.addCleanup(kernel.CloseHandle, handle)
+		self.assertRaises(PermissionError, held.read_bytes)
+		self.assertTrue(self.render("two").samefile(one))
+		self.assertEqual([board.takes_no_writing(p) for p in (held, writable)], [True, False])
+
+	def test_what_cannot_be_shared_stays_a_file_of_its_own(self):
+		one = self.render("one")
+		was, (held,) = one.read_bytes(), self.pooled()
+		for name, broken in (("link", mock.patch.object(board.os, "link", side_effect=OSError(17, "another drive"))),
+				("writable", mock.patch.object(board, "takes_no_writing", return_value=False))):
+			with self.subTest(name), broken, mock.patch("sys.stderr"):
+				alone = self.render(name)
+				self.assertFalse(alone.samefile(held))
+				self.assertEqual(alone.read_bytes(), was)
+			self.assert_whole((one, was), (held, was))
+		# a file in the pool that isn't what its name says: it is left as it is, and no run gets it
+		os.unlink(held)
+		held.write_bytes(b"damaged")
+		with mock.patch("sys.stderr"):
+			alone = self.render("damaged")
+		self.assertEqual((alone.read_bytes(), alone.samefile(held), held.read_bytes(), one.read_bytes()), (was, False, b"damaged", was))
+
+	def test_a_new_frame_that_cannot_be_shared_leaves_nothing_in_the_pool(self):
+		drive = board.drive_of
+		tries = {"another drive": mock.patch.object(board, "drive_of", side_effect=lambda p: 1 if p == self.pool else drive(p)),
+			"no links": mock.patch.object(board.os, "link", side_effect=OSError(1, "no links on this drive"))}
+		if os.name == "nt":
+			tries["writable"] = mock.patch.object(board, "drive_of", drive)
+		for name, broken in tries.items():
+			if name == "writable":
+				shutil.rmtree(self.pool)
+				self.pool.mkdir()  # (made by hand, without the rule)
+			else:
+				board.make_pool(self.pool)
+			with self.subTest(name), broken, mock.patch("sys.stderr"):
+				frame = self.render(name)
+				self.assertEqual(self.pooled(), [])
+				self.assertEqual(os.stat(frame).st_nlink, 1)
+				self.assertEqual([p.name for p in frame.parent.glob("*.png*")], ["a.png"])
+				self.assertTrue(frame.with_suffix(".given.json").exists())
+				frame.write_bytes(b"its own")
+		self.assertEqual(drive(self.root / "not/there/yet"), os.stat(self.root).st_dev)
+
+	def test_a_leftover_of_the_same_name_is_not_touched(self):
+		own = mock.Mock(hex="0" * 32)
+		with mock.patch.dict(os.environ, {"BOARD_FRAME_POOL": "0"}):
+			name = hashlib.sha256(self.render("own").read_bytes()).hexdigest()
+		for stale in (board.run_dir("one") / f"shapes/a.png.{own.hex}", self.pool / name[:2] / f"{name}.{own.hex}"):
+			board.make_pool(self.pool)
+			with self.subTest(stale.name[:5]), mock.patch.object(board.uuid, "uuid4", return_value=own), mock.patch("sys.stderr"):
+				stale.parent.mkdir(parents=True, exist_ok=True)
+				stale.write_bytes(b"of another program")
+				frame = self.render("one")
+				self.assertEqual(stale.read_bytes(), b"of another program")
+				self.assertEqual((hashlib.sha256(frame.read_bytes()).hexdigest(), os.stat(frame).st_nlink), (name, 1))
+				self.assertTrue(frame.with_suffix(".given.json").exists())
+				self.assertEqual([p for p in self.pooled() if p != stale], [])
+				stale.unlink()
+
+	def test_a_failure_while_clearing_up_does_not_fail_the_frame(self):
+		replace, unlink = Path.replace, Path.unlink
+
+		def busy(real):
+			def call(path, *a, **kw):
+				if re.search(r"\.png\.[0-9a-f]{32}$", path.name):
+					raise PermissionError(13, "in use")
+				return real(path, *a, **kw)
+			return call
+		for name in ("new", "known"):  # (a frame the pool hasn't got yet, and one it has)
+			if name == "known":
+				self.render("before")
+			with self.subTest(name), mock.patch.object(Path, "replace", busy(replace)), mock.patch.object(Path, "unlink", busy(unlink)), \
+					mock.patch("sys.stderr") as said:
+				frame = self.render(name)
+				self.assertIn("is left behind", "".join(c.args[0] for c in said.write.call_args_list))
+			with self.subTest(name):
+				(held,) = self.pooled()
+				self.assertEqual((os.stat(frame).st_nlink, frame.samefile(held)), (1, False))
+				self.assertEqual(hashlib.sha256(frame.read_bytes()).hexdigest(), held.stem)
+				self.assertTrue(board.read_given(frame.with_suffix(".given.json"))["script"])
+				for left in frame.parent.glob("*.png.*"):
+					left.unlink()
+				self.assertTrue(self.render(name, again=1).samefile(held))
+				self.assert_whole((frame, held.read_bytes()))
+
+	@unittest.skipUnless(os.name == "nt", "a limit of Windows' file system")
+	def test_a_frame_with_all_the_names_a_file_can_have_stays_whole(self):
+		one = self.render("one")
+		(held,), many = self.pooled(), self.root / "many"
+		many.mkdir()
+		for n in range(1024 - os.stat(held).st_nlink):
+			os.link(held, many / str(n))
+		with mock.patch("sys.stderr"):
+			alone = self.render("one-more")
+		self.assertFalse(alone.samefile(held))
+		self.assertEqual(alone.read_bytes(), one.read_bytes())
+		self.assert_whole((one, one.read_bytes()))
 
 
 class Score(unittest.TestCase):
@@ -232,14 +1109,282 @@ class Score(unittest.TestCase):
 		shade = self.score(lambda frame: frame + 3)
 		self.assertEqual((shade["status"], shade["near"], shade["tiles"]["far"] > 0), ("differs", True, True))
 
+	def test_the_pixels_within_8_levels_are_counted_from_the_nearest_take(self):
+		def moved(frame):  # (a take that shows the square elsewhere, which r-object draws as that take does)
+			frame[60:120, 100:200] = 120
+			frame[60:120, 104:204] = 200
+			return frame
+
+		scored = self.score(moved, other=moved)
+		self.assertEqual((scored["maxDiff"], scored["within2"], scored["within8"]), (0, 1.0, 1.0))
+
 	def test_a_scene_without_two_settled_takes_is_not_scored(self):
 		self.assertEqual(self.score(takes=1)["status"], "uncaptured")
 		self.assertEqual(self.score(settled=False)["status"], "unsettled")
 
-	def test_untextured_takes_of_different_things_count_as_not_matching(self):
+	def test_untextured_takes_of_different_things_are_not_measured(self):
 		import numpy as np
 		noise = np.random.default_rng(1).integers(0, 256, (180, 320, 3), dtype=np.uint8)
-		self.assertEqual(self.score(other=lambda frame: noise)["status"], "differs")
+		self.assertEqual(self.score(other=lambda frame: noise)["status"], "varies")
+
+	def test_a_varying_scene_that_also_differs_elsewhere_says_so(self):
+		def moved(frame):
+			frame[60:120, 100:200] = 120
+			frame[60:120, 180:280] = 200
+			return frame
+
+		def elsewhere(shade):
+			def change(frame):
+				frame[60:120, 100:200] = 120
+				frame[60:120, 20:90] = 200
+				frame[130:, :] += shade
+				return frame
+			return change
+		# r-object puts the square at a third place: that alone proves nothing, one level more on the ground below does
+		placed = self.score(change=elsewhere(0), other=moved)
+		self.assertEqual((placed["status"], placed["rest"]["crowded"], placed["rest"]["far"]), ("varies", 0, 0))
+		shaded = self.score(change=elsewhere(2), other=moved)
+		self.assertEqual(shaded["status"], "differs")
+		self.assertGreater(shaded["rest"]["crowded"] + shaded["rest"]["far"], 0)
+		self.assertIn("outside those pixels too", shaded["reason"])
+
+	def test_a_varying_scene_drawn_without_what_varies_says_so(self):
+		def stripes(at):
+			def change(frame):
+				frame[60:120, 100:220] = 120
+				frame[60:120, at:at + 60:4] = 220
+				frame[60:120, at + 1:at + 60:4] = 220
+				return frame
+			return change
+
+		def bare(frame):
+			frame[60:120, 100:220] = 120
+			return frame
+		# the client puts the stripes at a new place in each session: r-object may put them at a third, but not leave them out
+		placed = self.score(scene=stripes(100), change=stripes(130), other=stripes(160))
+		self.assertNotIn("outside", placed["rest"]["detail"])
+		self.assertEqual(placed["status"], "varies")
+		without = self.score(scene=stripes(100), change=bare, other=stripes(160))
+		self.assertEqual((without["status"], without["rest"]["detail"]["outside"]), ("varies", True), "kept beside it: it is no miss where the takes agree")
+
+	def night(self, *skies, sessions=None, change=None):
+		"""The verdict of a night scene: `skies` the client's takes and then r-object's frame, each a frame or what night_sky makes one of."""
+		from PIL import Image
+		case = {"group": "sky", "name": "night", "key": "n" * 24, "size": [320, 180], "quality": 21}
+		frames = [night_sky(**s) if isinstance(s, dict) else s for s in skies]
+		if change:
+			frames[-1] = change(frames[-1])
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			made_up_takes(root, case, frames[:-1], sessions or [f"s{n}" for n in range(1, len(frames))])
+			(root / "run" / "sky").mkdir(parents=True)
+			Image.fromarray(frames[-1]).save(root / "run" / "sky" / f"{case['key']}.png")
+			with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
+				return board.score_case(case, root / "run")
+
+	def test_a_night_scene_with_its_stars_elsewhere_matches(self):
+		got = self.night({"seed": 1}, {"seed": 2}, {"seed": 3})
+		self.assertEqual(got["status"], "matches", got)
+		self.assertEqual((got["stars"]["r_object"], got["stars"]["takes"]), (120, [120, 120]))
+
+	def test_a_night_scene_with_other_stars_differs_and_says_how(self):
+		for other, how in (({"stars": 0}, "how many there are"), ({"stars": 260}, "how many there are"), ({"height": 40}, "how many are dim"),
+				({"where": lambda y, x: x < 160}, "how many lie to the left"), ({"where": lambda y, x: y > 60}, "how many lie at the top"),
+				({"wide": True}, "how large they are")):
+			got = self.night({"seed": 1}, {"seed": 2}, {"seed": 3, **other})
+			self.assertEqual((got["status"], got.get("near")), ("differs", False), (other, got))
+			self.assertRegex(got["reason"], f"^r-object's stars differ from the client's in .*{how}")
+
+	def test_a_night_scene_that_misses_between_its_stars_differs_whatever_they_are(self):
+		def floor(frame):
+			frame[150:170, 100:200] = 90
+			return frame
+		got = self.night({"seed": 1}, {"seed": 2}, {"seed": 3}, change=floor)
+		self.assertEqual(got["status"], "differs")
+		self.assertGreater(got["tiles"]["crowded"], 0)
+		self.assertNotIn("reason", got)
+
+	def test_a_night_scene_with_few_stars_or_one_session_is_listed_apart(self):
+		few = self.night(*({"seed": n, "stars": 14} for n in (1, 2, 3)))
+		self.assertEqual((few["status"], few["reason"]), ("excluded", "too few stars in view to tell a wrong sky from chance"))
+		self.assertEqual(self.night({"seed": 1}, {"seed": 2}, {"seed": 3}, sessions=["s1", "s1"])["status"], "excluded")
+
+	def test_a_point_every_take_has_at_one_pixel_is_no_star(self):
+		import numpy as np
+		lamps = np.full((180, 320, 3), 10, dtype=np.uint8)
+		lamps[20:140:12, 20:300:12] = 90
+		self.assertEqual(self.night(lamps, lamps, lamps)["status"], "matches")
+		self.assertEqual(self.night(lamps, lamps, np.roll(lamps, 5, axis=1))["status"], "differs")
+
+	def sparks(self, seed, count, bright=120, level=0, lift=0):
+		"""Pictures of a made-up random effect: about 40 square sparks each, placed anew, over a floor at `level` more than Roblox's."""
+		import numpy as np
+		rng, out = np.random.default_rng(seed), np.full((count, 360, 640, 3), 60 + level, dtype=np.float32)
+		for f in out:
+			n = rng.poisson(40)
+			for x, y in zip(rng.integers(270, 370, n), rng.integers(160, 240, n) - lift):
+				f[y:y + 9, x:x + 9] += (bright, bright * .6, bright * .2)
+		return np.minimum(out, 255).astype(np.uint8)
+
+	def test_a_random_scene_passes_with_sparks_elsewhere_and_fails_with_other_sparks(self):
+		import chance
+		import numpy as np
+		roblox = chance.Roblox(np.split(self.sparks(1, 32), 4), "effects/made-up")
+		same = roblox.judge(self.sparks(2, 16))
+		self.assertTrue(same["passes"], same)
+		for what in ({"bright": 90}, {"lift": 14}):
+			self.assertFalse(roblox.judge(self.sparks(2, 16, **what))["passes"], what)
+		# (sparks where none of Roblox's ever was count only with those pictures' own area)
+		far = self.sparks(2, 16)
+		far[::3, 40:60, 40:60] += 90
+		self.assertTrue(roblox.judge(far)["passes"])
+		self.assertFalse(chance.Roblox(np.split(self.sparks(1, 32), 4), "effects/made-up", far).judge(far)["passes"])
+		# (what stands still is held to the pixel rule: a floor 2 levels off, which moves no spark)
+		floor = roblox.judge(self.sparks(2, 16, level=2))
+		self.assertGreater(floor["still"]["crowded"], 0)
+		self.assertFalse(floor["passes"])
+
+	def test_a_random_scene_tells_what_its_own_pictures_made_wrong_show(self):
+		import chance
+		import numpy as np
+		ok, bad = {"passes": True}, {"passes": False}
+		every = {**chance.FINE, **chance.COARSE}
+		tells = lambda own, passing: chance.tells(own, {what: ok if what in passing else bad for what in every})[0]
+		self.assertEqual(tells({"a": ok}, ()), "fine")
+		self.assertEqual(tells({"a": ok}, ("a tenth less red and green",)), "coarse")
+		self.assertIsNone(tells({"a": ok}, ("a tenth less red and green", "a fifth less red and green")))
+		self.assertIsNone(tells({"a": ok}, ("half as strong",)))
+		self.assertIsNone(tells({"a": ok, "b": bad}, ()))
+		self.assertIsNone(chance.tells({"a": ok}, {})[0])
+		# (only what the effect adds is changed, over the scene behind it)
+		self.assertEqual(chance.made_wrong(np.uint8([[[100, 100, 60]]]), np.float32([[[60, 60, 60]]]), (.5, 1, .5)).tolist(), [[[80, 100, 60]]])
+
+	def test_a_random_scene_without_its_effect_or_with_few_sessions_waits(self):
+		import chance
+		import numpy as np
+		from PIL import Image
+		with tempfile.TemporaryDirectory() as t:
+			t = Path(t)
+			def shoot(folder, name, frame, step, **view):
+				(t / folder).mkdir(exist_ok=True)
+				Image.fromarray(frame[150:250, 260:380]).save(t / folder / f"{name}.webp", lossless=True)  # (a small piece: the stand-in below reads any size)
+				(t / folder / f"{name}.json").write_text(json.dumps({"times": {"seconds": 1.0, "frames": view.pop("frames", 60)}, "view": {"scene": "effects/made-up", "step": step, **view}}))
+			for s in range(4):
+				for i, f in enumerate(self.sparks(s, 6)):
+					shoot(f"s{s}", str(i), f, "true")
+			shoot("s0", "late", self.sparks(9, 1)[0], "true", settle=20)
+			shoot("s0", "lost", self.sparks(9, 1)[0], "true", frames=30)
+			for i, f in enumerate(self.sparks(20, 24)):
+				(t / "drawn/effects_made_up").mkdir(parents=True, exist_ok=True)
+				Image.fromarray(f[150:250, 260:380]).save(t / f"drawn/effects_made_up/{i}.webp", lossless=True)
+			folders = [t / f"s{s}" for s in range(4)]
+			given = chance.pictures_of(folders, {"effects/made-up": 60})["effects/made-up"]
+			self.assertEqual([len(p) for p in given["true"].values()], [6, 6, 6, 6], "neither the later moment nor the picture with half its frames")
+			class Red:
+				"""In place of the rule, which has its own test and takes 20 s for the six references of a scene."""
+				red = staticmethod(lambda frames: float(np.median(frames[..., 0][frames[..., 0] > 60])))
+
+				def __init__(self, sessions, *_):
+					self.was = self.red(np.concatenate(sessions))
+
+				def judge(self, frames):
+					off = abs(self.red(frames) - self.was)
+					return {"figures": [off, 0, 0], "still": {"crowded": 0, "far": 0}, "passes": off < 1}
+
+			def judge(g):
+				with mock.patch.object(chance, "Roblox", Red):
+					return chance.judge_scene(("effects/made-up", g, t / "drawn"))
+			self.assertEqual(judge(given)["status"], "unchecked")
+			shoot("behind", "0", np.full((360, 640, 3), 60, np.uint8), "behind", settle=30)
+			given = chance.pictures_of([*folders, t / "behind"], {"effects/made-up": 60})["effects/made-up"]
+			self.assertEqual({k: judge(given)[k] for k in ("status", "sees")}, {"status": "matches", "sees": "fine"})
+			given["true"].popitem()
+			self.assertEqual(judge(given)["status"], "unchecked")
+
+	def test_a_random_scene_has_chances_verdict_in_place_of_the_pixels(self):
+		pixels = {"group": "effects", "name": "fire", "key": "k", "takes": 2, "size": [640, 360], "quality": 21, "status": "varies", "reason": "x", "pastShare": 0.4}
+		row = board.by_chance(pixels, {"scene": "effects/fire", "status": "differs", "roblox": {"pictures": 40, "sessions": 5}, "rObject": {"pictures": 32}, "sees": "fine", "own": {}, "wrong": {}})
+		self.assertEqual(row, {"group": "effects", "name": "fire", "key": "k", "size": [640, 360], "quality": 21, "takes": 40, "status": "differs",
+			"chance": {"roblox": {"pictures": 40, "sessions": 5}, "rObject": {"pictures": 32}, "sees": "fine"}})
+
+	def test_another_picture_of_a_random_scene_changes_only_its_effects_names(self):
+		import chance
+		case = {"group": "effects", "name": "fire", "key": "k", "context": {"world": [{"class": "Part", "props": [["Name", "P"]], "children": [
+			{"class": "Fire", "props": [["Size", 5]]}]}]}}
+		got = chance.renamed(case, 3)
+		self.assertEqual(got["context"]["world"][0]["children"][0]["props"], [["Size", 5], ["Name", "Fire3"]])
+		self.assertEqual((got["context"]["world"][0]["props"], got["draw_key"]), ([["Name", "P"]], "k-draw-3"))
+		self.assertEqual(case["context"]["world"][0]["children"][0]["props"], [["Size", 5]])
+
+	def test_clothes_on_an_r15_body_are_a_random_scene_without_a_clock(self):
+		"""Roblox lays them another way on every body; nothing moves, so a picture counts from the scene's own wait on, and none before it."""
+		import chance
+		case = lambda **rig: {"group": "avatars", "name": "made-up", "key": "k", "context": {"rigs": [{"type": "R15", **rig}]}}
+		self.assertTrue(board.dressed(case(shirt="a.png")) and board.dressed(case(pants="a.png")) and board.dressed(case(graphic="a.png")))
+		self.assertFalse(board.dressed(case()) or board.dressed(case(type="R6", shirt="a.png")) or board.dressed({"context": None}))
+		self.assertEqual(chance.renamed(case(shirt="a.png"), 3)["draw_key"], "k-draw-3")
+		with self.assertRaises(SystemExit):
+			chance.renamed({**case(), "context": {"world": []}}, 3)
+		with tempfile.TemporaryDirectory() as t:
+			for n, seconds in (("early", .4), ("due", 1), ("later", 9)):
+				Path(t, f"{n}.webp").write_bytes(b"")
+				Path(t, f"{n}.json").write_text(json.dumps({"times": {"seconds": seconds, "frames": round(seconds * 60)}, "view": {"scene": "avatars/made-up", "step": "true"}}))
+			names = lambda *still: sorted(p.stem for p in chance.pictures_of([t], {"avatars/made-up": 60}, None, *still)["avatars/made-up"]["true"][Path(t).name])
+			self.assertEqual((names(), names({"avatars/made-up"})), (["due"], ["due", "later"]))
+
+	def test_what_a_script_builds_and_glass_are_placed_anew_too(self):
+		wood, glass, plastic = ({"$e": f"Material.{name}"} for name in ("Wood", "Glass", "SmoothPlastic"))
+		for context in ({"world": [{"class": "Part", "props": [["Material", glass]]}]}, {"meshes": [{"shape": "quad", "props": [["Material", wood]]}]},
+				{"grids": [{"n": 4, "props": [["Material", wood]]}]}, {"rig": {"accessories": [{"shape": "Block", "props": [["Material", wood]]}]}}):
+			self.assertTrue(board.places_anew({"context": context}))
+			self.assertFalse(board.places_textures({"context": context}))
+		self.assertFalse(board.places_anew({"context": {"meshes": [{"props": [["Material", plastic], ["Name", "Wood"]]}]}}))
+		self.assertFalse(board.places_anew({"context": {"world": [{"props": [["Font", {"$e": "Font.Glass"}]]}]}}))
+		# (a dressed R15 body's takes differ by its clothes: its plate's Wood doesn't make it a scene to fit in windows)
+		rig = lambda **worn: {"context": {"rigs": [{"type": "R15", "accessories": [{"props": [["Material", wood]]}], **worn}]}}
+		self.assertEqual((board.places_anew(rig()), board.places_anew(rig(shirt="a.png"))), (True, False))
+
+	def test_a_scene_shown_in_one_of_two_ways_matches_either(self):
+		"""Two equal panels in one place: red in front in some sessions, blue in others."""
+		import numpy as np
+		from PIL import Image
+		case = {"group": "coplanar", "name": "order-equal-red-first", "key": "k" * 24, "size": [320, 180], "quality": 21, "context": {}}
+		red, blue = (np.full((180, 320, 3), 120, dtype=np.uint8) for _ in range(2))
+		red[40:140, 60:260], blue[40:140, 60:260] = (200, 20, 20), (20, 20, 200)
+		half, wrong = red.copy(), red.copy()
+		half[40:140, 160:260], wrong[40:140, 60:260] = (20, 20, 200), (20, 200, 20)
+
+		def score(shown, mine):
+			with tempfile.TemporaryDirectory() as folder:
+				root = Path(folder)
+				refs = root / "refs" / "made-up" / case["key"]
+				refs.mkdir(parents=True)
+				(root / "run" / "coplanar").mkdir(parents=True)
+				for n, frame in enumerate(shown, 1):
+					Image.fromarray(frame).save(refs / f"take-{n}.webp", lossless=True)
+					(refs / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+				Image.fromarray(mine).save(root / "run" / "coplanar" / f"{case['key']}.png")
+				with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
+					return board.score_case(case, root / "run")
+		shown = [red, blue, blue, red, blue]
+		for mine, nearest in ((red, 0), (blue, 1)):
+			got = score(shown, mine)
+			self.assertEqual((got["status"], got["takes"], got["either"]), ("matches", 5, {"takes": [2, 3], "nearest": nearest}))
+		for mine in (half, wrong):
+			self.assertEqual(score(shown, mine)["status"], "differs", "neither of the two")
+		for few in ([red, red], [red, blue], [red, red, blue], [red, red, blue, blue, wrong, wrong]):
+			got = score(few, red)
+			self.assertEqual(got["status"], "varies", "each of the two pictures needs two takes, and there are no more than two")
+			self.assertIn("one of two ways", got["reason"])
+
+	def test_no_retired_scene_is_on_the_board_and_each_names_one_that_is(self):
+		names = {f"{c['group']}/{c['name']}" for c in board.all_cases(None, 0)}
+		gone = board.retired()
+		self.assertEqual(set(gone) & names, set())
+		self.assertEqual({old: row["now"] for old, row in gone.items() if row["now"] not in names}, {})
+		self.assertTrue(all(row["why"] for row in gone.values()))
+		self.assertEqual(sorted(gone), list(gone), "in order of name")
+		self.assertEqual({f"{g}/{n}" for g, n in board.night_scenes()} & set(gone), set(), "a retired scene leaves the night column too")
 
 	def test_a_material_variant_with_its_own_texture_places_textures(self):
 		variant = {"class": "MaterialVariant", "props": [["Name", "V"], ["ColorMap", "rbxassetid://1"]]}
@@ -269,11 +1414,12 @@ class Score(unittest.TestCase):
 			plain[60:120, 100:200] = 206  # (as flat as the takes, a shade off)
 			return plain
 
-		# (takes as flat as the untextured render: a match is listed apart, a miss stays a miss, marked)
+		# (takes as flat as the untextured render may lack its textures: the scene isn't measured, matching or not)
 		flat_match = self.score(material="Concrete", flat=duller)
-		self.assertEqual((flat_match["status"], "little more" in flat_match["reason"]), ("excluded", True))
+		self.assertEqual((flat_match["status"], "little more" in flat_match["reason"]), ("unchecked", True))
 		flat_miss = self.score(change=textured, material="Concrete", flat=untextured)
-		self.assertEqual((flat_miss["status"], flat_miss["referenceTextureLoad"]), ("differs", "unverified"))
+		self.assertEqual((flat_miss["status"], "little more" in flat_miss["reason"], "near" in flat_miss), ("unchecked", True, False))
+		self.assertGreater(flat_miss["pastShare"], 0, "what was measured of the picture stays")
 		self.assertIn("too little", self.score(material="Concrete", flat=lambda drawn, plain: drawn)["reason"])
 		self.assertIn("cannot be checked", self.score(material="Concrete")["reason"], "no floor drawn: a match may not stand")
 
@@ -283,11 +1429,13 @@ class Score(unittest.TestCase):
 		self.assertIn("script stopped before the scene was finished: The current thread cannot write 'SmoothingAngle'", stopped["reason"])
 		self.assertNotIn("reason", self.score(lambda frame: frame + 3), "a plain picture miss has no such reason")
 
-	def test_a_scene_drawing_an_unchecked_material_variant_may_not_match(self):
+	def test_a_scene_drawing_an_unchecked_material_variant_is_not_measured(self):
 		with mock.patch.object(board, "VARIANTS_UNVERIFIED", {"k" * 24}):
-			self.assertEqual(self.score()["status"], "excluded")
+			self.assertEqual(self.score()["status"], "unchecked")
 			miss = self.score(lambda frame: frame + 3)
-			self.assertEqual((miss["status"], miss["variantTextureLoad"], miss["referenceTextureLoad"]), ("differs", "unverified", "unverified"))
+			self.assertEqual((miss["status"], miss["variantTextureLoad"]), ("unchecked", "unverified"))
+			stopped = self.score(lambda frame: frame + 3, errors=["no such member"])
+			self.assertEqual(stopped["status"], "differs", "a miss of r-object's own, whatever the takes show")
 		self.assertEqual(self.score()["status"], "matches")
 
 	def test_a_texture_pack_scene_is_scored_from_its_checked_takes_only(self):
@@ -304,7 +1452,7 @@ class Score(unittest.TestCase):
 			for where, n, frame in ((old, 1, flat), (checked, 1, textured), (checked, 2, textured), (studio, 1, other), (studio, 2, other)):
 				where.mkdir(parents=True, exist_ok=True)
 				Image.fromarray(frame).save(where / f"take-{n}.webp", lossless=True)
-				(where / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+				(where / f"take-{n}.json").write_text(json.dumps({"settled": True, **({"materials_unverified": []} if where == studio else {})}))
 			(root / "run" / "shapes").mkdir(parents=True)
 
 			def score(drawn, listed, refs=None):
@@ -324,25 +1472,23 @@ class Score(unittest.TestCase):
 			self.assertEqual(score(textured, two)["status"], "matches")
 			miss = score(flat, two)
 			self.assertEqual((miss["status"], miss["takes"]), ("differs", 2))
-			self.assertNotIn("referenceTextureLoad", miss)
-			# (an ordinary Studio's takes count as they did: never unchecked, and not the recorder's checked ones)
+			# (an ordinary Studio's takes, whose own record shows the textures loaded, count without the recorder's checked ones)
 			studio_refs = {case["key"]: {"id": "studio-edit"}}
 			self.assertEqual(score(textured, [], studio_refs)["status"], "differs")
 			self.assertEqual(score(textured, two, studio_refs)["status"], "differs")
 
 	def test_takes_whose_own_record_shows_their_textures_loaded_need_no_floor(self):
-		# (an empty list is proof; a missing one, or one take without it, is not: no floor is drawn here, so those may not match)
+		# (an empty list is proof; a missing one, or one take without it, is not: no floor is drawn here, so those aren't measured)
 		self.assertEqual(self.score(material="Wood", proof=[[], []])["status"], "matches")
 		miss = self.score(lambda frame: frame + 30, material="Wood", proof=[[], []])
 		self.assertEqual((miss["status"], miss["texturesProven"]), ("differs", True))
-		self.assertNotIn("referenceTextureLoad", miss)
 		for proof in ([[], None], [None, None], [[], ["Wood"]]):
-			self.assertEqual(self.score(material="Wood", proof=proof)["status"], "excluded", proof)
+			self.assertEqual(self.score(material="Wood", proof=proof)["status"], "unchecked", proof)
 		with mock.patch.object(board, "VARIANTS_UNVERIFIED", {"k" * 24}):
-			self.assertEqual(self.score(material="Wood", proof=[[], []])["status"], "excluded", "a variant's images are not covered")
+			self.assertEqual(self.score(material="Wood", proof=[[], []])["status"], "unchecked", "a variant's images are not covered")
 
 	def test_takes_listing_unverified_materials_must_pass_the_loaded_check(self):
-		self.assertEqual(self.score(unverified=["Wood"])["status"], "excluded", "a material the recorder could not verify, no floor")
+		self.assertEqual(self.score(unverified=["Wood"])["status"], "unchecked", "a material the recorder could not verify, no floor")
 		self.assertEqual(self.score()["status"], "matches")
 
 	def test_the_untextured_floor_keeps_the_scene_but_its_textures(self):
@@ -356,6 +1502,246 @@ class Score(unittest.TestCase):
 		self.assertEqual(flat["context"]["world"], [{"class": "Part", "props": [["Material", {"$e": "Material.SmoothPlastic"}], ["Size", 1]]}, neon])
 		self.assertEqual(flat["context"]["services"], [["MaterialService", "Use2022Materials", True]])
 		self.assertFalse(board.places_textures(flat))
+
+
+class NightColumn(unittest.TestCase):
+	"""A night scene has one verdict: the night column repeats what the scenes say, and a board where it does not is refused."""
+	RESULTS = [{"group": "sky", "name": n, "key": n, "status": s, **({"reason": r} if r else {})} for n, s, r in (
+		("a", "matches", None), ("b", "differs", "r-object's stars differ from the client's in how large they are"),
+		("c", "excluded", "too few stars in view to tell a wrong sky from chance"), ("d", "unchecked", board.UNCHECKED), ("day", "matches", None))]
+
+	def board(self):
+		column = board.night_column(self.RESULTS, {("sky", n) for n in "abcd"})
+		return {"measured": "2026-12-23T00:00:00Z", "cases": [dict(r) for r in self.RESULTS], "columns": [column]}
+
+	def test_it_holds_the_night_scenes_with_their_own_verdicts(self):
+		got = self.board()
+		self.assertEqual([(c["name"], c["status"]) for c in got["columns"][0]["cases"]], [("a", "matches"), ("b", "differs"), ("c", "excluded"), ("d", "unchecked")])
+		self.assertEqual(board.night_disagreements(got), [])
+
+	def test_a_second_verdict_is_found(self):
+		for change in ({"status": "differs"}, {"reason": "another"}):
+			got = self.board()
+			got["columns"][0]["cases"][0].update(change)
+			self.assertEqual(board.night_disagreements(got), ["sky/a"])
+		got = self.board()
+		got["cases"] = got["cases"][1:]
+		self.assertEqual(board.night_disagreements(got), ["sky/a"])
+
+	def test_the_check_ci_runs_refuses_it(self):
+		got = self.board()
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(board, "HERE", Path(folder)), contextlib.redirect_stdout(io.StringIO()):
+			(Path(folder) / "board.json").write_text(json.dumps(got))
+			board.cmd_check(None)
+			got["columns"][0]["cases"][1]["status"] = "matches"
+			(Path(folder) / "board.json").write_text(json.dumps(got))
+			with self.assertRaisesRegex(SystemExit, "sky/b"):
+				board.cmd_check(None)
+
+
+class MovingTextures(unittest.TestCase):
+	"""textures.py on a made-up client: a 3-stud block whose front shows a made-up texture, anew in every picture, and pictures that get it wrong."""
+
+	SIZE, CELLS, PLACES = (640, 360), 256, [.11, .235, .42, .61, .8, .93]
+
+	@classmethod
+	def setUpClass(cls):
+		import numpy as np
+		import textures
+		from PIL import Image
+		cls.np, cls.textures = np, textures
+		cls.folder = tempfile.TemporaryDirectory()
+		cls.addClassCleanup(cls.folder.cleanup)
+		rng = np.random.default_rng(5)
+		freq = np.hypot(*np.meshgrid(np.fft.fftfreq(cls.CELLS), np.fft.fftfreq(cls.CELLS))) * cls.CELLS
+
+		def noise():        # (runs on at its edges; detail at every size a picture of the block can show)
+			a = np.fft.ifft2(np.fft.fft2(rng.standard_normal((cls.CELLS, cls.CELLS))) * np.exp(-(freq / 60) ** 2) * (freq > 4)).real
+			return a / a.std()
+		cls.colour, cls.slope = noise(), noise()
+		files = {}
+		for name, a in (("1", np.stack([.5 + .1 * cls.colour] * 3, -1)), ("2", np.stack([.5 + .1 * cls.slope, .5 + .1 * noise(), np.ones_like(freq)], -1)),
+				("3", np.stack([.5 + .1 * noise()] * 3, -1))):
+			files[name] = Path(cls.folder.name) / f"{name}.png"
+			Image.fromarray((a.clip(0, 1) * 255).round().astype(np.uint8)).save(files[name])
+		cls.images = textures.Images({"2022": {"Granite": ["1", "2", "3"]}, "old": {}}, files)
+		cls.case = {"group": "shapes", "name": "block", "key": "t" * 24, "size": list(cls.SIZE), "quality": 21,
+			"camera": {"eye": [1.2, .9, -6], "target": [0, 0, 0], "fov": 50},
+			"context": {"world": [{"class": "Part", "props": [["Material", {"$e": "Material.Granite"}], ["Size", {"$v3": [3, 3, 3]}], ["CFrame", {"$cf": [0, 0, 0]}]]}]}}
+		cls.TABLE, table = textures.TABLE, mock.patch.object(textures, "TABLE", np.array(cls.PLACES) / 3)
+		table.start()
+		cls.addClassCleanup(table.stop)
+		cls.scene = textures.Scene(cls.case, cls.images)
+		cls.client = [cls.picture(rng.choice(cls.PLACES, 2), seed=n) for n in range(6)]
+		cls.spread = textures.spreads([cls.scene.numbers(p)[0] for p in cls.client])
+
+	@classmethod
+	def picture(cls, at, seed=9, wrong=None):
+		"""The block with its texture placed at `at` (tiles, from the front's top left corner), on grey."""
+		np = cls.np
+		w, h = cls.SIZE
+		eye = np.array(cls.case["camera"]["eye"], float)
+		ahead = -eye / np.linalg.norm(eye)
+		right = np.cross(ahead, [0, 1, 0])
+		right /= np.linalg.norm(right)
+		f = h / 2 / math.tan(math.radians(25))
+		ys, xs = np.mgrid[0:h, 0:w]
+		ray = ahead + ((xs + .5 - w / 2) / f)[..., None] * right - ((ys + .5 - h / 2) / f)[..., None] * np.cross(right, ahead)
+		out = np.full((h, w, 3), 110.)
+		# (the sides that show: the front at z -1.5, the right at x 1.5, the top at y 1.5; only the front has a pattern a small picture can judge)
+		for axis, to, light in ((0, 1.5, 90), (1, 1.5, 170), (2, -1.5, 140)):
+			p = eye + ray * ((to - eye[axis]) / ray[..., axis])[..., None]
+			on = np.delete(np.abs(p) <= 1.5, axis, -1).all(-1)
+			across, down = {0: (1.5 - p[..., 2], 1.5 - p[..., 1]), 1: (1.5 - p[..., 0], 1.5 - p[..., 2]), 2: (1.5 - p[..., 0], 1.5 - p[..., 1])}[axis]
+			if wrong == "turned":
+				across, down = down, 3 - across
+			elif wrong in ("larger", "smaller"):
+				k = {"larger": .8, "smaller": 1.25}[wrong]
+				across, down = across * k, down * k
+			u, v = across / 8 + at[0], down / 8 + at[1]
+			if wrong == "half shifted":
+				u = np.where(across > 1.5, u + .07, u)
+			pattern = 0 if wrong == "flat" else .1 * cls.read(cls.colour, u, v) + .04 * cls.read(cls.slope, u, v)
+			out[on] = (light * (1 + pattern))[on, None] if wrong != "flat" else light
+		return (out * (1 + .01 * np.random.default_rng(seed).uniform(-1, 1))).round().clip(0, 255).astype(np.uint8)
+
+	@classmethod
+	def read(cls, a, u, v):
+		np = cls.np
+		x, y = u * cls.CELLS - .5, v * cls.CELLS - .5
+		i, j = np.floor(x).astype(int), np.floor(y).astype(int)
+		s, t = x - i, y - j
+		g = lambda q, r: a[r % cls.CELLS, q % cls.CELLS]
+		return (g(i, j) * (1 - s) + g(i + 1, j) * s) * (1 - t) + (g(i, j + 1) * (1 - s) + g(i + 1, j + 1) * s) * t
+
+	def off(self, picture):
+		away = self.textures.away(self.spread, self.scene.numbers(picture)[0])
+		return {f for f, (z, _) in away.items() if z > self.textures.LIMITS[f]}
+
+	def test_the_texture_in_another_of_its_places_is_no_difference(self):
+		self.assertEqual(self.off(self.picture((.42, .11))), set())
+		figures, places = self.scene.numbers(self.client[0])
+		self.assertGreater(figures["0.5.share"], .8)
+		self.assertIn(places[0][0], self.PLACES)
+
+	def test_a_texture_shifted_turned_scaled_or_flat_differs(self):
+		for wrong in ("half shifted", "turned", "larger", "smaller", "flat"):
+			self.assertIn("share", self.off(self.picture((.42, .11), wrong=wrong)), wrong)
+		self.assertIn("share", self.off(self.picture((.47, .11))), "a place the client never uses")
+		self.assertIn("tone", self.off((self.picture((.42, .11)) * .6).astype("uint8")), "a much darker picture")
+		self.assertIn("light", self.off((self.picture((.42, .11)) * .95).astype("uint8")), "a slightly darker one")
+
+	def test_the_start_goes_by_the_mean_of_a_parts_sides(self):
+		thin = json.loads(json.dumps(self.case))
+		thin["context"]["world"][0]["props"][1:] = [["Size", {"$v3": [3, 3, 1.5]}], ["CFrame", {"$cf": [0, 0, -.75]}]]      # (the same front)
+		with mock.patch.object(self.textures, "TABLE", self.np.array(self.PLACES) / 2.5):
+			at = self.textures.Scene(thin, self.images).numbers(self.picture((.42, .11)))[1][0]
+		self.assertLess(max(abs(at[0] - .42), abs(at[1] - .11)), .002)
+
+	def test_a_part_is_turned_about_x_then_y(self):
+		at = self.textures._turn(90, 90, 0) @ [0, 0, 1]      # (its own Y first takes Z to X, which X leaves; the other way round it would end up down)
+		self.assertTrue(self.np.allclose(at, [1, 0, 0]), at)
+
+	def test_the_table_has_64_numbers_within_a_studs_and_a_half(self):
+		self.assertEqual(len(set(self.TABLE)), 64)
+		self.assertLess(abs(self.TABLE).max(), 1.5)
+
+	def test_the_listed_ids_are_the_materials_pages(self):
+		listed = self.textures.listed_images()
+		self.assertEqual(listed["2022"]["Wood"], ["9920625290", "9439641376", "9439648605"])
+		self.assertEqual((listed["old"]["Wood"][0], listed["old"]["Rubber"]), ("7547190453", listed["2022"]["Rubber"]))
+		self.assertNotIn("Glass", listed["2022"])
+
+	def test_the_board_judges_the_parts_by_their_figures_and_the_rest_by_the_pixels(self):
+		from PIL import Image
+		c = self.case
+		ground = lambda frame: self.np.where(self.np.arange(self.SIZE[1])[:, None, None] < 20, 150, frame).astype("uint8")
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			made_up_takes(root, c, [self.client[1], self.client[2]])
+			(root / "run" / "shapes").mkdir(parents=True)
+
+			def score(frame):
+				Image.fromarray(frame).save(root / "run" / "shapes" / f"{c['key']}.png")
+				known = {"scenes": {c["key"]: {"pictures": 6, "spread": self.spread}}, "images": self.images}
+				with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}), mock.patch.object(board, "TEXTURES", known):
+					return board.score_case(c, root / "run")
+
+			right = score(self.picture((.61, .8)))
+			self.assertEqual((right["status"], right["textures"]["outside"]), ("matches", []))
+			with mock.patch.object(board, "stars_of", return_value=None) as stars_of:
+				score(self.picture((.61, .8)))
+			self.assertEqual([int(f[self.scene.mask].max()) for f in stars_of.call_args.args[0]], [0, 0], "a texture's flecks are not looked at as stars")
+			turned = score(self.picture((.61, .8), wrong="turned"))
+			self.assertEqual((turned["status"], turned["near"]), ("differs", False))
+			self.assertIn("on its textured parts, the pattern isn't the material's texture", turned["reason"])
+			sky = score(ground(self.picture((.61, .8))))
+			self.assertEqual((sky["status"], sky["textures"]["outside"]), ("differs", []), "a miss off the textured parts is the pixels' to find")
+			with mock.patch.object(self.textures, "FAINT", {("2022", c["name"])}):
+				proven = {c["key"]: [str(root / "refs" / "made-up" / c["key"] / f"take-{n}.webp") for n in (1, 2)]}
+				for checked in ({}, proven):      # (takes whose own logs show the textures loaded change nothing here)
+					with mock.patch.object(board, "CHECKED_TAKES", checked):
+						faint = score(self.picture((.61, .8)))
+					self.assertEqual((faint["status"], faint["reason"]), ("excluded", "its texture shows too faintly for the rule to tell a wrong one"))
+				self.assertEqual(score(self.picture((.61, .8), wrong="turned"))["status"], "differs")
+
+
+class TextureStarts(unittest.TestCase):
+	"""starts.py on MovingTextures' made-up client, whose block starts its texture at one of the client's 64 places each way."""
+
+	@classmethod
+	def setUpClass(cls):
+		MovingTextures.setUpClass()
+		cls.addClassCleanup(MovingTextures.doClassCleanups)
+		import numpy as np
+		import starts
+		import textures
+		cls.np, cls.starts, cls.made = np, starts, MovingTextures
+		table = mock.patch.object(textures, "TABLE", MovingTextures.TABLE)
+		table.start()
+		cls.addClassCleanup(table.stop)
+
+	def found(self, picture):
+		(part,) = self.starts.take_starts(self.made.case, picture, self.made.images, None)["parts"]
+		return part
+
+	def test_it_finds_the_start_among_the_clients_4096(self):
+		for i, j in ((0, 63), (31, 7), (50, 50)):
+			part = self.found(self.made.picture(3 * self.made.TABLE[[i, j]]))
+			self.assertEqual((part["start"], part["why"]), ([i, j], None))
+			self.assertGreater(part["ahead"], 3 * self.starts.CLEAR)
+
+	def test_no_start_is_clear_without_a_texture_or_with_one_the_client_cannot_draw(self):
+		can = self.np.sort(3 * self.made.TABLE % 1)
+		k = self.np.diff(can).argmax()
+		off = can[k:k + 2].mean()      # (the middle of the widest gap between two starts, over 0.02 of a tile from either)
+		self.assertGreater(can[k + 1] - off, .02)
+		for picture in (self.made.picture((0, 0), wrong="flat"), self.made.picture((off, off)), self.made.picture((0, 0), wrong="turned")):
+			self.assertEqual(self.found(picture)["why"], "no start is clearly the best")
+
+	def test_a_blended_materials_noise_goes_with_the_start(self):
+		"""The noise's value at the texture's start, whole tiles and all, times its frequency, decides which two copies a place shows."""
+		np, T, made = self.np, self.starts.T, self.made
+		noise = np.random.default_rng(3).random((32, 32)).astype(np.float32)
+		read, rock = MovingTextures.read, json.loads(json.dumps(made.case).replace("Granite", "Rock"))
+		images = T.Images({"2022": {"Rock": ["1", "2", "3"]}, "old": {}}, made.images.files)
+
+		def blended(a, u, v):
+			l = self.starts.read(noise, u * .045, v * .045) * 8
+			i = l.astype(int)
+			return sum(np.where(i == k, 1 - l + i, np.where(i + 1 == k, l - i, 0)) * read(a, u + T.ROW[k][0], v + T.ROW[k][1]) for k in range(9))
+		with mock.patch.object(MovingTextures, "read", staticmethod(blended)):
+			picture = made.picture(3 * made.TABLE[[2, 60]])
+		(part,) = self.starts.take_starts(rock, picture, images, noise)["parts"]
+		self.assertEqual((part["start"], part["why"]), ([2, 60], None))
+
+	def test_glass_atlases_and_parts_that_show_little_keep_their_place(self):
+		case = json.loads(json.dumps(self.made.case))
+		case["context"]["world"][0]["props"][0][1]["$e"] = "Material.Glass"
+		case["context"]["world"].append({"class": "WedgePart", "props": [["Material", {"$e": "Material.Wood"}], ["Size", {"$v3": [1, 1, 1]}]]})
+		got = self.starts.take_starts(case, self.made.picture((0, 0)), self.made.images, None)
+		self.assertEqual((got["parts"][0]["why"], got["elsewhere"], got["why"]),
+			("what lies behind shows through it", ["Wood on a WedgePart"], "what lies behind shows through it"))
 
 
 class Classes(unittest.TestCase):
@@ -393,18 +1779,13 @@ class Classes(unittest.TestCase):
 
 	def test_the_oracle_names_the_class_that_keeps_a_scene_from_matching(self):
 		import numpy as np
-		from PIL import Image
 		import classes
 		base, r, noshadow, noao, ids, patches = self.frames()
 		cls = classes.classify(r, noshadow, noao, ids, {1})
 		case = {"group": "shapes", "name": "block", "key": "c" * 24, "size": [320, 180], "quality": 21}
 		with tempfile.TemporaryDirectory() as folder:
 			root = Path(folder)
-			refs = root / "refs" / "made-up" / case["key"]
-			refs.mkdir(parents=True)
-			for n in (1, 2):
-				Image.fromarray(base.astype(np.uint8)).save(refs / f"take-{n}.webp", lossless=True)
-				(refs / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+			made_up_takes(root, case, [base.astype(np.uint8)] * 2)
 			with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
 				self.assertEqual(classes.judge(case, r, root / "run"), "differs")
 				past = classes.past_mask([base, base], r)
@@ -417,6 +1798,829 @@ class Classes(unittest.TestCase):
 				past = classes.past_mask([base, base], only_shadow)
 				alone, blocks = classes.oracle(case, [base, base], only_shadow, cls, past, root / "scratch")
 				self.assertEqual((alone["sun shadow"], blocks["sun shadow"], blocks["AO"]), (True, True, False))
+
+
+	def test_a_textured_scene_is_drawn_with_its_untextured_floor_and_counted(self):
+		import numpy as np
+		from PIL import Image
+		import classes
+		rng = np.random.default_rng(7)
+		flat = np.full((180, 320, 3), 150, dtype=np.uint8)
+		take = np.clip(flat.astype(np.int16) + rng.integers(-30, 31, (180, 320, 1)), 0, 255).astype(np.uint8)
+		mine = take.copy()
+		mine[100:140, 100:160] += 40
+		brick = {"props": [["Material", {"$e": "Enum.Material.Brick"}]]}
+		case = {"group": "shapes", "name": "wall", "key": "t" * 24, "size": [320, 180], "quality": 21, "context": {"world": [brick]}}
+		late = {**case, "name": "late", "key": "u" * 24}
+
+		def render(c, r_object, out, extra=(), extra_env=None, folder=None):
+			name = c.get("draw_key", c["key"])
+			(out / c["group"]).mkdir(parents=True, exist_ok=True)
+			Image.fromarray(flat if "draw_key" in c else mine).save(out / c["group"] / f"{name}.png")
+			return c, None
+		with tempfile.TemporaryDirectory() as folder:
+			root, said = Path(folder), io.StringIO()
+			made_up_takes(root, case, [take] * 2)
+			made_up_takes(root, late, [flat] * 2)  # (recorded before its texture loaded)
+			(root / "sample.json").write_text(json.dumps({"scenes": ["shapes/wall", "shapes/late"]}), encoding="utf-8")
+			with mock.patch.multiple(board, CACHE=root, RUNS=root / "runs", CLIENT={"id": "made-up"}, all_cases=lambda: [case, late], render_case=render), \
+					mock.patch.dict(classes.VARIANTS), mock.patch.multiple(classes, sunless_shaders=lambda *_: root, load_ids=lambda *_: (np.full((180, 320), 2), {1})), \
+					mock.patch.object(sys, "argv", ["classes.py", "--r-object", "exe", "--run", "r", "--sample", str(root / "sample.json")]), contextlib.redirect_stdout(said):
+				classes.main()
+			rows = json.loads((root / "runs" / "r.classes.json").read_text(encoding="utf-8"))["scenes"]
+		self.assertEqual((rows[0]["status"], rows[0]["alone"]["part faces"], rows[0]["blocks"]["part faces"]), ("differs", True, True))
+		self.assertRegex(said.getvalue(), r"shapes/late: \w+: .+")
+
+
+class Loop(unittest.TestCase):
+	"""loop.py holds a frame to the board's rule: what it says is what score_case says."""
+
+
+	def scene(self, takes, frame, material=None):
+		"""(loop's row, score_case's result) of a made-up scene."""
+		import numpy as np
+		import loop
+		case = {"group": "shapes", "name": "block", "key": "l" * 24, "size": [takes[0].shape[1], takes[0].shape[0]], "quality": 21}
+		if material:
+			case["context"] = {"world": [{"props": [["Material", {"$e": f"Enum.Material.{material}"}]]}]}
+		with tempfile.TemporaryDirectory() as folder:
+			root = Path(folder)
+			made_up_takes(root, case, takes)
+			loop.write_picture(root / "run", case, loop.planes(frame))
+			with mock.patch.object(board, "CACHE", root), mock.patch.object(board, "CLIENT", {"id": "made-up"}):
+				ref = loop.reference(case)
+				loop.save(root / "kept.npz", **ref)
+				row, past, fits = loop.held(loop.load(root / "kept.npz"), loop.planes(frame))
+				# (a frame held again with the fits of another one says the same)
+				other = np.ascontiguousarray(loop.planes(np.roll(frame, 1, axis=0)))
+				kept = loop.held(ref, other)[2]
+				self.assertEqual(loop.held(ref, loop.planes(frame), (other, kept) if kept else None)[0], row)
+				with mock.patch.object(board, "needs_loaded_check", lambda *_: False):
+					theirs = board.score_case(case, root / "run")
+		self.assertEqual(int(past.sum()), row["past"])
+		return row, theirs
+
+	def test_a_scene_is_drawn_with_the_starts_the_board_gives_it(self):
+		import loop
+		starts = [{"at": [0.5, 1, -3], "start": [7, 63]}]
+		line = ["r-object", "render", "x.luau", "--camera", "{}", "--size", "644x404@1.5", "--quality", "21", "--texture-starts", json.dumps(starts), "--out", "o", "--json"]
+		self.assertEqual(loop.job_of(line, Path("."))[0]["textureStarts"], starts)
+		self.assertNotIn("textureStarts", loop.job_of([a for a in line if a != "--texture-starts" and not a.startswith("[")], Path("."))[0])
+
+	def test_a_night_scene_is_held_as_on_the_board(self):
+		takes = [night_sky(1), night_sky(2)]
+		floor = night_sky(3)
+		floor[150:170, 100:200] = 90
+		for frame, status in ((night_sky(3), "matches"), (night_sky(3, stars=260), "differs"), (night_sky(3, wide=True), "differs"), (floor, "differs")):
+			row, theirs = self.scene(takes, frame)
+			self.assertEqual((row["how"], row["status"], row["past"]), ("night", status, theirs["pastPixels"]))
+			self.assertEqual((theirs["status"], theirs.get("reason")), (status, row.get("why")))
+		few = [night_sky(n, stars=14) for n in (1, 2, 3)]
+		row, theirs = self.scene(few[:2], few[2])
+		self.assertEqual((row["status"], row["why"]), ("excluded", theirs["reason"]))
+
+	def test_a_scene_whose_script_stopped_is_an_error_as_on_the_board(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder:
+			home = Path(folder)
+			(home / "scripts").mkdir()
+			script = home / "scripts" / "s.luau"
+			script.write_text("", encoding="utf-8")
+			job = {"views": []}
+			with mock.patch.object(loop, "HOME", home), mock.patch.object(loop, "command", lambda *_: ([None, None, str(script)], {"R_OBJECT_R_ENGINE": "."})), \
+					mock.patch.object(loop, "job_of", lambda *_: (job, {"seconds": 1.0, "mode": "edit"})):
+				def record(line, **_):
+					out = Path(line[line.index("--out") + 1])
+					(out / "playback.json").write_text("{}")
+					(out / "events.json").write_text(json.dumps({"output": [{"kind": "print", "message": "a"}, *said]}))
+					return mock.Mock(returncode=1, stderr="")
+				with mock.patch.object(loop.subprocess, "run", side_effect=record) as run:
+					said = [{"kind": "error", "message": "main:3: no such part"}]
+					for _ in range(2):  # (recorded, then found recorded)
+						self.assertEqual(loop.scene_job({"key": "k"}), (job, "r-object's script stopped before the scene was finished: main:3: no such part"))
+					said = []
+					self.assertEqual(loop.scene_job({"key": "other"}), (job, None))
+				self.assertEqual(run.call_count, 2)
+
+	def test_a_run_that_was_stopped_goes_on_with_what_it_found(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			first = loop.Kept("check", {"x": 1})
+			first.add("a", {"past": 3, "mean": [0.125, 1.5]})
+			first.file.write(b'["b", {"past": 4')  # (stopped in the middle of a line)
+			first.file.close()
+			again = loop.Kept("check", {"x": 1})
+			self.assertEqual(again.found, {"a": {"past": 3, "mean": [0.125, 1.5]}})
+			again.add("b", {"past": 5})
+			again.file.close()
+			self.assertEqual(loop.Kept("check", {"x": 1}).found["b"], {"past": 5})
+			self.assertEqual(loop.Kept("check", {"x": 2}).found, {})  # (about something else)
+			done = loop.Kept("check", {"x": 1})
+			done.end()
+			self.assertEqual(loop.Kept("check", {"x": 1}).found, {})  # (finished: the next one begins anew)
+
+	def test_every_run_starts_from_the_state_the_baselines_had(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			kept = Path(folder) / "bases" / "b" / "state"
+			files = {"guis/r/a.gui": b"as main drew it", "textures/t": b"texels", "assets/x/y": b"asset", "gpu.json": b"{}"}
+			for name, held in {**files, "services/s.json": b"another process", "guis/r/work/w": b"scratch"}.items():
+				(kept / name).parent.mkdir(parents=True, exist_ok=True)
+				(kept / name).write_bytes(held)
+
+			def there(root):
+				return {f.relative_to(root).as_posix(): f.read_bytes() for f in root.rglob("*") if f.is_file()}
+			whole = there(kept)
+			for _ in range(2):  # (the second run finds what the first found, whatever that one left)
+				with loop.state_of(kept) as mine:
+					self.assertEqual(loop.STATE[0], mine)
+					self.assertEqual(there(mine), files)
+					# (a kept GUI is a link to the baseline's: r-object writes a new one beside it and renames that over it, output::write_atomic)
+					(mine / "guis/r/a.tmp1-0").write_bytes(b"drawn anew")
+					(mine / "guis/r/a.tmp1-0").replace(mine / "guis/r/a.gui")
+					(mine / "guis/r/b.gui").write_bytes(b"another")
+					(mine / "gpu.json").write_bytes(b"[]")
+				self.assertFalse(mine.exists())
+				self.assertIsNone(loop.STATE[0])
+			self.assertEqual(there(kept), whole)
+			left = Path(folder) / "states" / "999999999-1"  # (of a process that was killed)
+			left.mkdir(parents=True)
+			with loop.state_of(kept):
+				self.assertFalse(left.exists())
+
+	@contextlib.contextmanager
+	def fake_loop(self, draw=lambda jobs: None, held=lambda: 100):
+		"""loop.py in a folder of its own, with a drawing process that notes what it is asked for and draws as `draw` says."""
+		import loop
+		drawn = []
+
+		class Fake:
+			def __init__(self, *_):
+				self.process = mock.Mock(poll=lambda: None)
+				drawn.append("start")
+
+			def draw(self, jobs):
+				with loop.CARD:
+					drawn.append(len(jobs))
+					return draw(jobs) or [{"views": []} for _ in jobs]
+
+			def stop(self):
+				drawn.append("stop")
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "Drawer", Fake), \
+				mock.patch.object(loop, "turn", lambda: contextlib.nullcontext(0.0)), mock.patch.object(loop, "owner_away", lambda: True), \
+				mock.patch.object(loop, "holds", lambda _: (held(), held())), mock.patch.object(loop, "PAUSE", str(Path(folder) / "wanted")), \
+				mock.patch.object(loop, "TALK", folder), mock.patch.object(loop, "CARD", loop.Clock()):
+			yield loop, Path(folder), drawn
+
+	def test_drawing_asks_for_one_scene_at_a_time_and_starts_anew_when_memory_is_short(self):
+		held = [100]
+		with self.fake_loop(held=lambda: held[0]) as (loop, _, drawn):
+			jobs, found = {str(n): {"views": [{}]} for n in range(2 * loop.GROUP + 1)}, []
+			loop.draw_each("exe", jobs, {}, lambda k, _: found.append(k))
+			self.assertEqual(drawn, ["start", *[1] * len(jobs), "stop"])
+			self.assertEqual(sorted(found), sorted(jobs))
+			drawn.clear()
+			held[0] = loop.NEAR + 1
+			loop.draw_each("exe", jobs, {}, lambda k, _: None)
+			self.assertEqual(drawn, ["start", "stop", "start", *[1] * loop.GROUP, "stop", "start", *[1] * loop.GROUP, "stop", "start", 1, "stop"])
+
+	def test_a_run_whose_place_is_wanted_keeps_every_scene_that_was_being_drawn(self):
+		for word in ("wanted", "end"):  # (PAUSE's file, and TALK's word)
+			asked = []
+			with self.fake_loop(draw=lambda jobs: asked.append(Path(jobs[0]["out"]).name) or time.sleep(0.02)) as (loop, folder, drawn):
+				found = []
+
+				def use(k, _):
+					found.append(k)
+					(folder / word).write_text("")
+				with self.assertRaises(SystemExit) as end:
+					loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(60)}, {}, use)
+				self.assertEqual((end.exception.code, drawn[-1]), (75, "stop"))
+				self.assertEqual(sorted(found), sorted(asked))
+				self.assertTrue(0 < len(found) < 60)
+
+	def test_a_scene_that_fails_is_drawn_once_more(self):
+		times = collections.Counter()
+
+		def draw(jobs):
+			k = Path(jobs[0]["out"]).name
+			times[k] += 1
+			return [{"error": "no"}] if k == "3" or k == "5" and times[k] == 1 else None
+		with self.fake_loop(draw=lambda jobs: [r if "views" in r else r["error"] for r in draw(jobs) or [{"views": []}]]) as (loop, _, _):
+			done, errors, again, _, _ = loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(9)}, {}, lambda k, _: k)
+			self.assertEqual((sorted(done), errors, sorted(again)), ([*"01245678"], {"3": "no"}, ["3", "5"]))
+
+	def test_drawing_waits_with_all_it_has_loaded_while_the_owner_needs_the_card(self):
+		signs, time_, lock, begun = [], [0.0], threading.Lock(), threading.Event()  # (a clock of its own: a busy PC takes longer over everything)
+
+		def draw(_):  # (a video begins after a few scenes)
+			time.sleep(0.02)
+			with lock:
+				time_[0] += 1 / 64
+				if len(drawn) >= 6 and not begun.is_set():
+					signs.append(len(drawn))
+					(folder / "hold").write_text("")
+					begun.set()
+		with self.fake_loop(draw=draw) as (loop, folder, drawn), mock.patch.object(loop, "CARD", loop.Clock(lambda: time_[0])):
+			def owner():  # (it goes on for long after the last scene is done, and ends)
+				begun.wait(60)
+				there, quiet = None, 0
+				while quiet < 6:
+					now = (len(drawn), (folder / "drawing").exists())
+					there, quiet = now, quiet + 1 if now == there and not now[1] else 0
+					time.sleep(0.05)
+				signs[0] = len(drawn) - signs[0] <= int(loop.SMALL["R_OBJECT_SERVICE_JOBS"])  # (only what was being drawn is finished)
+				time_[0] += 100
+				time.sleep(0.3)
+				signs.append(len(drawn) - there[0])
+				(folder / "hold").unlink()
+			other = threading.Thread(target=owner)
+			other.start()
+			done = loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(20)}, {}, lambda k, _: k)[0]
+			other.join()
+			self.assertEqual((signs, len(done)), ([True, 0], 20))
+			self.assertEqual((drawn.count("start"), drawn.count("stop")), (1, 1))
+			self.assertEqual(loop.CARD.seconds(), 20 / 64)  # (the wait is no drawing)
+			self.assertFalse((folder / "drawing").exists())
+
+	def test_time_is_counted_while_scenes_are_drawn_and_none_begins_after_it(self):
+		time_, lock = [0.0], threading.Lock()  # (a clock of its own: a busy PC draws fewer scenes in a second)
+
+		def draw(_):
+			with lock:
+				time_[0] += 1 / 16
+		with self.fake_loop(draw=draw) as (loop, _, _), mock.patch.object(loop, "CARD", loop.Clock(lambda: time_[0])):
+			time_[0] += 0.5  # (a start takes as long as it takes)
+			done, _, _, _, drew = loop.draw_each("exe", {str(n): {"views": [{}]} for n in range(100)}, {}, lambda k, _: k, until=0.25)
+			self.assertEqual(drew, len(done) / 16)
+			self.assertTrue(5 <= len(done) <= 4 + int(loop.SMALL["R_OBJECT_SERVICE_JOBS"]), len(done))  # (four fill the time, a fifth begins on it, and those beside it)
+
+	def test_a_row_is_taken_again_only_for_the_very_same_drawing(self):
+		import loop
+		import numpy as np
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			home = Path(folder)
+			for name in ("refs", "scenes/a-1", "scenes/b-1", "shaders"):
+				(home / name).mkdir(parents=True)
+			exe, shader, lights, ref = home / "r-object.exe", home / "shaders" / "sky.wgsl", home / "lights.rbxl", home / "refs" / "a.bin"
+			for f in (exe, shader, lights, ref, home / "refs" / "b.bin"):
+				f.write_bytes(b"1")
+			base = {"name": "main", "made": "today", "refs": {"a": "x", "b": "y"}, "flats": {"a-flat": {"input": str(home / "scenes/a-1/flat.rbxm")}},
+				"jobs": {k: {"input": str(home / f"scenes/{k}-1/scene.rbxm"), "lightingFrom": str(lights), "views": [{"width": 4}]} for k in "ab"}}
+			change = {"R_OBJECT_SHADER_DIR": str(home / "shaders"), "R_OBJECT_TUNE_AO": "strength=2"}
+
+			def found(base=base, change=change):
+				rows = loop.Rows(loop.drawn_with(base, exe, change), loop.marks_of(base, ["a", "b"]))
+				rows.end()
+				return sorted(rows.found)
+			first = loop.Rows(loop.drawn_with(base, exe, change), loop.marks_of(base, ["a", "b"]))
+			first.add("a", {"past": 3, "status": "matches"}, frame=np.full((3, 2, 2), 7, dtype=np.uint8))
+			first.add("a-flat", None)
+			other = loop.Rows(loop.drawn_with(base, exe, change), loop.marks_of(base, ["a", "b"]))  # (beside the first, which is still at it)
+			self.assertEqual(other.found, {"a": {"past": 3, "status": "matches"}, "a-flat": None})
+			self.assertEqual(other.frame("a").tolist(), np.full((3, 2, 2), 7).tolist())
+			other.add("b", {"past": 5})
+			other.file.write(b'["b", "cut')
+			other.end()
+			first.end()
+			self.assertEqual(found(), ["a", "a-flat", "b"])
+
+			def again(f, held):  # (the time of a file may be too coarse to tell two writes apart)
+				f.write_bytes(held)
+				os.utime(f, ns=(1, 1) if held != b"1" else (2, 2))
+			for f, held in ((exe, b"2"), (shader, b"2")):  # (another program, or other shaders, under the same name)
+				f.write_bytes(held)
+				self.assertEqual(found(), [], f.name)
+				f.write_bytes(b"1")
+				self.assertEqual(found(), ["a", "a-flat", "b"], f.name)
+			(home / "dxcompiler.dll").write_bytes(b"1")
+			self.assertEqual(found(), [])
+			(home / "dxcompiler.dll").unlink()
+			with mock.patch.object(loop, "drivers", lambda: [["a card", "32.0.1"]]):
+				self.assertEqual(found(), [])
+			with mock.patch.dict(os.environ, {"WGPU_BACKEND": "vulkan"}):
+				self.assertEqual(found(), [])
+			self.assertEqual(found(change={**change, "R_OBJECT_TUNE_AO": "strength=3"}), [])
+			self.assertEqual(found(base={**base, "made": "tomorrow"}), [])
+			with mock.patch.object(loop, "RULE", "another"):
+				self.assertEqual(found(), [])
+			with mock.patch.object(loop, "SMALL", {**loop.SMALL, "R_OBJECT_SERVICE_JOBS": "1"}):
+				self.assertEqual(found(), [])
+			self.assertEqual(found(base={**base, "jobs": {**base["jobs"], "a": {**base["jobs"]["a"], "views": [{"width": 5}]}}}), ["b"])
+			self.assertEqual(found(base={**base, "refs": {"a": "x", "b": "recorded anew"}}), ["a", "a-flat"])
+			again(ref, b"22")
+			self.assertEqual(found(), ["b"])
+			again(lights, b"2")
+			self.assertEqual(found(), [])
+
+	def test_a_fresh_check_takes_no_kept_row_and_names_the_pictures_that_changed(self):
+		import loop
+		import numpy as np
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			marks, frame = {"a": "1", "b": "1", "c": "1"}, np.zeros((3, 2, 2), dtype=np.uint8)
+			kept = loop.Rows({}, marks)
+			for k in marks:
+				kept.add(k, {"pixels": "old"}, frame=frame)
+			kept.end()
+			first = loop.Rows({}, marks, ["check"])
+			self.assertEqual((first.found, sorted(first.before), first.picture("a").exists()), ({}, ["a", "b", "c"], False))
+			first.add("a", {"pixels": "old"}, frame=frame)
+			first.end()  # (it was stopped)
+			again = loop.Rows({}, marks, ["check"])
+			self.assertEqual((list(again.found), again.picture("a").exists()), (["a"], True))
+			again.add("b", {"pixels": "new"})
+			again.add("c", {"pixels": "old"})
+			self.assertEqual(again.others(marks), ["b"])
+			again.end(done=True)
+			self.assertEqual({k: r["pixels"] for k, r in loop.Rows({}, marks).found.items()}, {"a": "old", "b": "new", "c": "old"})  # (the newest row counts)
+			self.assertEqual(loop.Rows({}, marks, ["check"]).found, {})  # (that one was done: this is another)
+
+	def test_two_checks_of_one_program_leave_each_other_their_pictures(self):
+		import loop
+		import numpy as np
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			marks, frame = {"a": "1", "b": "1"}, np.arange(12, dtype=np.uint8).reshape(3, 2, 2)
+			for second in (None, ["check"]):  # (a plain one beside it, then a fresh one)
+				one = loop.Rows({}, marks, deletes=True)
+				one.add("a", {"pixels": "x"}, frame=frame)
+				two = loop.Rows({}, marks, second, deletes=True)
+				two.add("a", {"pixels": "x"}, frame=frame)
+				two.add("b", {"pixels": "y"}, frame=frame)
+				two.own("a").unlink()  # (it has looked at it)
+				self.assertTrue((one.frame("a") == frame).all())
+				two.end(done=True)
+				self.assertTrue((one.frame("a") == frame).all())
+				one.end(done=True)
+				self.assertEqual(sorted(f.name for f in (one.folder / "frames").iterdir()), ["a-1.bin", "b-1.bin"])  # (for later checks)
+				later = loop.Rows({}, marks, deletes=True)
+				self.assertEqual((sorted(later.found), (later.frame("b") == frame).all()), (["a", "b"], True))
+				later.own("b").unlink(missing_ok=True)
+				self.assertTrue(later.picture("b").exists())  # (it deletes none that it did not draw)
+				later.end()
+
+	def test_a_scene_whose_recordings_were_taken_anew_is_left_out_and_the_others_are_judged(self):
+		import loop
+		import numpy as np
+		import types
+		was = {k: {"scene": k, "half": "fit", "gui": False, "ask": False, "status": "differs"} for k in "abc"}
+		base = {"scenes": was, "fits": {}, "jobs": dict.fromkeys("abc"), "flats": {}}
+
+		def reference(_, k):
+			if k == "b":
+				raise loop.Retaken("others")
+			return {"takes": None}
+
+		def draw_each(exe, jobs, change, use, **_):
+			for k in jobs:
+				use(k, None)
+			return 0, {}, [], 0.0, 0.0
+		with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(loop, HOME=Path(folder), published=lambda: None, board_cases=lambda: dict.fromkeys("abc"),
+				reference_of=reference, draw_each=draw_each, frame_from=lambda c, pictures: np.zeros((3, 2, 2), dtype=np.uint8), settle=lambda *a: {},
+				held=lambda ref, frame: ({"status": "matches"}, None, None)):
+			kept = loop.Rows({}, dict.fromkeys("abc", "1"))
+			rows, errors, *_ = loop.hold_all(types.SimpleNamespace(judge=False, frames=None), Path(folder), base, None, {}, ["a", "b", "c"], kept, None)
+			kept.end()
+		self.assertEqual((sorted(rows), errors), (["a", "c"], {"b": loop.RETAKEN}))
+
+	def test_frames_are_kept_up_to_a_limit_the_oldest_go_first(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			now = time.time()
+			for n, (of, age) in enumerate((("x", 9000), ("y", 8000), ("x", 7000), ("y", 60))):
+				at = Path(folder) / "rows" / of / "frames" / f"{n}.bin"
+				at.parent.mkdir(parents=True, exist_ok=True)
+				at.write_bytes(b"0" * 100)
+				os.utime(at, (now - age, now - age))
+			rows = loop.Rows({}, {})
+
+			def left():
+				return sorted(f.name for f in (Path(folder) / "rows").rglob("*.bin"))
+			self.assertEqual(left(), ["0.bin", "1.bin", "2.bin", "3.bin"])
+			rows.forget(250)
+			self.assertEqual(left(), ["2.bin", "3.bin"])
+			rows.forget(0)
+			self.assertEqual(left(), ["3.bin"])  # (a check may be at it)
+			rows.end()
+
+	def test_verdicts_and_pixels_are_the_boards(self):
+		import numpy as np
+		rng = np.random.default_rng(1)
+		seen = set()
+		for n in range(40):
+			h, w = [(180, 320), (128, 192), (100, 150)][n % 3]
+			base = np.full((h, w, 3), 120, dtype=np.int16)
+			base[40:90, 50:140] = 200
+			textured = n % 4 == 3
+			if textured:
+				base += rng.integers(-20, 21, (h, w, 1), dtype=np.int16)
+			noise = int(rng.integers(0, 3))
+			takes = [np.clip(base + rng.integers(-noise, noise + 1, base.shape), 0, 255).astype(np.uint8) for _ in range(2 + n % 2)]
+			if textured:
+				takes[1] = np.roll(takes[1], 3, axis=1)
+			frame = np.array(takes[0]).astype(np.int16)
+			y, x = int(rng.integers(0, h - 20)), int(rng.integers(0, w - 20))
+			frame[y:y + int(rng.integers(1, 20)), x:x + int(rng.integers(1, 20))] += int(rng.integers(-12, 13))
+			frame += int(rng.integers(0, 3)) * (n % 5 == 0)
+			if n % 8 == 3:
+				frame = (frame + np.roll(frame, 1, axis=1)) // 2  # (its texture is blurred)
+			row, theirs = self.scene(takes, np.clip(frame, 0, 255).astype(np.uint8), "Grass" if textured else None)
+			self.assertEqual((row["status"], row["past"]), (theirs["status"], theirs["pastPixels"]), n)
+			seen.add((row["how"], row["status"]))
+		self.assertLessEqual({("tiles", "matches"), ("tiles", "differs"), ("windows", "matches"), ("windows", "differs"), ("never", "varies")}, seen)
+
+	def test_scenes_built_alike_are_on_one_side(self):
+		import loop
+		self.assertEqual(loop.recipe("coplanar/gap-0.003-d150"), loop.recipe("coplanar/gap-0.02-d25"))
+		self.assertEqual({loop.half(s) for s in ("edges/checker-d12", "edges/checker-d120")}, {loop.half("edges/checker-d30")})
+		sides = [loop.half(f"group{n}/scene") for n in range(200)]
+		self.assertTrue(70 < sides.count("fit") < 130)
+
+	def test_scenes_that_helped_to_choose_a_rule_are_in_the_fit_half_with_their_near_duplicates(self):
+		import loop
+		scenes = {f"{c['group']}/{c['name']}" for c in board.all_cases()}
+		for name in loop.SEEN:
+			alike = {s for s in scenes if name in (loop.recipe(s), s.partition("/")[0])}
+			self.assertGreater(len(alike), 1, name)
+			self.assertEqual({loop.half(s) for s in alike}, {"fit"}, name)
+
+	def test_a_scene_of_the_check_half_is_shown_only_to_judge(self):
+		import loop
+		from types import SimpleNamespace
+		closed = next(s for s in (f"group{n}/scene" for n in range(200)) if loop.half(s) == "check")
+		base = {"scenes": {"k": {"scene": closed}}, "exe": "none.exe"}
+		asked = dict(base=None, scenes=[closed], r_object=None)
+		with mock.patch.object(loop, "base_kept", lambda name=None: (Path("."), base)), mock.patch.object(loop, "change_of", side_effect=InterruptedError):
+			with self.assertRaisesRegex(SystemExit, "in the check half"):
+				loop.cmd_show(SimpleNamespace(**asked, judge=False))
+			with self.assertRaises(InterruptedError):  # (it goes on to the drawing)
+				loop.cmd_show(SimpleNamespace(**asked, judge=True))
+
+	def test_scenes_wrong_as_a_whole_are_groups_with_two_halves(self):
+		import loop
+		scenes = sorted({f"{c['group']}/{c['name']}" for c in board.all_cases()})
+		for name, (some, _) in loop.WHOLE.items():
+			self.assertEqual({loop.half(s) for s in scenes if loop.whole(s) == name}, {"fit", "check"}, name)
+			self.assertEqual([s for s in scenes if re.fullmatch(some, s) and loop.whole(s) != name], [], name)
+		self.assertIsNone(loop.whole("camera/far-x-1000"))
+		self.assertEqual((loop.whole("camera/far-x-1000000"), loop.half("camera/far-x-1000000")), ("cameras far out", "check"))
+
+	def test_a_whole_group_is_counted_apart_from_the_classes(self):
+		import loop
+		flat = {"split": [[0, 5, 0, 0]] + [[0] * 4] * 5, "darker": [[0] * 4] * 6}
+		row = {"status": "differs", "past": 5, "steps": 2, "tile": [30, 16.0], "mean": [0.1, 2.0], "crowded": 1, "far": 0, "how": "tiles", "apart": 0.0, "gui": False, "half": "fit", **flat}
+		was = {"a": {**row, "scene": "shapes/one", "whole": None}, "b": {**row, "scene": "camera/far-y-1000000", "whole": "cameras far out", "past": 70}, "c": {**row, "scene": "shapes/two", "whole": None, "published": "matches"}}
+		now = {"a": was["a"], "b": {**was["b"], "past": 30}}
+		def said(*a):
+			out = io.StringIO()
+			with contextlib.redirect_stdout(out):
+				loop.report(was, now, {}, [], *a)
+			return out.getvalue()
+		classes = said("sun shadow", None, 5)
+		self.assertRegex(classes, r"fit half, 1 scenes")
+		self.assertRegex(classes, r"all classes +5 -> 5 ")
+		self.assertIn("counted apart, cameras far out: 1 scenes, 70 -> 30 -57.1%", classes)
+		self.assertIn("already lost on main, before this change (they match in the published score): 1\n  shapes/two: 5 px past", classes)
+		group = said(None, None, 5, "cameras far out")
+		self.assertRegex(group, r"^cameras far out +fit half, 1 scenes")
+		self.assertRegex(group, r"all classes +70 -> 30 +-57\.1%[\s\S]*the other scenes +fit half, 1 scenes")
+
+	def test_what_the_loop_keeps_comes_back_the_same(self):
+		import numpy as np
+		import loop
+		rng = np.random.default_rng(3)
+		arrays = {"takes": rng.integers(0, 256, (3, 3, 20, 30), dtype=np.uint8), "varies": rng.random((20, 30)) > 0.5, "none": np.zeros((0, 4), dtype=np.int32),
+			"count": rng.random(7), "how": np.array("windows"), "ask": np.array(True), "places": np.asfortranarray(rng.integers(-1, 4, (20, 30)).astype(np.int8))}
+		with tempfile.TemporaryDirectory() as folder:
+			loop.save(Path(folder) / "a" / "b.bin", **arrays)
+			back = loop.load(Path(folder) / "a" / "b.bin")
+			self.assertEqual([f.name for f in (Path(folder) / "a").iterdir()], ["b.bin"])
+		self.assertEqual(list(back), list(arrays))
+		for name, a in arrays.items():
+			self.assertEqual((back[name].dtype, back[name].shape), (a.dtype, a.shape), name)
+			np.testing.assert_array_equal(back[name], a, name)
+		self.assertEqual((str(back["how"]), bool(back["ask"])), ("windows", True))
+
+	def test_a_new_recording_takes_only_its_own_scene_from_a_check(self):
+		import argparse
+		import numpy as np
+		from PIL import Image
+		import loop
+		keys = ["a" * 24, "b" * 24, "c" * 24]
+		cases = {k: {"group": "shapes", "name": k[0], "key": k, "size": [160, 120], "quality": 21} for k in keys}
+
+		def record(root, k, grey):
+			there = root / "refs" / "made-up" / k
+			there.mkdir(parents=True, exist_ok=True)
+			for n in (1, 2):
+				Image.new("RGB", (160, 120), (grey,) * 3).save(there / f"take-{n}.webp", lossless=True)
+				(there / f"take-{n}.json").write_text(json.dumps({"settled": True}))
+
+		def draw(_, jobs, __, use, **___):
+			made = {}
+			for k in jobs:
+				folder = home / "pictures" / k
+				folder.mkdir(parents=True, exist_ok=True)
+				Image.new("RGB", (160, 120), (90,) * 3).save(folder / "render.png")
+				made[k] = use(k, folder)
+			return made, {}, [], 0.0, 0.0
+
+		def check(judge=False):
+			"""(the greys the match without textures was judged by, the scenes held, those left out, how many were judged)."""
+			seen, kept = [], loop.Rows("made-up", {**base["refs"], f"{keys[1]}-flat": "flat"}, [len(checks)])
+			checks.append(kept)
+			with mock.patch.object(board, "loaded_floor", lambda takes, *_: (seen.append(int(takes[0].max())), None)), mock.patch.object(loop, "judge", lambda rows, *_: []):
+				rows, errors, _, _, _, judged, _ = loop.hold_all(argparse.Namespace(judge=judge, frames=None), home, base, "exe", {}, keys, kept, None)
+			kept.end(True)
+			self.assertEqual({r["status"] for r in rows.values()}, {"matches"})
+			self.assertEqual(set(errors.values()) - {loop.RETAKEN}, set())
+			return seen, list(rows), list(errors), judged
+		checks = []
+		with tempfile.TemporaryDirectory() as folder:
+			home = Path(folder)
+			for k in keys:
+				record(home, k, 90)
+			with mock.patch.object(board, "CACHE", home), mock.patch.object(board, "CLIENT", {"id": "made-up"}), mock.patch.object(loop, "HOME", home / "loop"), \
+					mock.patch.object(loop, "published", lambda: None), mock.patch.object(loop, "board_cases", lambda: cases), mock.patch.object(loop, "draw_each", draw):
+				base = {"name": "base", "refs": {k: loop.mark_of(loop.reference_kept(cases[k])) for k in keys}, "fits": {}, "jobs": dict.fromkeys(keys, {}), "flats": {f"{keys[1]}-flat": {}},
+					"scenes": {k: {"scene": f"shapes/{k[0]}", "half": "fit", "gui": False, "ask": k == keys[1]} for k in keys}}
+				self.assertEqual(check(), ([90], keys, [], 0))
+				record(home, keys[1], 200)
+				for _ in range(2):  # (the first check doesn't take the scene from the second)
+					self.assertEqual(check(judge=True), ([90], keys, [], 2))
+				loop.reference_kept(cases[keys[1]])  # (another main is prepared)
+				self.assertEqual(check(judge=True), ([], [keys[0], keys[2]], [keys[1]], 2))
+				with self.assertRaisesRegex(SystemExit, "the recordings of shapes/b are others than the baseline base was held to"):
+					loop.reference_of(base, keys[1])
+
+	def test_the_kept_cases_are_the_boards(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)):
+			first = loop.board_cases()
+			with mock.patch.object(board, "all_cases", lambda *_: self.fail("built again")):
+				again = loop.board_cases()
+		wanted = {}
+		for c in board.all_cases():
+			wanted.setdefault(c["key"], c)
+		self.assertEqual(first, wanted)
+		self.assertEqual(again, wanted)
+
+	def test_a_check_cut_short_has_scenes_of_both_halves(self):
+		import loop
+		row = {"steady": True, "apart": 0.0, "whole": None}
+		rows = {f"{half}{n}": {**row, "scene": f"g{half}{n}/x", "half": half, "past": n, "split": [[n, 0, 0, 0]] + [[0] * 4] * 5} for half in ("fit", "check") for n in range(1, 41)}
+		wanted = loop.chosen(rows, 60, [loop.weigher("sun shadow")])
+		self.assertEqual((len(wanted), wanted[:4]), (60, ["fit40", "check40", "fit39", "check39"]))
+		time_, lock = [0.0], threading.Lock()  # (a clock of its own: a busy PC draws fewer scenes in a second)
+
+		class Drawer:
+			def __init__(self, *_):
+				self.process = mock.Mock(poll=lambda: None)
+			def draw(self, jobs):
+				with loop.CARD, lock:
+					time_[0] += 1 / 64
+				return [{"views": []} for _ in jobs]
+			def stop(self):
+				pass
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "Drawer", Drawer), \
+				mock.patch.object(loop, "GROUP", 10), mock.patch.object(loop, "CARD", loop.Clock(lambda: time_[0])), mock.patch.object(loop, "holds", lambda _: (0, 0)), mock.patch.object(loop, "owner_away", lambda: True), mock.patch.dict("os.environ", {"BOARD_LOOP_TURN": "held"}):
+			jobs = {k: {"views": [{}]} for k in wanted}
+			done, errors = loop.draw_each("r-object", jobs, {}, lambda k, f: k, until=1 / 8)[:2]
+			self.assertTrue(9 <= len(done) <= 8 + int(loop.SMALL["R_OBJECT_SERVICE_JOBS"]), len(done))
+			self.assertEqual((set(done), errors), (set(wanted[:len(done)]), {}))
+			self.assertEqual(len(loop.draw_each("r-object", jobs, {}, lambda k, f: k)[0]), 60)
+
+	def test_a_small_check_has_every_kind_and_the_scenes_nearest_their_limit(self):
+		import loop
+		row = {"apart": 0.0, "whole": None, "gui": False, "how": "tiles", "status": "differs", "split": [[1, 0, 0, 0]] + [[0] * 4] * 5}
+		rows = {f"{half}{g}-{n}": {**row, "scene": f"{g}/kind{n}", "half": half, "tile": [n, 16.0]} for half in ("fit", "check") for g in ("a", "b", "c", "d", "e") for n in range(40)}
+		for k in [k for k in rows if k.startswith("fita-")][:12]:
+			rows[k]["status"] = "matches"
+		rows["window"], rows["far"], rows["apart"] = ({**rows["fita-9"], **x} for x in ({"how": "windows", "status": "matches", "tile": [15, 16.0]}, {"whole": "cameras far out"}, {"apart": 1.0}))
+		sample, near, named = loop.even(rows, 100, 5, 0)
+		wanted = sample + near
+		self.assertEqual((len(wanted), len(set(wanted)), named), (105, 105, []))
+		self.assertEqual(sum(rows[k]["half"] == "fit" for k in sample), 50)
+		for g in "abcde":
+			self.assertEqual(sum(rows[k]["scene"][0] == g for k in sample), 20, g)
+		self.assertFalse({"window", "far", "apart"} & set(sample) | {"window"} & set(wanted))
+		guard = [k for k in rows if rows[k]["status"] == "matches" and rows[k]["how"] == "tiles" and k not in sample]
+		self.assertEqual(near, sorted(guard, key=lambda k: (-rows[k]["tile"][0], k))[:5])
+		self.assertEqual(loop.even(dict(reversed(rows.items())), 100, 5, 0), (sample, near, []))
+		self.assertEqual([len(some) for some in loop.even({k: rows[k] for k in list(rows)[:6]}, 100, 5, 0)], [6, 0, 0])
+		steady = sorted((k for k in rows if k not in ("window", "far", "apart")), key=lambda k: (int(k.split("-")[1]), k))
+		of = loop.even(rows, 100, 5, 0, {"Block": steady[:200], "ForceField": steady[190:240]})[2]
+		self.assertEqual((len(of), len(set(of))), (loop.NAMED, loop.NAMED))
+		self.assertGreaterEqual(len(set(of) & set(steady[190:240])), loop.NAMED // 2)
+		# (matching scenes far from their limit are watched when they set a name)
+		still = [k for k in rows if k.startswith(("checke-", "fite-"))]
+		for k in still:
+			rows[k]["status"], rows[k]["tile"] = "matches", [0, 16.0]
+		some, guard, besides = loop.even(rows, 100, 5, 8, {"ForceField": still})
+		self.assertEqual((len(guard), len(set(guard) & set(still)), set(guard) & set(some + besides)), (13, 8, set()))
+		self.assertEqual(guard[:5], loop.even(rows, 100, 5, 0)[1])
+
+	def test_the_changed_code_names_the_scenes_it_acts_on(self):
+		import argparse
+		import loop
+		rust = "/// How the blur widens with ShadowSoftness\nconst POWER: f32 = 0.45;\nfn power() -> Option<f32> {\n\tvar(\"R_OBJECT_TUNE_X\")\n}\n" + "\n" * 20 + "// ForceField\n"
+		self.assertEqual(loop.words_near(rust, "R_OBJECT_TUNE_X"), {"ShadowSoftness", "Option"})
+		self.assertEqual(loop.words_near(rust, "R_OBJECT_TUNE_Y"), set())
+		was = "// Neon glows\nconst GLOW: f32 = 1.0;\n// Glass, behind it\nfn glass() -> f32 {\n\tlet a = 1.0;\n\treturn a;\n}\n\n// a ForceField\n@fragment\nfn field() -> f32 {\n\treturn 2.0;\n}\n"
+		self.assertEqual(loop.edited_words(was, was), set())
+		self.assertEqual(loop.edited_words(was, was.replace("return a;", "return a * 2.0;")), {"Glass"})
+		self.assertEqual(loop.edited_words(was, was.replace("\treturn 2.0;\n", "")), {"ForceField"})
+		self.assertEqual(loop.edited_words(was, was.replace("f32 = 1.0", "f32 = 1.5")), {"Neon"})
+		row = {"apart": 0.0, "whole": None, "split": []}
+		rows = {str(n): dict(row) for n in range(20)}
+		cases = {str(n): {"key": "Glass", "name": "Neon", "scene": [["ShadowSoftness", 0.4]] if n < 2 else [["Material", "Glass"]]} for n in range(20)}
+		with mock.patch.object(loop, "board_cases", lambda: cases):
+			self.assertEqual(loop.scenes_that_set(rows, {"ShadowSoftness", "Glass", "Neon"}), {"ShadowSoftness": ["0", "1"]})
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(board, "ROOT", Path(folder)):
+			(Path(folder) / "crates").mkdir()
+			(Path(folder) / "crates" / "a.rs").write_text(rust, encoding="utf-8")
+			for name, words, warned in (("R_OBJECT_TUNE_X", {"ShadowSoftness", "Option"}, False), ("R_OBJECT_TUNE_Y", set(), True)):
+				err = io.StringIO()
+				with contextlib.redirect_stderr(err):
+					self.assertEqual(loop.words_of(argparse.Namespace(set=[f"{name}=1"], shaders=None), "exe"), words)
+				self.assertEqual(f"NOTHING READS {name} " in err.getvalue(), warned)
+		self.assertEqual(loop.first_answer("can't tell", "worse"), "worse")
+		self.assertEqual(loop.first_answer("better", "worse"), "better")
+		self.assertEqual(loop.first_answer("nothing moved", "nothing moved"), "nothing moved")
+		self.assertEqual(loop.first_answer("nothing moved", "can't tell"), "can't tell")
+
+	def test_a_small_check_says_so_when_it_cant_tell(self):
+		import classes
+		import loop
+		self.assertEqual(loop.word_of([-5] * 20, 1000), "better")
+		self.assertEqual(loop.word_of([5] * 20, 1000), "worse")
+		self.assertEqual(loop.word_of([-5] * 20, 200000), "can't tell")  # too little of the class
+		self.assertEqual(loop.word_of([100, -99, 0, 0], 100), "can't tell")  # one scene against another
+		self.assertEqual(loop.word_of([5], 10), "can't tell")
+		self.assertEqual(loop.word_of([0] * 20, 100), "nothing moved")
+		self.assertEqual(loop.word_of([], 0), "nothing moved")
+		self.assertEqual([loop.word_of(steps, 90, 1000) for steps in ([5] * 20, [0] * 20)], ["can't tell"] * 2)  # hardly any of the class in these scenes
+		self.assertEqual(loop.word_of([5] * 20, 100, 1000), "worse")
+		flat = {"split": [[0, 50, 0, 0]] + [[0] * 4] * 5, "darker": [[0] * 4] * 6}
+		row = {"status": "differs", "past": 50, "steps": 2, "tile": [30, 16.0], "mean": [0.1, 2.0], "crowded": 1, "far": 0, "how": "tiles", "apart": 0.0, "gui": False, "whole": None, **flat}
+		was = {k: {**row, "scene": f"shapes/{k}", "half": half} for k, half in (("a", "fit"), ("b", "check"), ("c", "fit"))}
+		was["c"]["status"] = "matches"
+		now = {**{k: {**was[k], "past": 40, "split": [[0, 40, 0, 0]] + [[0] * 4] * 5} for k in "ab"}, "c": {**was["c"], "status": "differs", "past": 900}}
+		out, few = io.StringIO(), io.StringIO()
+		with contextlib.redirect_stdout(few):  # (it shows in two scenes: what didn't move in them may move in others)
+			answers = loop.report(was, now, {}, [], "sun shadow", None, 5, None, ({"a", "b"}, set(), ""))
+			still = loop.report(was, was, {}, [], "sun shadow", None, 5, None, ({"a", "b"}, set(), ""))
+		self.assertEqual({name: word for name, _, _, word in answers}, {**dict.fromkeys(classes.CLASSES, "can't tell"), "sun shadow": "better", "all classes": "better"})
+		self.assertEqual({word for *_, word in still}, {"can't tell"})
+		self.assertIn("TOO FEW to go by", few.getvalue())
+		self.assertNotIn("nothing moved", few.getvalue())
+		self.assertIn("CAN'T TELL is not \"no change\": only --all says what the change does to AO, open floor, sky, part edges, part faces\n", few.getvalue())
+		self.assertEqual(few.getvalue().count("never replaces --all before a landing"), 2)
+		enough = mock.patch.object(loop, "FEW", 0)
+		enough.start()
+		self.addCleanup(enough.stop)
+		with contextlib.redirect_stdout(out):
+			loop.report(was, now, {}, [], "sun shadow", None, 5, None, ({"a", "b"}, set(), ""))
+		said = out.getvalue()
+		self.assertRegex(said, r"(?m)^> sun shadow +50 -> 40 +-20\.0% +50 -> 40 +-20\.0% +better$")
+		self.assertRegex(said, r"(?m)^  sky .* nothing moved$")
+		self.assertRegex(said, r"(?m)^  all classes +50 -> 40 .*better$")  # (the guard scene is in no sum)
+		self.assertIn("1 lost", said)
+		self.assertRegex(said, r"FIRST ANSWER: sun shadow: better, AO: nothing moved, .*all classes: better\n  the change shows in 2 of 2 scenes")
+		self.assertNotIn("TOO FEW to go by", said)
+		self.assertNotIn("CAN'T TELL", said)
+		self.assertIn("never replaces --all before a landing", said)
+		out = io.StringIO()
+		with contextlib.redirect_stdout(out):
+			loop.report(was, {**was, "c": now["c"] | {"split": [[0, 900, 0, 0]] + [[0] * 4] * 5}}, {}, [], None, None, 5, None, ({"a", "b"}, {"b", "c"}, "Glass"))
+		self.assertRegex(out.getvalue(), r"that set Glass +fit half, 1 scenes")
+		self.assertIn("the change shows in 0 of 2 scenes spread over the board and in 1 of 2 that set Glass", out.getvalue())
+		for named, word in ((set(), "can't tell"), ({"a", "b"}, "better")):  # (the board's sun shadow is in c, which the even sample lacks; scenes that set the name speak for themselves)
+			out = io.StringIO()
+			with contextlib.redirect_stdout(out):
+				loop.report({**was, "c": was["c"] | {"split": [[0, 9000, 0, 0]] + [[0] * 4] * 5}}, now, {}, [], None, None, 5, None, ({"a", "b"}, named, "Glass"))
+				answers = loop.report({**was, "c": was["c"] | {"split": [[0, 9000, 0, 0]] + [[0] * 4] * 5}}, now, {}, [], "sun shadow", "floor, sunlit", 5, None, ({"a", "b"}, named, "Glass"))
+			self.assertIn(f"FIRST ANSWER: sun shadow: {word}, AO: nothing moved, ", out.getvalue())
+			self.assertEqual((answers[0], answers[-1][:3], len(answers)), (["sun shadow", "sun shadow", None, word], ["sun shadow (floor, sunlit)", "sun shadow", "floor, sunlit"], 8))
+
+	def test_the_small_check_goes_off_at_the_second_change_it_was_wrong_about(self):
+		import argparse
+		import classes
+		import loop
+
+		def row(sun, sky=0, **more):
+			return {"scene": "shapes/a", "half": "fit", "status": "differs", "apart": 0.0, "gui": False, "whole": None, "past": sun + sky, "split": [[0, sun, 0, 0], [0] * 4, [0] * 4, [sky, 0, 0, 0], [0] * 4, [0] * 4], **more}
+		was = {"a": row(1000, 1000), "b": row(1000, 1000)}
+
+		def change(value, loop_file="x"):
+			return {"program": "p", "change": {"R_OBJECT_TUNE_AO": value}, "loop": loop_file}
+
+		def small(value, sun, sky):
+			loop.small_line("small.jsonl", {"run": loop.run_name(change(value)), "said": [value], "answers": [["sun shadow", "sun shadow", None, sun], ["sky", "sky", None, sky]]})
+		self.assertEqual([classes.CLASSES.index(c) for c in ("sun shadow", "sky")], [0, 3])
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder) / "loop"):
+			better = {"a": row(900, 1000), "b": row(1000, 1000)}
+			self.assertEqual(loop.contradicted(change("1"), was, better), [])  # (no small check was made of it)
+			small("1", "better", "nothing moved")
+			small("2", "can't tell", "worse")  # (the sky didn't move in the whole board: no wrong direction)
+			self.assertEqual(loop.contradicted(change("1"), was, better) + loop.contradicted(change("2"), was, better), [])
+			self.assertEqual(loop.small_wrongs(), {})
+			small("3", "worse", "nothing moved")
+			for _ in range(2):  # (the same check of the whole board again counts once; another version of the loop drew it)
+				said = loop.contradicted(change("3", "y"), was, better)
+				self.assertEqual(len(said), 1)
+				self.assertRegex(said[0], r"^sun shadow: it said worse, the whole board is better \(2000 -> 1900 +-5\.0%\)$")
+			self.assertEqual(len(loop.small_wrongs()), 1)
+			check = argparse.Namespace(base=None, r_object="exe", keys=None, small=True, all=False, named=None)
+			with mock.patch.object(loop, "base_kept", lambda _: (Path(folder), {"scenes": was})), mock.patch.object(loop, "words_of", side_effect=KeyError("it went on")):
+				with self.assertRaisesRegex(KeyError, "it went on"):
+					loop.cmd_check(check)
+				small("4", "can't tell", "nothing moved")
+				self.assertRegex(loop.contradicted(change("4"), was, {"a": row(1000, 1000), "b": row(1000, 1003)})[0], "^sky: it said nothing moved, the whole board is worse")
+				with self.assertRaisesRegex(SystemExit, r"the small check is off, .* for 3 \(sun shadow: .*\); and for 4 \(sky: .*SMALL_VERSION"):
+					loop.cmd_check(check)
+				with mock.patch.object(loop, "SMALL_VERSION", loop.SMALL_VERSION + 1), self.assertRaisesRegex(KeyError, "it went on"):
+					loop.cmd_check(check)
+
+	def test_a_match_whose_untextured_render_fails_is_an_error_and_not_lost(self):
+		import loop
+		import numpy as np
+		rows = {k: {"scene": k, "status": "matches"} for k in "ab"} | {"c": {"scene": "c", "status": "differs"}}
+		drawn = lambda exe, jobs, change, use, **_: ({"b-flat": None}, {"a-flat": "no device"}, ["a-flat"], 0.0, 0.0)
+		with mock.patch.multiple(loop, draw_each=drawn), mock.patch.object(board, "variants_unverified", lambda c: False):
+			errors = loop.settle(rows, list(rows), lambda k: np.zeros((3, 2, 2), dtype=np.uint8), dict.fromkeys("abc", {}), "exe", {}, {"a-flat": {}, "b-flat": {}})
+		self.assertEqual(errors, {"a": "its untextured render: no device"})
+		self.assertEqual({k: r["status"] for k, r in rows.items()}, {"b": "matches", "c": "differs"})
+
+	def test_the_rule_mark_covers_every_function_the_figures_come_from(self):
+		import loop
+		names = {f.__name__ for f in loop.functions_of(loop.job_of, loop.frame_from, loop.reference, loop.held, loop.split)}
+		self.assertLessEqual({"job_of", "planes", "read_view", "frame_from", "tile_sums", "tile_limits", "limits", "reference", "hold", "window_fit", "held", "never_held", "night_held", "split"}, names)
+		self.assertNotIn("draw_each", names)
+		mark = loop.rule_mark()
+		source = loop.inspect.getsource
+		with mock.patch.object(loop.inspect, "getsource", lambda f: source(f) + ("# edited" if f is loop.tile_sums else "")):
+			self.assertNotEqual(loop.rule_mark(), mark)
+
+	def test_a_default_check_leaves_the_scenes_with_gui_out(self):
+		import argparse
+		import loop
+		row = {"scene": "shapes/a", "half": "fit", "status": "matches", "how": "tiles", "apart": 0.0, "gui": False, "whole": None, "past": 0}
+		was = {"a": row, "b": {**row, "gui": True}, "c": {**row, "how": "windows"}}
+		asked = {}
+
+		def marks(base, wanted):
+			asked["wanted"] = wanted
+			raise KeyError("it went on")
+		check = argparse.Namespace(base=None, r_object="exe", keys=None, small=False, all=False, gui=False, scenes=300, cls=None, term=None, whole=None, shaders=None, set=None)
+		with mock.patch.multiple(loop, base_kept=lambda _: (Path("."), {"scenes": was}), board_cases=lambda: was, drawn_with=lambda *_: {}, marks_of=marks):
+			with self.assertRaisesRegex(KeyError, "it went on"):
+				loop.cmd_check(check)
+		self.assertEqual(asked["wanted"], ["a"])
+
+	def test_a_scene_not_drawn_is_in_no_count(self):
+		import loop
+		names = {"a": "shapes/one", "b": "shapes/two", "c": "shapes/three"}
+		def sun(n):
+			rows = [[0] * 4 for _ in range(6)]
+			rows[0][1] = n
+			return {"split": rows, "darker": rows}
+		row = {"past": 10, "steps": 2, "tile": [3, 16.0], "mean": [0.1, 2.0], "crowded": 0, "far": 0, "how": "tiles", "apart": 0.0, "gui": False, "half": "fit", "whole": None}
+		was = {k: {**row, "scene": s, "status": "matches" if k == "a" else "differs", **sun(10)} for k, s in names.items()}
+		now = {"a": {**was["a"], "status": "differs", "past": 40, "steps": 5, "tile": [21, 16.0], "crowded": 1, **sun(40)}, "b": {**was["b"], "past": 4, **sun(4)}}
+		said = io.StringIO()
+		with contextlib.redirect_stdout(said):
+			loop.report(was, now, {"c": "no device"}, ["c"], "sun shadow", "floor, sunlit", 5)
+		said = said.getvalue()
+		self.assertIn("fit half, 2 scenes", said)
+		self.assertRegex(said, r"  sun shadow +20 -> 44 +\+120\.0%")
+		self.assertRegex(said, r">   floor, sunlit +20 -> 44 +\+120\.0%")
+		self.assertIn("LOST shapes/one: 40 px past the floor by at most 5, fullest tile 21/16, 1 crowded and 0 far tiles; before: 10 px, 3/16", said)
+		self.assertIn("NOT DRAWN, in no count above: shapes/three: no device", said)
+		self.assertIn("drawn twice after a failure: 1 (shapes/three)", said)
+
+	def test_turns_in_one_clock_tick(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), \
+				mock.patch.object(loop.time, "time_ns", return_value=1700000000000000000), mock.patch.object(loop, "owner_away", return_value=True), \
+				mock.patch.object(board, "ExclusiveGate"), loop.turn():
+			with self.assertRaisesRegex(SystemExit, "other checks"), loop.turn(wait=0):
+				pass
+			self.assertEqual(len(list((Path(folder) / "turns").iterdir())), 1)
+
+	def test_checks_take_turns_and_a_dead_one_holds_nobody_up(self):
+		import loop
+		with tempfile.TemporaryDirectory() as folder, mock.patch.object(loop, "HOME", Path(folder)), mock.patch.object(loop, "owner_away", lambda: True), \
+				mock.patch.object(loop, "alive", lambda pid: pid == os.getpid()):
+			(Path(folder) / "turns").mkdir()
+			(Path(folder) / "turns" / "1-1-1").write_text("")
+			with loop.turn(wait=60) as waited:
+				self.assertLess(waited, 60)  # (it gave up otherwise)
+				self.assertEqual(len(list((Path(folder) / "turns").iterdir())), 1)
+				time.sleep(0.05)  # (a ticket is named by the clock, which may stand still for 16 ms, the process and the thread: only a test takes two in one thread)
+				with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+					with loop.turn(wait=0.3):
+						pass
+			self.assertEqual(list((Path(folder) / "turns").iterdir()), [])
 
 
 if __name__ == "__main__":

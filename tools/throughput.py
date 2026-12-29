@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-R_OBJECT = os.path.join("target", "release", "r-object.exe")
+R_OBJECT = os.path.join("target", "release", "r-object.exe" if os.name == "nt" else "r-object")
 
 
 def main():
@@ -43,9 +43,10 @@ def main():
 		summary = json.loads(result.stdout.strip().splitlines()[-1])
 		return model, wall, summary["timings"]["renderMs"]
 
-	# one render first so the service is up and warm with every model
-	start = time.time()
 	with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+		# every model once first, so that the service is up and warm with them
+		list(pool.map(render, [(model, "warm") for model in models]))
+		start = time.time()
 		results = list(pool.map(render, tasks))
 	elapsed = time.time() - start
 	failures = sum(1 for _, _, render_ms in results if render_ms is None)

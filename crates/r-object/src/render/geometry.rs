@@ -96,6 +96,21 @@ const SHADOW_CLUSTER_LEAF_TRIANGLES: usize = 4;
 const SHADOW_CLUSTER_MAX_DEPTH: u8 = 6;
 
 impl CpuMesh {
+	/// A view and its full-detail sun caster share one clip box on the GPU. Keep the finest
+	/// level's placement box intact and widen the clip box only if another level needs it.
+	#[doc(hidden)]
+	pub fn lod_bounds(&self) -> Option<(Vec3, Vec3)> {
+		if self.lods.len() < 2 {
+			return None;
+		}
+		let mut bounds = self.bounds;
+		for range in self.lods.iter().skip(1).filter(|range| !range.is_empty()) {
+			let (low, high) = bounds_of(&self.vertices, &self.indices[range.start as usize..range.end as usize]);
+			bounds = (bounds.0.min(low), bounds.1.max(high));
+		}
+		(bounds != self.bounds).then_some(bounds)
+	}
+
 	/// The largest ball about the middle of its box that none of its triangles (of any level) enters: that middle and
 	/// the ball's radius, in mesh space. The radius is 0 where a triangle passes within a fiftieth of the box's half
 	/// diagonal of the middle (no room worth keeping), where the mesh has more than [`HOLLOW_MOST_TRIANGLES`] triangles,
@@ -367,6 +382,14 @@ impl Builder {
 		generate_tangents(&mut self.mesh.vertices, &self.mesh.indices);
 		self.mesh.finish()
 	}
+
+	/// [`Self::finish`] with the normals as a client stores them ([`stored_normal`]).
+	fn finish_round(mut self) -> CpuMesh {
+		for vertex in &mut self.mesh.vertices {
+			vertex.normal = stored_normal(vertex.normal);
+		}
+		self.finish()
+	}
 }
 
 /// Material texture faces of the primitives: the unit-space edges along which u and v grow across
@@ -441,6 +464,11 @@ pub fn block() -> CpuMesh {
 
 /// A unit wedge: full bottom and back faces, the slope rising from the bottom-front edge to the
 /// top-back edge (WedgePart, Part with Shape = Wedge).
+///
+/// Its back and its slope are cut into triangles from their top left to their bottom right, as every face of a box, a Ball and a
+/// cylinder: the sun's shadow map rounds the corners, so the cut shows in the shadow (recorded_light_tests
+/// `a_wedges_slope_is_cut_as_recorded`, `a_wedges_back_is_cut_as_recorded`). The bottom's cut is a box's too: with the other one
+/// 3 of the scene board's 77 scenes with a wedge that were open to look at lie further off and none nearer.
 pub fn wedge() -> CpuMesh {
 	// the slope plane (y = z) passes through the origin; this point is below it
 	let mut builder = Builder::with_interior(Vec3::new(0.0, -0.25, 0.25));
@@ -451,10 +479,10 @@ pub fn wedge() -> CpuMesh {
 	let tbl = corner(-1.0, 1.0, 1.0);
 	let tbr = corner(1.0, 1.0, 1.0);
 	let faces: [(u8, &[Vec3]); 5] = [
-		// bottom, back, slope, right and left sides
-		(4, &[bbl, bfl, bfr, bbr]),
-		(2, &[tbr, bbr, bbl, tbl]),
-		(6, &[tbl, bfl, bfr, tbr]),
+		// bottom, back, slope, right and left sides; the quads from their top left, as a box's faces
+		(4, &[bfr, bbr, bbl, bfl]),
+		(2, &[tbl, bbl, bbr, tbr]),
+		(6, &[tbr, bfr, bfl, tbl]),
 		(0, &[tbr, bfr, bbr]),
 		(3, &[tbl, bbl, bfl]),
 	];
@@ -533,9 +561,8 @@ pub fn parallel_ramp() -> CpuMesh {
 
 /// Roblox's Ball: a cube whose faces are `subdivisions` x `subdivisions` grids, every vertex pushed
 /// onto the unit-diameter sphere (Studio's silhouettes have their corners at the directions of
-/// (3, k), k = -3..3: 6 subdivisions; notes/render.md "Part geometry"). Material coordinates are
-/// projected per pixel (the shader's ball mapping); the vertices carry their cube face's for the
-/// tangents.
+/// (3, k), k = -3..3: 6 subdivisions; notes/render.md "Part geometry"). The material's coordinates
+/// are the cube face's before the push, even over each flat triangle.
 pub fn sphere(subdivisions: u32) -> CpuMesh {
 	let mut builder = Builder::new();
 	let n = subdivisions;
@@ -564,7 +591,7 @@ pub fn sphere(subdivisions: u32) -> CpuMesh {
 			}
 		}
 	}
-	builder.finish()
+	builder.finish_round()
 }
 
 /// The ring of Roblox's cylinders: a square with `per_side` segments per side, pushed onto the
@@ -589,7 +616,8 @@ const TRUSS_BEAM: f32 = 0.25;
 /// of the beams' depth (a client, 0.747: a 2 x 8 x 2 truss from two angles and the board's `shapes` trusses against
 /// r-object's frames for diagonals 0.1-0.25 deep at 0.85-0.9: pixels past the client's floor 0.105 / 0.096 flush and
 /// a beam deep, 0.055 / 0.038 so, the next best 0.051 / 0.035 at 0.15 deep; the board's truss 0.068 -> 0.047)
-const TRUSS_DIAGONAL: (f32, f32) = (1.0 - TRUSS_BEAM * 0.25, 1.0 - TRUSS_BEAM * 0.75);
+#[doc(hidden)]
+pub const TRUSS_DIAGONAL: (f32, f32) = (1.0 - TRUSS_BEAM * 0.25, 1.0 - TRUSS_BEAM * 0.75);
 
 /// A TrussPart's lattice, in the unit box of its drawn size (`scene::truss_box`: 2 x 2 across, `segments` times 2
 /// along `axis`, 0 X, 1 Y, 2 Z): each 2-stud segment a cube frame of [`TRUSS_BEAM`]-square beams flush with its faces,
@@ -753,6 +781,12 @@ fn box_coordinates(vertices: &mut [Vertex], code: u8) {
 /// 24-point ring. Each side of the pushed square keeps its own vertices, whose material coordinates
 /// are those of the square (the cylinder's box) before the push (material-mapping: 0.9475 of the
 /// box scale across the middle facet, as linear interpolation over the facets gives).
+///
+/// Each facet is cut into two triangles as the Ball's are. The sun's shadow map rounds a corner to 1/256 of a texel and a facet is
+/// about a texel wide there, so the two cuts leave other depths on it, which show as grain where a shadow falls on the cylinder
+/// (recorded_light_tests `a_shadow_on_a_cylinder_has_the_recorded_grain`). Of the scene board's 147 scenes with a cylinder that
+/// were open to look at, 42 come nearer to the client than with the other cut and 6 lie 1 to 5 pixels further off. A cap cut
+/// from a corner instead of the middle, and facets cut in six along the length, are both further off.
 pub fn cylinder(per_side: u32) -> CpuMesh {
 	let mut builder = Builder::new();
 	let ring = circle_ring(per_side);
@@ -776,9 +810,10 @@ pub fn cylinder(per_side: u32) -> CpuMesh {
 			}
 		}
 		for step in 0..per_side {
+			// from the top left of the box's face to its bottom right, as the Ball
 			let a = first + step * 2;
-			builder.triangle(a, a + 2, a + 1);
-			builder.triangle(a + 1, a + 2, a + 3);
+			builder.triangle(a, a + 2, a + 3);
+			builder.triangle(a, a + 3, a + 1);
 		}
 		material_face(&mut builder.mesh.vertices[first as usize..], &square, code);
 	}
@@ -800,14 +835,28 @@ pub fn cylinder(per_side: u32) -> CpuMesh {
 		}
 		// flat caps: the box face's coordinates of the actual (disk) positions, from the face's corner
 		let code = if side > 0.0 { 0 } else { 3 };
-		let [u, v] = MATERIAL_FACES[code as usize].map(Vec3::from);
-		for vertex in &mut builder.mesh.vertices[cap..] {
-			let position = Vec3::from(vertex.position);
-			vertex.uv = [position.dot(u) + 0.5, position.dot(v) + 0.5];
-			vertex.color[3] = code;
-		}
+		box_coordinates(&mut builder.mesh.vertices[cap..], code);
 	}
-	builder.finish()
+	builder.finish_round()
+}
+
+/// [`cylinder`] with the material coordinates of a CylinderMesh, which stands it up by a quarter turn about Z (+X to +Y).
+/// Studio lays a material on each of its sides with the texture's right pointing up the cylinder and its down to the right as seen from
+/// outside, and on its top and bottom with the texture's up towards +Z (render::recorded_mesh_material_tests: Brick and
+/// WoodPlanks on CylinderMeshes seen from four sides, against Cylinder Parts turned every way that stands them up).
+pub fn cylinder_mesh(per_side: u32) -> CpuMesh {
+	let mut mesh = cylinder(per_side);
+	for vertex in &mut mesh.vertices {
+		let [u, v] = vertex.uv;
+		vertex.uv = match vertex.color[3] {
+			0 => [1.0 - v, u],
+			3 => [v, 1.0 - u],
+			2 => [u, v],
+			_ => [1.0 - u, 1.0 - v],
+		};
+	}
+	generate_tangents(&mut mesh.vertices, &mesh.indices);
+	mesh
 }
 
 /// A unit cylinder along X (diameter 1, length 1) on a regular 24-sided ring with a corner every 15 degrees from +Y,
@@ -884,9 +933,16 @@ pub fn cone(sides: u32) -> CpuMesh {
 	builder.finish()
 }
 
-/// Gives vertices without a usable normal the area-weighted normal of their faces.
+/// The way a Roblox client's vertex points where its normal is zero, in the mesh's own axes: along -X, -Y and -Z in equal parts, scaled and turned
+/// with the part as any normal. A recording's triangles (zero_normal_tests; Studio 0.751) are lit so to 2 levels, those of two faces back to back
+/// on the same vertices and those of one face with a normal of zero set by hand; their faces' normals and straight up are up to 142 levels off.
+#[doc(hidden)]
+pub const NO_NORMAL: Vec3 = Vec3::splat(-0.577_350_26);
+
+/// Gives vertices without a normal, where the file brings none or a broken one, the area-weighted normal of their faces.
 fn repair_normals(vertices: &mut [Vertex], indices: &[u32]) {
-	let broken: Vec<bool> = vertices.iter().map(|vertex| !(Vec3::from(vertex.normal).length_squared() > 1e-8)).collect();
+	let whole = |normal: Vec3| normal.length_squared().is_finite() && normal.length_squared() > 1e-8;
+	let broken: Vec<bool> = vertices.iter().map(|vertex| !whole(vertex.normal.into())).collect();
 	if !broken.iter().any(|&broken| broken) {
 		return;
 	}
@@ -903,7 +959,7 @@ fn repair_normals(vertices: &mut [Vertex], indices: &[u32]) {
 	}
 	for (index, vertex) in vertices.iter_mut().enumerate() {
 		if broken[index] {
-			vertex.normal = sums[index].normalize_or(Vec3::Y).into();
+			vertex.normal = sums[index].normalize_or(NO_NORMAL).into();
 		}
 	}
 }
@@ -949,14 +1005,17 @@ pub fn generate_tangents(vertices: &mut [Vertex], indices: &[u32]) {
 
 /// A vertex normal as a Roblox client's vertex buffers hold it: signed bytes, 127 to 1, each component to the
 /// nearest (0.747: 1,440 quads of one mesh with normals of their own under the sun alone, its scene target's
-/// light 0.0006 of the light's cosine off these, 0.0020 off the file's).
-fn stored_normal(normal: [f32; 3]) -> [f32; 3] {
+/// light 0.0006 of the light's cosine off these, 0.0020 off the file's). A Ball's and a Cylinder's go the same way, in the
+/// part's own axes: on the scene board (Studio 0.752) the sun's highlight lies off the one exact normals give by 1.06 (a ball)
+/// and 0.97 (a turned cylinder) times what this rounding makes of it, and rounded in the world's axes the turned one's doesn't fit.
+#[doc(hidden)]
+pub fn stored_normal(normal: [f32; 3]) -> [f32; 3] {
 	normal.map(|component| (component * 127.0).round().clamp(-127.0, 127.0) / 127.0)
 }
 
-/// Converts a decoded mesh asset: UVs to a top-left origin (1.x meshes store them bottom-up), zero
-/// normals replaced by the adjacent faces' normal, normals as a client stores them, tangents generated when
-/// the file's are unusable.
+/// Converts a decoded mesh asset: UVs to a top-left origin (1.x meshes store them bottom-up), normals of zero
+/// as a client draws them ([`NO_NORMAL`]) and missing ones from the faces, normals as a client stores them,
+/// tangents generated when the file's are unusable.
 pub fn from_mesh(mesh: &r_object_mesh::Mesh) -> CpuMesh {
 	let count = mesh.vertex_count();
 	let flip_v = mesh.uv_v_flipped();
@@ -968,7 +1027,10 @@ pub fn from_mesh(mesh: &r_object_mesh::Mesh) -> CpuMesh {
 		}
 		vertices.push(Vertex {
 			position: mesh.positions[index],
-			normal: mesh.normals.get(index).copied().unwrap_or([0.0; 3]),
+			normal: match mesh.normals.get(index) {
+				Some([0.0, 0.0, 0.0]) => NO_NORMAL.to_array(),
+				normal => normal.copied().unwrap_or([0.0; 3]),
+			},
 			uv,
 			tangent: mesh.tangents.get(index).copied().unwrap_or([0.0; 4]),
 			color: mesh.colors.get(index).copied().unwrap_or([255; 4]),
@@ -986,169 +1048,3 @@ pub fn from_mesh(mesh: &r_object_mesh::Mesh) -> CpuMesh {
 	CpuMesh { vertices, indices, lods, bounds: (Vec3::ZERO, Vec3::ZERO), high_quality: mesh.high_quality_lods }.finish()
 }
 
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	/// A mesh whose file holds tangents keeps them; zero bytes (head.mesh's) are no tangents, and others are made.
-	#[test]
-	fn made_tangents_are_not_the_file_s_own() {
-		let mut bytes = crate::render::vertex_colour_tests::quad_mesh([255; 4]);
-		let vertices = 13 + 12;
-		for vertex in 0..4 {
-			bytes[vertices + vertex * 40 + 32..vertices + vertex * 40 + 36].copy_from_slice(&[254, 127, 127, 254]);
-		}
-		let own = from_mesh(&r_object_mesh::decode_mesh(&bytes).expect("a mesh"));
-		assert_eq!(own.vertices[0].tangent, [1.0, 0.0, 0.0, 1.0]);
-		for vertex in 0..4 {
-			bytes[vertices + vertex * 40 + 32..vertices + vertex * 40 + 36].fill(0);
-		}
-		let made = from_mesh(&r_object_mesh::decode_mesh(&bytes).expect("a mesh"));
-		assert!((Vec3::from_slice(&made.vertices[0].tangent[..3]).length() - 1.0).abs() < 1e-4);
-	}
-
-	/// Where a ray from `origin` along `direction` first meets the mesh (either side of a triangle), if it does.
-	fn first_hit(mesh: &CpuMesh, origin: Vec3, direction: Vec3) -> Option<Vec3> {
-		let mut nearest: Option<f32> = None;
-		for triangle in mesh.indices.chunks_exact(3) {
-			let [a, b, c]: [Vec3; 3] = std::array::from_fn(|corner| Vec3::from(mesh.vertices[triangle[corner] as usize].position));
-			let (e1, e2) = (b - a, c - a);
-			let p = direction.cross(e2);
-			let det = e1.dot(p);
-			if det.abs() < 1e-9 {
-				continue;
-			}
-			let s = origin - a;
-			let u = s.dot(p) / det;
-			let q = s.cross(e1);
-			let v = direction.dot(q) / det;
-			let t = e2.dot(q) / det;
-			if u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && nearest.is_none_or(|n| t < n) {
-				nearest = Some(t);
-			}
-		}
-		nearest.map(|t| origin + direction * t)
-	}
-
-	/// A TrussPart's lattice ([`truss`]) stays in its unit box, has no diagonals in a single segment, and lays them as a
-	/// client does: AlternatingSupports on all four faces, the near face's falling from top left in the first segment
-	/// and rising in the next (seen through the opening, the far face's crosses it); BridgeStyleSupports on the faces
-	/// across X only; NoSupports none. A 2 x 8 x 2 truss along Y, rays along -Z and -X in studs.
-	#[test]
-	fn a_truss_lays_its_diagonals_as_a_client_does() {
-		let size = Vec3::new(2.0, 8.0, 2.0);
-		let hit = |mesh: &CpuMesh, at: Vec3, direction: Vec3| first_hit(mesh, at / size, direction).map(|point| point * size);
-		let along_z = |x: f32, y: f32| (Vec3::new(x, y, 2.0), Vec3::NEG_Z);
-		let along_x = |z: f32, y: f32| (Vec3::new(2.0, y, z), Vec3::NEG_X);
-		for (style, triangles) in [(0, 4 * (144 + 4 * 12)), (1, 4 * (144 + 2 * 12)), (2, 4 * 144)] {
-			let mesh = truss(4, 1, style);
-			assert_eq!(mesh.indices.len() / 3, triangles, "style {style}");
-			assert!(mesh.vertices.iter().all(|vertex| Vec3::from(vertex.position).abs().max_element() <= 0.5 + 1e-6), "style {style}");
-			for segment in 0..4 {
-				let middle = segment as f32 * 2.0 - 3.0;
-				let (at, direction) = along_z(0.0, middle);
-				assert_eq!(hit(&mesh, at, direction).is_some(), style == 0, "style {style}, segment {segment} along Z");
-				let (at, direction) = along_x(0.0, middle);
-				assert_eq!(hit(&mesh, at, direction).is_some(), style != 2, "style {style}, segment {segment} along X");
-			}
-		}
-		// AlternatingSupports: near the top left of each opening the near face's diagonal in even segments, the far
-		// face's in odd ones (diagonals half a beam deep in the middle of the beams' depth, TRUSS_DIAGONAL)
-		let alternating = truss(4, 1, 0);
-		for segment in 0..4 {
-			let top = segment as f32 * 2.0 - 4.0 + 1.75;
-			let (at, direction) = along_z(-0.55, top - 0.2);
-			let point = hit(&alternating, at, direction).expect("a diagonal near the top left");
-			let expected = if segment % 2 == 0 { TRUSS_DIAGONAL.0 } else { -TRUSS_DIAGONAL.1 };
-			assert!((point.z - expected).abs() < 1e-4, "segment {segment}: {point:?}");
-		}
-		// BridgeStyleSupports with an odd count: the middle segment's diagonals run as the second half's (the sim's
-		// audit-part-shapes 2 x 6 x 2 truss, automation/3d-surface/audit-part-shapes/2026-12-18-182439-d35bd4: the -X face's
-		// diagonal meets the front post at the 4-stud ring as at the 6-stud one, a stub r-object lacked there). Seen along
-		// -X from outside +X, near the top of each opening on the +Z side: the near face's diagonal in the middle and last
-		// segments, nothing in the first (its diagonals pass there near the bottom)
-		let odd = truss(3, 1, 1);
-		let size3 = Vec3::new(2.0, 6.0, 2.0);
-		for segment in 0..3 {
-			let top = segment as f32 * 2.0 - 3.0 + 1.75;
-			let point = first_hit(&odd, Vec3::new(2.0, top - 0.2, 0.55) / size3, Vec3::NEG_X).map(|point| point * size3);
-			if segment == 0 {
-				assert!(point.is_none(), "segment 0: {point:?}");
-			} else {
-				let point = point.expect("the near face's diagonal near the top");
-				assert!((point.x - TRUSS_DIAGONAL.0).abs() < 1e-4, "segment {segment}: {point:?}");
-			}
-		}
-		// a single segment: the frame alone
-		let cube = truss(1, 1, 0);
-		assert_eq!(cube.indices.len() / 3, 144);
-		assert!(first_hit(&cube, Vec3::new(0.0, 0.0, 1.0), Vec3::NEG_Z).is_none());
-		// along X and Z the same lattice, turned onto the axis
-		let along = truss(3, 0, 0);
-		assert!(along.vertices.iter().all(|vertex| Vec3::from(vertex.position).abs().max_element() <= 0.5 + 1e-6));
-		assert!(first_hit(&along, Vec3::new(0.0, 0.0, 1.0), Vec3::NEG_Z).is_some() && first_hit(&along, Vec3::new(0.0, 1.0, 0.0), Vec3::NEG_Y).is_some());
-		assert!(first_hit(&along, Vec3::new(1.0, 0.0, 0.0), Vec3::NEG_X).is_none(), "nothing across a truss's end");
-	}
-
-	/// A mesh's hollow ([`CpuMesh::hollow`]) is the distance from its box's middle to its nearest triangle: no point of
-	/// a grid over each triangle (16 steps along two edges) lies nearer, and one lies within an eighth of the longest
-	/// edge of it. A box's is half its side and a ball's a little under its radius; a triangle through the middle
-	/// leaves none.
-	#[test]
-	fn a_mesh_s_hollow_is_its_nearest_triangle() {
-		for (name, mesh) in [("block", block()), ("ball", sphere(8)), ("cylinder", cylinder(6))] {
-			let (middle, radius) = mesh.hollow();
-			let (mut nearest, mut longest) = (f32::INFINITY, 0.0f32);
-			for triangle in mesh.indices.chunks_exact(3) {
-				let [a, b, c]: [Vec3; 3] = std::array::from_fn(|corner| Vec3::from(mesh.vertices[triangle[corner] as usize].position));
-				longest = longest.max(a.distance(b)).max(b.distance(c)).max(c.distance(a));
-				for (i, j) in (0..=16).flat_map(|i| (0..=16 - i).map(move |j| (i, j))) {
-					nearest = nearest.min((a + (b - a) * (i as f32 / 16.0) + (c - a) * (j as f32 / 16.0)).distance(middle));
-				}
-			}
-			assert!(radius > 0.0 && radius <= nearest * (1.0 + 1e-6) && nearest <= radius + longest / 8.0, "{name}: hollow {radius}, the grid's nearest {nearest}");
-		}
-		assert!((block().hollow().1 - 0.5).abs() < 1e-6, "{:?}", block().hollow());
-		let ball = sphere(8).hollow().1;
-		assert!(ball > 0.45 && ball < 0.5, "{ball}");
-		let mut crossed = block();
-		let first = crossed.vertices.len() as u32;
-		let vertex = crossed.vertices[0];
-		crossed.vertices.extend([Vec3::new(-0.4, -0.1, 0.0), Vec3::new(0.4, -0.1, 0.0), Vec3::new(0.0, 0.3, 0.0)].map(|position| Vertex { position: position.into(), ..vertex }));
-		crossed.indices.extend([first, first + 1, first + 2]);
-		assert_eq!(crossed.hollow().1, 0.0);
-	}
-
-	/// A mesh's normals are drawn as a client's vertex buffers hold them: signed bytes of 127.
-	#[test]
-	fn a_mesh_s_normals_are_stored_in_signed_bytes() {
-		assert_eq!(stored_normal([0.0, 1.0, 0.0]), [0.0, 1.0, 0.0]);
-		assert_eq!(stored_normal([0.6, -0.8, 0.0]), [76.0 / 127.0, -102.0 / 127.0, 0.0]);
-		assert_eq!(stored_normal([0.0039, -0.004, -1.0]), [0.0, -1.0 / 127.0, -1.0]);
-		let mut mesh = r_object_mesh::decode_mesh(&crate::render::vertex_colour_tests::quad_mesh([255; 4])).expect("a mesh");
-		mesh.normals[0] = [0.6, -0.8, 0.0];
-		let drawn = from_mesh(&mesh);
-		assert_eq!((drawn.vertices[0].normal, drawn.vertices[1].normal), ([76.0 / 127.0, -102.0 / 127.0, 0.0], [0.0, 0.0, -1.0]));
-	}
-
-	/// Every triangle vertex of a clustered mesh lies inside at least one cluster box ([`CpuMesh::shadow_clusters`]),
-	/// tiny meshes return no clusters, and non-finite vertices fall back to empty.
-	#[test]
-	fn shadow_clusters_enclose_every_triangle() {
-		assert!(block().shadow_clusters().is_empty());
-		for (name, mesh) in [("ball", sphere(8)), ("cylinder", cylinder(6))] {
-			let clusters = mesh.shadow_clusters();
-			assert!(clusters.len() >= 2 && clusters.len() <= 64, "{name}: {} clusters", clusters.len());
-			for triangle in mesh.indices.chunks_exact(3) {
-				let corners = [triangle[0], triangle[1], triangle[2]].map(|index| Vec3::from(mesh.vertices[index as usize].position));
-				let covered = clusters.iter().any(|&(low, high)| {
-					corners.iter().all(|c| c.x >= low.x && c.y >= low.y && c.z >= low.z && c.x <= high.x && c.y <= high.y && c.z <= high.z)
-				});
-				assert!(covered, "{name}: triangle {corners:?} not enclosed by any cluster");
-			}
-		}
-		let mut bad = sphere(6);
-		bad.vertices[0].position[0] = f32::NAN;
-		assert!(bad.shadow_clusters().is_empty());
-	}
-}

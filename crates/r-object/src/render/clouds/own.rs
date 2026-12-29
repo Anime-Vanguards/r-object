@@ -126,8 +126,16 @@ fn detail() -> Volume {
 	with_levels(DETAIL, spread(&field, 0.0))
 }
 
+#[cfg(test)]
+thread_local! {
+	/// How often this thread asked for the volumes
+	pub(in crate::render) static ASKED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// The shape and the detail, made once.
 pub(in crate::render) fn volumes() -> &'static (Volume, Volume) {
+	#[cfg(test)]
+	ASKED.set(ASKED.get() + 1);
 	static MADE: std::sync::OnceLock<(Volume, Volume)> = std::sync::OnceLock::new();
 	MADE.get_or_init(|| (shape(), detail()))
 }

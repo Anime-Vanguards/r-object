@@ -112,13 +112,13 @@ fn highlight_highlight_at_defaults() {
 	]);
 }
 
-static ADORNMENTS: Shot = Shot::new("audit-adornments", [0.0, 35.509, 42.318], [0.0, 0.0, 0.0], 50.0);
+// The recording's manifest gives dpi_scale 1.5 for the full 2880 x 1620 view.
+static ADORNMENTS: Shot = Shot::new("audit-adornments", [0.0, 35.509, 42.318], [0.0, 0.0, 0.0], 50.0).with_gui_scale(1.5);
 
 /// Decides "SelectionBox.LineThickness 0.05". Points: the block's top; the block's front; the line along the top's front edge;
 /// the line down the front's edge; the line along the front's bottom. Recording:
 /// 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 5 differ: [891, 624]: [66.4, 77.9, 114.4], Studio [62.4375, 74.6875, 111.1875]"]
 fn adornments_selectionbox_linethickness_0_05() {
 	ADORNMENTS.shows(&[
 		([884, 532], [177.6875, 177.0, 179.0]),
@@ -223,7 +223,6 @@ fn adornments_conehandleadornment_alwaysontop_false() {
 /// Decides "ConeHandleAdornment, AlwaysOnTop true". Points: it over the block, lower; it over the block, middle; the block's
 /// front, upper; the block's front, lower. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 2 of 4 differ: [1315, 707]: [129.0, 81.8, 72.0], Studio [126.8125, 81.375, 72.0]; [1317, 737]: [133.3, 81.9, 71.0], Studio [129.75, 80.125, 69.8125]"]
 fn adornments_conehandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1315, 663], [255.0, 242.0, 2.0]),
@@ -248,7 +247,6 @@ fn adornments_cylinderhandleadornment_alwaysontop_false() {
 /// Decides "CylinderHandleAdornment, AlwaysOnTop true". Points: its top end; its side over the block; the block's front,
 /// upper; the block's front, lower. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 4 differ: [1809, 737]: [91.5, 72.7, 70.9], Studio [89.125, 72.125, 70.5625]"]
 fn adornments_cylinderhandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1812, 647], [255.0, 244.0, 0.0]),
@@ -273,7 +271,6 @@ fn adornments_spherehandleadornment_alwaysontop_false() {
 /// Decides "SphereHandleAdornment, AlwaysOnTop true". Points: its cap over the top; its cap before the front; the block's top
 /// corner; the block's front corner. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 4 differ: [801, 923]: [190.4, 94.7, 56.6], Studio [196.3125, 97.75, 55.25]"]
 fn adornments_spherehandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([740, 820], [255.0, 244.0, 1.0]),
@@ -298,7 +295,6 @@ fn adornments_pyramidhandleadornment_alwaysontop_false() {
 /// Decides "PyramidHandleAdornment, AlwaysOnTop true". Points: it over the block, lower; it over the block, middle; the
 /// block's front, upper; the block's front, lower. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 2 of 4 differ: [1300, 875]: [124.5, 80.2, 72.0], Studio [121.1875, 79.9375, 72.0]; [1302, 905]: [79.8, 71.0, 71.0], Studio [77.5, 69.875, 70.125]"]
 fn adornments_pyramidhandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1299, 826], [255.0, 243.0, 1.0]),
@@ -311,7 +307,6 @@ fn adornments_pyramidhandleadornment_alwaysontop_true() {
 /// Decides "LineHandleAdornment, AlwaysOnTop false". Points: it over the block; it near its end; the block's top; the block's
 /// front. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 4 differ: [1578, 819]: [218.8, 107.9, 14.7], Studio [221.3125, 101.0625, 6.6875]"]
 fn adornments_linehandleadornment_alwaysontop_false() {
 	ADORNMENTS.shows(&[
 		([1580, 793], [223.0, 97.0, 0.0]),
@@ -324,7 +319,6 @@ fn adornments_linehandleadornment_alwaysontop_false() {
 /// Decides "LineHandleAdornment, AlwaysOnTop true". Points: it over the block; it near its end; the block's top; the block's
 /// front. Recording: 3d-draw/audit-adornments/2026-12-18-144153-efd1e4.
 #[test]
-#[ignore = "known failing: 1 of 4 differ: [1855, 819]: [220.1, 103.8, 9.8], Studio [221.3125, 101.0625, 6.5625]"]
 fn adornments_linehandleadornment_alwaysontop_true() {
 	ADORNMENTS.shows(&[
 		([1860, 793], [223.0, 97.0, 0.0]),

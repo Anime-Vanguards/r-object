@@ -1,40 +1,41 @@
-// Studio's built-in bloom (notes/render.md "Bloom"; its parameters: render/bloom.rs), as measured
-// on lines and dots at every phase of the pixel grid: the exposed scene (each sample clamped before
-// the MSAA resolve, mesh.wgsl) clamped again, then a chain of half-resolution levels down and back
-// up. Going down, each level texel weighs the 4 x 4 finer texels around its centre, the outer ring
-// more than the inner and each channel the less the brighter that channel is; the first level keeps only
-// its brightest channel's excess over the threshold. Going up, each level adds the coarser one,
-// upsampled bilinearly and blurred by a tent. Every level is stored as Studio stores it, in
-// R11G11B10 floats. The resolve samples the first level bilinearly. The chain runs on the picture's
-// own pixels (a supersampled render averaged down to them first); how many levels it keeps follows the
-// bloom's Size and the square root of the picture's area (render/bloom.rs bloom_levels).
+// Studio's built-in bloom (its parameters and where they come from: render/bloom.rs): the exposed scene as its target holds
+// it, √x, each sample clamped before the MSAA resolve (mesh.wgsl) and clamped again here, then a chain of half-resolution
+// levels down and back up. Down, a texel takes nine bilinear samples of the finer level, three an axis and all alike; the
+// first level squares each of the scene's and keeps only its brightest channel's excess over the threshold. Up, each level
+// adds the coarser one, blurred by (1 2 1) / 4 an axis at its own resolution and enlarged bilinearly. Every level is stored
+// as Studio stores it, in R11G11B10 floats that count in light units (LIGHT_UNIT). The resolve samples the first level bilinearly
+// and turns it back into light (render/mod.rs `bloom_weight`). The chain runs on the picture's
+// own pixels (a supersampled render averaged down to them first); how many levels it keeps follows the bloom's Size and the
+// square root of the picture's area (render/bloom.rs bloom_levels).
 
 struct BloomParams {
-	// x exposure multiplier, y threshold, z cap, w 1 or more: keep only the excess over the threshold
-	// (past 1, how much of the peak against it reads the luminance instead of the brightest channel: a
-	// graphics quality level's built-in glow, render/bloom.rs GLOW_TIERS)
+	// x exposure multiplier, y threshold, z cap, w 1: the first level, from √x, keeping only the excess over the threshold
 	source: vec4<f32>,
-	// x, y render pixels per working pixel (fs_extract's footprint), z how much of a texel's brightness
-	// fs_down weighs it by reads the luminance, w how much fs_down lowers a texel's weight with its
-	// brightness
+	// x, y render pixels per working pixel (fs_extract's footprint)
 	footprint: vec4<f32>,
-	// x tent radius in texels, y direction (0 horizontal, 1 vertical), z weight of the added level
-	// (fs_blur_add) or of the upsampled one (fs_up); w (fs_down) the weight of the outer two of the
-	// four finer texels per axis
-	blur: vec4<f32>,
+	// x, y texels of the input per texel drawn (fs_down, fs_up, fs_low_read, fs_low_down); the first level: z the bloom's Intensity; fs_up,
+	// fs_low_up: z this level's
+	// weight, w the coarser one's
+	chain: vec4<f32>,
+	// fs_extract, fs_extract_fast: a flat background's colour as the scene target holds it (√x), 0 without one
+	background: vec4<f32>,
 }
 
 @group(0) @binding(0) var input: texture_2d<f32>;
 @group(0) @binding(1) var<uniform> bloom: BloomParams;
-// fs_blur_add: the level the blurred one is added to
+// fs_up, fs_low_up: the level the coarser one is added to
 @group(0) @binding(2) var addend: texture_2d<f32>;
-// fs_down_fast: linear clamp sampler for 4-tap bilinear downsampling on mobile GPUs
+// linear, clamped to the edge
 @group(0) @binding(3) var bloom_sampler: sampler;
 
 // what Studio's bloom textures keep of a texel: R11G11B10 floats, rounded towards zero (6 mantissa
 // bits for red and green, 5 for blue), each level written once on the way down (fs_down) and once on
-// the way up (fs_blur_add). Around white sources Studio's halo has blue / green 0.97 1-3 px out and
+// the way up (fs_up), as at levels 6 to 11 (there blue / green is 0.995 to 0.998, with a second level 0.986 to 0.989). Around white sources Studio's halo has blue / green 0.97 1-3 px out and
 // 0.96 24-48 px out, as this gives (bloom-size, bloom-kernel, bloom-lines)
+//
+// Their steps are Studio's only in Studio's unit: a step of blue is 1.6 to 3.1 % of the light, and which side of one a texel falls on
+// shows as up to 2 levels of 255. Beside 41 recorded bars 520 of 1673 pixels had another blue level with the steps in this renderer's
+// light and 202 with them in LIGHT_UNITs, nothing else changed; of 25 units tried from 1 to 2 only 1.9375 and the one beside it, 1.943, do.
 fn stored(color: vec3<f32>) -> vec4<f32> {
 	let bits = bitcast<vec3<u32>>(max(color, vec3<f32>(0.0)));
 	return vec4<f32>(bitcast<vec3<f32>>(bits & vec3<u32>(0xfffe0000u, 0xfffe0000u, 0xfffc0000u)), 1.0);
@@ -63,104 +64,18 @@ fn fs_extract(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	// the scene target holds premultiplied √x, light that covers nothing included: squared, what shows
 	// over black (an opaque background's alpha is 1), so over a transparent background what glows is
 	// what glows over black (notes/render.md "Transparent backgrounds")
-	return vec4<f32>(min(mean.rgb * mean.rgb * bloom.source.x, vec3<f32>(bloom.source.z)), 1.0);
+	return vec4<f32>(exposed(own_light(mean)), 1.0);
 }
 
-const LUMINANCE: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
-// (resolve.wgsl own_glow divides by the same)
-const BLOOM_FAINT: f32 = 0.002;
-
-// a texel's brightness for the threshold: its brightest channel, mixed towards its luminance by `share`
-fn brightness(color: vec3<f32>, share: f32) -> f32 {
-	return mix(max(color.r, max(color.g, color.b)), dot(color, LUMINANCE), share);
+// What glows of a pixel over a flat background, which shows as its own colour and glows itself nowhere: the scene's light without the
+// background's where the scene leaves it bare, so the glow is the one over black there too
+fn own_light(scene: vec4<f32>) -> vec3<f32> {
+	return max(scene.rgb - (1.0 - saturate(scene.a)) * bloom.background.rgb, vec3<f32>(0.0));
 }
 
-// a texel's weight, one for each channel by that channel's own brightness (all three by the luminance as bloom.footprint.z goes to
-// 1). By the brightest channel, a red Neon plate gave its texels away to a green or a white floor beside it, and the floor's colour
-// glowed into the plate 2 to 5 of 255 over Studio's (render/bloom_edit_view_tests.rs)
-fn weights(color: vec3<f32>) -> vec3<f32> {
-	return vec3<f32>(1.0) / (vec3<f32>(1.0) + bloom.footprint.w * mix(color, vec3<f32>(dot(color, LUMINANCE)), bloom.footprint.z));
-}
-
-// what of a colour glows: its brightest channel's excess over the threshold, the colour's ratios kept (an orange source's halo keeps
-// the clamped colour's ratios: bloom-colors); no knee: nothing under the threshold glows (render/bloom.rs BLOOM_THRESHOLD). The
-// brightness it is divided by is held off zero by BLOOM_FAINT, which shows where the threshold is 0: Studio's faint areas glow
-// weaker than in proportion to their light there (render/bloom.rs bloom_parameters)
-fn over_threshold(color: vec3<f32>) -> vec3<f32> {
-	let peak = brightness(color, bloom.source.w - 1.0);
-	return color * (max(peak - bloom.source.y, 0.0) / (peak + BLOOM_FAINT));
-}
-
-@fragment
-fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
-	// the next level: texel j from finer texels 2j - 1 .. 2j + 2 per axis (clamped to the edge), each
-	// weighed down by its brightness (`weights`), so a source covering part of the footprint counts less than its
-	// mean (a weighted Karis average; uniform areas keep their value)
-	let origin = vec2<i32>(input_position.clip.xy) * 2 - 1;
-	let size = vec2<i32>(textureDimensions(input));
-	// the per-axis weights of the 4 finer texels around the texel's centre, outer ones first (render/mod.rs
-	// BLOOM_TAPS: the first two levels' outer-heavy, the deeper ones' (1, 3, 3, 1) / 8)
-	let outer = bloom.blur.w;
-	var taps = array<f32, 4>(outer, 0.5 - outer, 0.5 - outer, outer);
-	var color = vec3<f32>(0.0);
-	var total = vec3<f32>(0.0);
-	for (var y = 0; y < 4; y++) {
-		for (var x = 0; x < 4; x++) {
-			let position = clamp(origin + vec2<i32>(x, y), vec2<i32>(0), size - 1);
-			let texel = textureLoad(input, position, 0).rgb;
-			let weight = taps[x] * taps[y] * weights(texel);
-			color += texel * weight;
-			total += weight;
-		}
-	}
-	color /= total;
-	if (bloom.source.w > 0.5) {
-		color = over_threshold(color);
-	}
-	return stored(color);
-}
-
-@fragment
-fn fs_up(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
-	// the coarser level bilinearly at this texel's centre (clamped to the edge), weighted
-	let size = vec2<i32>(textureDimensions(input));
-	let position = input_position.clip.xy * 0.5 - 0.5;
-	let base = floor(position);
-	let f = position - base;
-	let corner = vec2<i32>(base);
-	let a = textureLoad(input, clamp(corner, vec2<i32>(0), size - 1), 0).rgb;
-	let b = textureLoad(input, clamp(corner + vec2<i32>(1, 0), vec2<i32>(0), size - 1), 0).rgb;
-	let c = textureLoad(input, clamp(corner + vec2<i32>(0, 1), vec2<i32>(0), size - 1), 0).rgb;
-	let d = textureLoad(input, clamp(corner + vec2<i32>(1, 1), vec2<i32>(0), size - 1), 0).rgb;
-	return vec4<f32>(mix(mix(a, b, f.x), mix(c, d, f.x), f.y) * bloom.blur.z, 1.0);
-}
-
-// a tent of radius bloom.blur.x texels along one axis, the edge texels repeated beyond it
-fn tent(center: vec2<i32>) -> vec3<f32> {
-	let size = vec2<i32>(textureDimensions(input));
-	let radius = bloom.blur.x;
-	let reach = i32(ceil(radius)) - 1;
-	let step = select(vec2<i32>(1, 0), vec2<i32>(0, 1), bloom.blur.y > 0.5);
-	var sum = vec3<f32>(0.0);
-	var total = 0.0;
-	for (var i = -reach; i <= reach; i++) {
-		let weight = 1.0 - abs(f32(i)) / radius;
-		sum += textureLoad(input, clamp(center + step * i, vec2<i32>(0), size - 1), 0).rgb * weight;
-		total += weight;
-	}
-	return sum / total;
-}
-
-@fragment
-fn fs_blur(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
-	return vec4<f32>(tent(vec2<i32>(input_position.clip.xy)), 1.0);
-}
-
-@fragment
-fn fs_blur_add(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
-	// the blurred upsampled levels plus this level's own texels, weighted
-	let center = vec2<i32>(input_position.clip.xy);
-	return stored(tent(center) + textureLoad(addend, center, 0).rgb * bloom.blur.z);
+// √x as the scene target holds it once exposed, clamped at the cap
+fn exposed(root: vec3<f32>) -> vec3<f32> {
+	return min(root * sqrt(bloom.source.x), vec3<f32>(sqrt(bloom.source.z)));
 }
 
 // Single-tap extract when supersample == 1 (no footprint averaging needed).
@@ -168,32 +83,130 @@ fn fs_blur_add(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 fn fs_extract_fast(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
 	let size = vec2<i32>(textureDimensions(input));
 	let at = clamp(vec2<i32>(input_position.clip.xy), vec2<i32>(0), size - 1);
-	let mean = textureLoad(input, at, 0);
-	return vec4<f32>(min(mean.rgb * mean.rgb * bloom.source.x, vec3<f32>(bloom.source.z)), 1.0);
+	return vec4<f32>(exposed(own_light(textureLoad(input, at, 0))), 1.0);
 }
 
-// fs_down for the mobile path: four bilinear taps over the same 4x4 footprint with the same separable weights
-// [outer, 0.5 - outer, 0.5 - outer, outer], weighing each tap's 2x2 average by its brightness where fs_down weighs
-// each texel. An approximation (the bright texels' share of a tap is averaged in), bounded by render::mobile_tests.
+// How far from its centre the outer samples of a texel lie (fs_down), in the finer level's texels: the four beside it 1.5, the four across
+// the corners 2 (√2 both ways), all nine alike. Single lit pixels at Threshold 0 show each sample (simulator recordings, Studio 0.751: round 32 dots at Size 8
+// 0.8 levels rms, 2.0 with all eight 1.4375 off both ways, which a bar along the picture's rows or columns cannot tell from it), and dots at Size
+// 20, 40 and 80 and bars turned 7, 20 and 45 degrees agree.
+const DOWN_REACH_BESIDE: f32 = 1.5;
+const DOWN_REACH_ACROSS: f32 = 1.41421356;
+
+// What a level counts in, in tone-curve input units: render/bloom.rs LIGHT_UNIT, which says where it comes from. The scene target holds at
+// most 4 of them and a BloomEffect's Threshold is so many
+const LIGHT_UNIT: f32 = 1.93975;
+
+// What the first level divides a texel's excess over the threshold by is its peak and this, a thousandth of a light unit
+// (LIGHT_UNIT), so of a faint area under a Threshold of 0 less glows: half at a light of 0.0019. One value fits
+// everything recorded at a Threshold of 0 (simulator recordings, Roblox Studio 0.751): 250 gray tiles at an exposure of -2 in a
+// picture of 1644 x 1116 are drawn within 0.26 of a level of 255 (rms; 0.34 at 0.0016, 0.33 at 0.0023, 1.31 without it and
+// 0.34 at best with a threshold a little higher instead), six faint sheets in one of 644 x 404 to the level from 0.0016 to
+// 0.0023, and four bright bars there. At a Threshold of 1 and up it changes nothing that shows.
+const GLOW_SOFTENING: f32 = 0.001;
+
+// What glows of a light, in LIGHT_UNITs: its brightest channel's excess over the threshold, the colour's ratios kept (an orange source's
+// halo keeps the clamped colour's ratios: bloom-colors); no knee: nothing under the threshold
+// glows (render/bloom.rs BLOOM_THRESHOLD), and what is faint glows less than its excess (GLOW_SOFTENING).
+// Intensity goes in here, before the level is stored, not on the way up: beside a white bar under Intensity 0.4 and 3 (Studio
+// 0.751) 79 and 87 % of the pixels then have Studio's blue level, 37 and 56 % with each level multiplied on the way up
+fn glowing(light: vec3<f32>) -> vec3<f32> {
+	let peak = max(light.r, max(light.g, light.b));
+	let excess = max(peak - bloom.source.y / LIGHT_UNIT, 0.0);
+	return light * (bloom.chain.z * excess / (peak + GLOW_SOFTENING));
+}
+
 @fragment
-fn fs_down_fast(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
-	let size = vec2<f32>(textureDimensions(input));
-	let inv_size = 1.0 / size;
-	let j = floor(input_position.clip.xy);
-	let outer = bloom.blur.w;
-	let lo = (j * 2.0 + (0.5 - 2.0 * outer)) * inv_size;
-	let hi = (j * 2.0 + (1.5 + 2.0 * outer)) * inv_size;
-	let c00 = textureSampleLevel(input, bloom_sampler, vec2<f32>(lo.x, lo.y), 0.0).rgb;
-	let c10 = textureSampleLevel(input, bloom_sampler, vec2<f32>(hi.x, lo.y), 0.0).rgb;
-	let c01 = textureSampleLevel(input, bloom_sampler, vec2<f32>(lo.x, hi.y), 0.0).rgb;
-	let c11 = textureSampleLevel(input, bloom_sampler, vec2<f32>(hi.x, hi.y), 0.0).rgb;
-	let w00 = weights(c00);
-	let w10 = weights(c10);
-	let w01 = weights(c01);
-	let w11 = weights(c11);
-	var color = (c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11) / (w00 + w10 + w01 + w11);
-	if (bloom.source.w > 0.5) {
-		color = over_threshold(color);
+fn fs_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
+	let texel = 1.0 / vec2<f32>(textureDimensions(input));
+	let center = input_position.clip.xy * bloom.chain.xy;
+	let first = bloom.source.w > 0.5;
+	var color = vec3<f32>(0.0);
+	var lowest = vec3<f32>(bloom.source.z);
+	for (var y = -1; y <= 1; y++) {
+		for (var x = -1; x <= 1; x++) {
+			let reach = select(DOWN_REACH_BESIDE, DOWN_REACH_ACROSS, x != 0 && y != 0);
+			let position = (center + vec2<f32>(f32(x), f32(y)) * reach) * texel;
+			let held = textureSampleLevel(input, bloom_sampler, position, 0.0).rgb;
+			// the scene is filtered as √x, so a sample across a bright edge reads less than the mean light
+			let light = select(held, held * held / LIGHT_UNIT, first);
+			lowest = min(lowest, light);
+			color += light;
+		}
+	}
+	// A positive mean cannot fall below its smallest input. A few ulps lost in the
+	// sums can otherwise turn a flat 5.75 into 5.625 in blue when stored() truncates it.
+	color = max(color / 9.0, lowest);
+	if (first) {
+		color = glowing(color);
 	}
 	return stored(color);
+}
+
+@fragment
+fn fs_up(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
+	// the coarser level blurred by (1 2 1) / 4 an axis and enlarged bilinearly, plus this level's own texels
+	let texel = 1.0 / vec2<f32>(textureDimensions(input));
+	let center = input_position.clip.xy * bloom.chain.xy;
+	var sum = vec3<f32>(0.0);
+	for (var y = -1; y <= 1; y++) {
+		for (var x = -1; x <= 1; x++) {
+			let weight = f32((2 - abs(x)) * (2 - abs(y))) / 16.0;
+			sum += textureSampleLevel(input, bloom_sampler, (center + vec2<f32>(f32(x), f32(y))) * texel, 0.0).rgb * weight;
+		}
+	}
+	return stored(sum * bloom.chain.w + textureLoad(addend, vec2<i32>(input_position.clip.xy), 0).rgb * bloom.chain.z);
+}
+
+// The glow at graphics quality levels 6 to 11 (render/bloom.rs Bloom::low): a picture an eighth of the view's size, blurred and
+// enlarged bilinearly, and for a large Size or view coarser ones, each half as large.
+
+// The most a texel of it holds, in LIGHT_UNITs
+const LOW_CAP: f32 = 1.0;
+
+// The first picture, from √x: what glows of two bilinear reads on the texel's diagonal, a quarter and three quarters of the
+// way across. Roblox keeps what the texel held a frame before, between its two reads: a texel half on a light stays lit or
+// dark as it was. A picture of one moment has no frame before; this takes the darker read, as after a dark scene.
+@fragment
+fn fs_low_read(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
+	let texel = 1.0 / vec2<f32>(textureDimensions(input));
+	var low = vec3<f32>(LOW_CAP);
+	for (var side = -1; side <= 1; side += 2) {
+		let position = (input_position.clip.xy + 0.25 * f32(side)) * bloom.chain.xy * texel;
+		let held = textureSampleLevel(input, bloom_sampler, position, 0.0).rgb;
+		low = min(low, glowing(held * held / LIGHT_UNIT));
+	}
+	return stored(low);
+}
+
+// A coarser picture from the one before it, unblurred: (1 3 3 1) / 8 an axis
+@fragment
+fn fs_low_down(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
+	let texel = 1.0 / vec2<f32>(textureDimensions(input));
+	let center = input_position.clip.xy * bloom.chain.xy;
+	var sum = vec3<f32>(0.0);
+	for (var y = -1; y <= 1; y += 2) {
+		for (var x = -1; x <= 1; x += 2) {
+			sum += textureSampleLevel(input, bloom_sampler, (center + 0.75 * vec2<f32>(f32(x), f32(y))) * texel, 0.0).rgb;
+		}
+	}
+	return stored(sum / 4.0);
+}
+
+// A picture blurred by a Gaussian of one of its texels, two texels out, with the coarser ones enlarged bilinearly
+@fragment
+fn fs_low_up(input_position: FullscreenOutput) -> @location(0) vec4<f32> {
+	let at = vec2<i32>(input_position.clip.xy);
+	let size = vec2<i32>(textureDimensions(addend));
+	var sum = vec3<f32>(0.0);
+	var total = 0.0;
+	for (var y = -2; y <= 2; y++) {
+		for (var x = -2; x <= 2; x++) {
+			let weight = exp(-0.5 * f32(x * x + y * y));
+			sum += textureLoad(addend, clamp(at + vec2<i32>(x, y), vec2<i32>(0), size - 1), 0).rgb * weight;
+			total += weight;
+		}
+	}
+	let coarser = textureSampleLevel(input, bloom_sampler, input_position.clip.xy / vec2<f32>(size), 0.0).rgb;
+	return stored(sum / total * bloom.chain.z + coarser * bloom.chain.w);
 }

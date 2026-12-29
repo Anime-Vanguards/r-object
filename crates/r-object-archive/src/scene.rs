@@ -34,6 +34,10 @@ const ZSTD_MAGIC: &[u8] = &[0x28, 0xB5, 0x2F, 0xFD];
 /// The most a zstd frame holds for each byte of its own: a run-length block is four bytes for 128 KiB.
 const ZSTD_EXPANSION: usize = 32_768;
 
+/// What an `INST` chunk holds beside its class name and instances: class id, the name's length, the
+/// object format and the instance count.
+const INST_FIXED_LEN: usize = 13;
+
 /// The tag that introduces a column of object references in a `PROP` chunk.
 pub(crate) const TAG_EMBEDDED: u8 = 0x82;
 pub(crate) const TYPE_STRING: u8 = 0x01;
@@ -41,6 +45,9 @@ pub(crate) const TYPE_SHARED_STRING: u8 = 0x1C;
 pub(crate) const TYPE_CONTENT: u8 = 0x22;
 /// The longest identity a version 2 reference may carry.
 const MAX_IDENTITY: usize = 269;
+/// The longest name of a class or a property, in bytes. Roblox's longest are under 100. A report holds a class's name for each of its
+/// properties, so a name can't be as long as its chunk.
+const MAX_NAME: usize = 255;
 
 /// What flattening an archive's scene did.
 #[derive(Debug, Clone, Default)]
@@ -79,6 +86,46 @@ pub(crate) struct Chunk {
 	pub(crate) stored: Range<usize>,
 	pub(crate) compressed: bool,
 	pub(crate) size: usize,
+	/// The header's last field, zero in every file a writer makes.
+	reserved: u32,
+}
+
+/// Why a scene's chunks could not be listed.
+#[derive(Debug)]
+pub(crate) enum Flaw {
+	/// It does not start with the 32-byte file header.
+	Header,
+	/// The file header names a version this reader does not know.
+	Version(u16),
+	/// The file ends before the `END` chunk's header does.
+	NoEnd,
+	/// The chunk of this name runs past the end of the file.
+	PastEnd([u8; 4]),
+}
+
+impl From<Flaw> for Error {
+	fn from(flaw: Flaw) -> Self {
+		match flaw {
+			Flaw::Header => invalid("it does not start with the binary file header"),
+			Flaw::Version(version) => Error::Unsupported(format!("binary file version {version}")),
+			Flaw::NoEnd => invalid("a chunk header is cut short, or END is missing"),
+			Flaw::PastEnd(name) => invalid(format!("chunk {} runs past the end of the file", String::from_utf8_lossy(&name))),
+		}
+	}
+}
+
+/// What the headers of a binary place or model say about the file ([`binary_condition`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryCondition {
+	/// Every chunk is there up to `END`, and no header claims what the file cannot hold. The data
+	/// inside the chunks is not looked at.
+	Whole,
+	/// The file ends within a chunk or before `END`, as a download cut short does.
+	CutShort,
+	/// A header holds what no writer puts there, or claims more than the file can hold.
+	Damaged,
+	/// A version of the format this crate does not know.
+	UnsupportedVersion(u16),
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -86,32 +133,88 @@ fn invalid(message: impl Into<String>) -> Error {
 }
 
 /// The chunks of a binary scene up to and including `END`, and where the bytes after it start.
-pub(crate) fn chunks(scene: &[u8]) -> Result<(Vec<Chunk>, usize)> {
+pub(crate) fn chunks(scene: &[u8]) -> std::result::Result<(Vec<Chunk>, usize), Flaw> {
 	if !scene.starts_with(MAGIC) || scene.len() < HEADER_LEN {
-		return Err(invalid("it does not start with the binary file header"));
+		return Err(Flaw::Header);
 	}
 	let version = u16::from_le_bytes([scene[14], scene[15]]);
 	if version != 0 {
-		return Err(Error::Unsupported(format!("binary file version {version}")));
+		return Err(Flaw::Version(version));
 	}
 	let mut list = Vec::new();
 	let mut at = HEADER_LEN;
 	loop {
-		let header = scene.get(at..at + CHUNK_HEADER_LEN).ok_or_else(|| invalid("a chunk header is cut short, or END is missing"))?;
+		let header = scene.get(at..at + CHUNK_HEADER_LEN).ok_or(Flaw::NoEnd)?;
 		let name = [header[0], header[1], header[2], header[3]];
 		let compressed = u32::from_le_bytes([header[4], header[5], header[6], header[7]]) as usize;
 		let size = u32::from_le_bytes([header[8], header[9], header[10], header[11]]) as usize;
+		let reserved = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
 		let start = at + CHUNK_HEADER_LEN;
 		let end = start
 			.checked_add(if compressed == 0 { size } else { compressed })
 			.filter(|end| *end <= scene.len())
-			.ok_or_else(|| invalid(format!("chunk {} runs past the end of the file", String::from_utf8_lossy(&name))))?;
-		list.push(Chunk { name, whole: at..end, stored: start..end, compressed: compressed != 0, size });
+			.ok_or(Flaw::PastEnd(name))?;
+		list.push(Chunk { name, whole: at..end, stored: start..end, compressed: compressed != 0, size, reserved });
 		at = end;
 		if &name == b"END\0" {
 			return Ok((list, at));
 		}
 	}
+}
+
+/// Whether a binary place or model (`.rbxl`, `.rbxm`) is all there, from its headers alone: nothing is
+/// decompressed, and nothing is allocated for a length the file only claims. A parser that trusts those
+/// claims reserves memory for them, and a reservation that fails ends the program.
+///
+/// Only what is impossible is refused. A file header that counts fewer classes or instances than the
+/// file has is [`BinaryCondition::Whole`], and so is a file with bytes after `END`.
+pub fn binary_condition(bytes: &[u8]) -> BinaryCondition {
+	let list = match chunks(bytes) {
+		Ok((list, _)) => list,
+		Err(Flaw::Version(version)) => return BinaryCondition::UnsupportedVersion(version),
+		Err(Flaw::NoEnd | Flaw::PastEnd(_)) => return BinaryCondition::CutShort,
+		Err(Flaw::Header) if bytes.starts_with(MAGIC) || MAGIC.starts_with(bytes) => return BinaryCondition::CutShort,
+		Err(Flaw::Header) => return BinaryCondition::Damaged,
+	};
+	if list.iter().any(|chunk| chunk.reserved != 0 || (chunk.compressed && check_claim(chunk, &bytes[chunk.stored.clone()]).is_err())) {
+		return BinaryCondition::Damaged;
+	}
+	// a class has an INST chunk of its own, and each of its instances four bytes there
+	let (mut classes, mut instances) = (0u64, 0u64);
+	for chunk in list.iter().filter(|chunk| &chunk.name == b"INST") {
+		classes += 1;
+		instances += (chunk.size.saturating_sub(INST_FIXED_LEN) / 4) as u64;
+	}
+	let counted = |at: usize| u64::from(u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]));
+	if counted(16) > classes || counted(20) > instances {
+		return BinaryCondition::Damaged;
+	}
+	BinaryCondition::Whole
+}
+
+/// Refuses a compressed chunk that claims a size its stored data cannot decompress to, as far as that
+/// shows without decompressing it.
+fn check_claim(chunk: &Chunk, stored: &[u8]) -> Result<()> {
+	let name = || String::from_utf8_lossy(&chunk.name).into_owned();
+	let most = if stored.starts_with(ZSTD_MAGIC) {
+		// a frame says how much it holds when its writer knew, as the writers of these files do
+		let frame = zstd::zstd_safe::find_frame_compressed_size(stored)
+			.map_err(|code| invalid(format!("chunk {} zstd: {}", name(), zstd::zstd_safe::get_error_name(code))))?;
+		if frame == stored.len()
+			&& let Ok(Some(declared)) = zstd::zstd_safe::get_frame_content_size(stored)
+			&& declared != chunk.size as u64
+		{
+			return Err(invalid(format!("chunk {} claims {} bytes, and its zstd frame declares {declared}", name(), chunk.size)));
+		}
+		stored.len().saturating_mul(ZSTD_EXPANSION)
+	} else {
+		// LZ4 expands at most ~255:1
+		stored.len().saturating_mul(255).saturating_add(16)
+	};
+	if chunk.size > most {
+		return Err(invalid(format!("chunk {} claims {} bytes from {}", name(), chunk.size, stored.len())));
+	}
+	Ok(())
 }
 
 /// A chunk's data, decompressed into `scratch` when it is stored compressed.
@@ -126,32 +229,19 @@ pub(crate) fn data<'a>(scene: &'a [u8], chunk: &Chunk, scratch: &'a mut Vec<u8>,
 	}
 	scratch.clear();
 	if stored.starts_with(ZSTD_MAGIC) {
-		// A chunk holds one frame, and a frame says how much it holds when its writer knew, as the
-		// writers of these files do. A chunk that disagrees with its frame, or claims more than a frame
-		// of that length can hold, is corrupt, so do not allocate for it.
+		// a chunk holds one frame
 		if let Ok(frame) = zstd::zstd_safe::find_frame_compressed_size(stored)
 			&& frame != stored.len()
 		{
 			return Err(invalid(format!("chunk {name} has {} bytes after its zstd frame", stored.len() - frame)));
 		}
-		if let Ok(Some(declared)) = zstd::zstd_safe::get_frame_content_size(stored)
-			&& declared != chunk.size as u64
-		{
-			return Err(invalid(format!("chunk {name} claims {} bytes, and its zstd frame declares {declared}", chunk.size)));
-		}
-		if chunk.size > stored.len().saturating_mul(ZSTD_EXPANSION) {
-			return Err(invalid(format!("chunk {name} claims {} bytes from {}", chunk.size, stored.len())));
-		}
-		// (into the buffer the chunks share, as LZ4's below: a new one of the chunk's size was made for each)
-		scratch.clear();
+		// (nothing is allocated for a claim the data cannot meet)
+		check_claim(chunk, stored)?;
 		scratch.resize(chunk.size, 0);
 		let written = zstd::bulk::decompress_to_buffer(stored, &mut scratch[..]).map_err(|error| invalid(format!("chunk {name} zstd: {error}")))?;
 		scratch.truncate(written);
 	} else {
-		// LZ4 expands at most ~255:1; a larger claim is corrupt, so do not allocate for it
-		if chunk.size > stored.len().saturating_mul(255).saturating_add(16) {
-			return Err(invalid(format!("chunk {name} claims {} bytes from {}", chunk.size, stored.len())));
-		}
+		check_claim(chunk, stored)?;
 		scratch.resize(chunk.size, 0);
 		let written = lz4_flex::block::decompress_into(stored, scratch).map_err(|error| invalid(format!("chunk {name} lz4: {error}")))?;
 		scratch.truncate(written);
@@ -248,10 +338,19 @@ pub(crate) struct Class {
 	pub(crate) count: usize,
 }
 
+/// The name of a class or a property (`what`), no longer than [`MAX_NAME`].
+fn read_name(reader: &mut Reader, what: &str) -> Result<String> {
+	let name = reader.sized(what)?;
+	if name.len() > MAX_NAME {
+		return Err(invalid(format!("{what} is {} bytes long, past the {MAX_NAME} a name may have", name.len())));
+	}
+	Ok(String::from_utf8_lossy(name).into_owned())
+}
+
 pub(crate) fn read_inst(payload: &[u8]) -> Result<(u32, Class)> {
 	let mut chunk = Reader::new(payload);
 	let id = chunk.u32("an INST chunk")?;
-	let name = String::from_utf8_lossy(chunk.sized("an INST chunk's class name")?).into_owned();
+	let name = read_name(&mut chunk, "an INST chunk's class name")?;
 	chunk.u8("an INST chunk")?;
 	let count = chunk.u32("an INST chunk")? as usize;
 	// each instance has a four-byte referent, so a count the chunk cannot hold is corrupt
@@ -259,6 +358,39 @@ pub(crate) fn read_inst(payload: &[u8]) -> Result<(u32, Class)> {
 		return Err(invalid(format!("class {name} claims {count} instances")));
 	}
 	Ok((id, Class { name, count }))
+}
+
+/// See [`super::declared_instances`].
+pub(crate) fn declared_instances(scene: &[u8], max_chunk: usize) -> Result<u64> {
+	let (list, _) = chunks(scene)?;
+	let word = |at: usize| u64::from(u32::from_le_bytes([scene[at], scene[at + 1], scene[at + 2], scene[at + 3]]));
+	// (after the magic and the version: classes, then instances)
+	let header = word(16).max(word(20));
+	let (mut classes, mut scratch) = (0, Vec::new());
+	for chunk in &list {
+		match &chunk.name {
+			b"INST" => classes += read_inst(data(scene, chunk, &mut scratch, max_chunk)?)?.1.count as u64,
+			// a version, a count, and two referents an instance
+			b"PRNT" => {
+				let mut parents = Reader::new(data(scene, chunk, &mut scratch, max_chunk)?);
+				parents.u8("a PRNT chunk")?;
+				let count = parents.u32("a PRNT chunk")? as usize;
+				if count > parents.remaining() / 8 {
+					return Err(invalid(format!("a PRNT chunk claims {count} instances")));
+				}
+			}
+			// a count of pairs of strings, each a length of its own
+			b"META" => {
+				let mut pairs = Reader::new(data(scene, chunk, &mut scratch, max_chunk)?);
+				let count = pairs.u32("a META chunk")? as usize;
+				if count > pairs.remaining() / 8 {
+					return Err(invalid(format!("a META chunk claims {count} values")));
+				}
+			}
+			_ => {}
+		}
+	}
+	Ok(header.max(classes))
 }
 
 /// A reference from a property value to an object of the archive.
@@ -510,7 +642,7 @@ pub(crate) fn flatten<'a>(scene: &'a [u8], scene_digest: &str, archive: &Archive
 		let payload = data(scene, chunk, &mut scratch, limits.max_chunk_bytes)?;
 		let mut reader = Reader::new(payload);
 		let class_id = reader.u32("a PROP chunk")?;
-		let property = reader.sized("a PROP chunk's property name")?;
+		let property_name = read_name(&mut reader, "a PROP chunk's property name")?;
 		// a chunk that ends after the name carries no values; readers skip it
 		if reader.remaining() == 0 {
 			outputs.push(verbatim);
@@ -523,7 +655,6 @@ pub(crate) fn flatten<'a>(scene: &'a [u8], scene_digest: &str, archive: &Archive
 			continue;
 		}
 		let class = classes.get(&class_id).ok_or_else(|| invalid(format!("a PROP chunk names class id {class_id}, which has no INST chunk")))?;
-		let property_name = String::from_utf8_lossy(property).into_owned();
 		if tag != TAG_EMBEDDED {
 			return Err(Error::Unsupported(format!(
 				"property {}.{property_name} carries metadata tag {tag:#04x}, which this reader cannot restore",
@@ -580,11 +711,9 @@ pub(crate) fn flatten<'a>(scene: &'a [u8], scene_digest: &str, archive: &Archive
 								)));
 							}
 						};
-						if sstr_payload.get().is_none() {
-							let mut scratch = Vec::new();
-							let payload = data(scene, &list[index], &mut scratch, limits.max_chunk_bytes)?.to_vec();
-							let _ = sstr_payload.set(payload);
-						}
+						let mut scratch = Vec::new();
+						let payload = data(scene, &list[index], &mut scratch, limits.max_chunk_bytes)?.to_vec();
+						let _ = sstr_payload.set(payload);
 						shared = Some((index, SharedStrings::parse(sstr_payload.get().expect("just set"))?));
 					}
 					let (_, table) = shared.as_mut().expect("just set");
@@ -697,6 +826,31 @@ mod tests {
 		// every value's most significant byte comes first
 		assert_eq!(&bytes[..5], &[0, 0, 1, 255, 0]);
 		assert_eq!(read_interleaved(&bytes, 5), values);
+	}
+
+	/// The counts a parser makes room by are read without believing them.
+	#[test]
+	fn the_instances_a_scene_declares_are_the_most_any_count_says() {
+		let scene = |types: u32, instances: u32, chunks: &[(&[u8; 4], &[u8])]| {
+			let mut bytes = [MAGIC, &[0, 0], &types.to_le_bytes(), &instances.to_le_bytes(), &[0; 8]].concat();
+			for (name, payload) in chunks {
+				write_chunk(&mut bytes, name, payload).unwrap();
+			}
+			write_chunk(&mut bytes, b"END\0", b"</roblox>").unwrap();
+			bytes
+		};
+		let class = |id: u32, claims: u32, holds: usize| [&id.to_le_bytes()[..], &4u32.to_le_bytes(), b"Part", &[0], &claims.to_le_bytes(), &vec![0; holds * 4]].concat();
+		let declared = |bytes: &[u8]| declared_instances(bytes, 1 << 20);
+		let (three, two) = (class(0, 3, 3), class(1, 2, 2));
+		assert_eq!(declared(&scene(2, 1, &[(b"INST", &three), (b"INST", &two)])).unwrap(), 5);
+		assert_eq!(declared(&scene(0, 9, &[(b"INST", &three)])).unwrap(), 9);
+		assert_eq!(declared(&scene(u32::MAX, 0, &[])).unwrap(), u64::from(u32::MAX));
+		let parents = |claims: u32| [&[0][..], &claims.to_le_bytes(), &[0; 16]].concat();
+		assert_eq!(declared(&scene(1, 2, &[(b"PRNT", &parents(2))])).unwrap(), 2);
+		for (name, payload) in [(b"INST", class(0, 4, 3)), (b"PRNT", parents(3)), (b"META", vec![255; 12])] {
+			assert!(matches!(declared(&scene(0, 0, &[(name, &payload)])), Err(Error::Scene(_))), "{name:?}");
+		}
+		assert!(matches!(declared_instances(&scene(1, 9, &[(b"INST", &class(0, 9000, 9000))]), 1 << 10), Err(Error::Limit(_))));
 	}
 
 	#[test]

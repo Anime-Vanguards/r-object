@@ -60,7 +60,7 @@ Anything else is an error, and so is a marker or a reference of any other kind: 
 | Manifest | `header`, then `package`, then `content` records. `version` must be 1. A JSON key may not repeat within an object. Logical paths are relative, use `/` separators, have no empty, `.` or `..` parts, and are unique. The 128-character limit is for member names and does not apply to them. |
 | Objects | Every `objectDigest` must name a member under `objects/`, and the member's bytes must match the digest (`blake3-128`: the first 16 bytes of BLAKE3, in lowercase hex). Roblox's page names no algorithm. `blake3-128` is the one the draft uses and the only one `r-object` computes. |
 | Package | `place`: the `place` field names the content record of the scene. `model`: see below. Any other type is refused. |
-| Scene | A binary (`<roblox!`) or XML (`<roblox`) Roblox file. Only a binary scene can hold references. |
+| Scene | A binary (`<roblox!`) or XML (`<roblox`) Roblox file. Only a binary scene can hold references. A class or property name in it is at most 255 bytes long. |
 
 Roblox's page gives a model package no layout yet. `r-object` finds a model's scene by the package's `model` field, else by the single content record whose path ends in `.rbxm` or `.rbxmx`, else by the single object that is a Roblox file.
 

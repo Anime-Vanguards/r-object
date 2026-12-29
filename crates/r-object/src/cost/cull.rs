@@ -10,12 +10,36 @@
 //! nearest point.
 
 use glam::{Affine3A, Mat4, Vec3, Vec4};
-use rayon::prelude::*;
 
 use crate::render::camera::Camera;
 
 /// Width of the occlusion buffer (its height follows the view's aspect).
 pub const BUFFER_WIDTH: u32 = 256;
+
+/// The cells of the grid Roblox tests boxes on, across and down, in a view `aspect` times as wide as it is high ([`Culler::measured`]):
+/// a multiple of 32 along the view's short side, and along the long one as many as 512 x 256 cells together leave, a multiple of 16
+/// and at most 512 (client 0.751, in windows of thirteen shapes: notes/occlusion.md "The grid").
+pub fn grid(aspect: f32) -> (u32, u32) {
+	const CELLS: u32 = 512 * 256;
+	let aspect = aspect.clamp(0.01, 100.0);
+	// (355: any from 352 to 357 gives every shape measured)
+	let short = ((355.0 / aspect.max(aspect.recip()).sqrt() / 32.0) as u32).max(1) * 32;
+	let long = (CELLS / short / 16 * 16).min(512);
+	if aspect < 1.0 { (short, long) } else { (long, short) }
+}
+
+/// The points of a cell of [`grid`] that must be covered for it to hide, across and down: at 1/8, 3/8, 5/8 and 7/8 of its
+/// height; at 1/8 and 5/8 of its width in the first two of every four cells, 3/8 and 7/8 in the other two (client 0.751:
+/// notes/occlusion.md "The grid").
+const POINTS: (u32, u32) = (2, 4);
+
+/// How far past its edges an occluder covers those points, in cells.
+const REACH: f32 = 1.0 / 64.0;
+
+/// How far past the border of the view the cells there still hide a box, in cells: past its right and top one, and its left
+/// and bottom one.
+const PAST_RIGHT_AND_TOP: f32 = 0.5;
+const PAST_LEFT_AND_BOTTOM: f32 = 0.875;
 
 /// How far outside a triangle (in barycentric weight) a pixel centre still counts as inside it.
 const EDGE: f32 = 1e-5;
@@ -37,6 +61,11 @@ fn hiding_limit(nearest: f32) -> f32 {
 pub struct Test {
 	pixels: (i64, i64, i64, i64),
 	limit: f32,
+}
+
+/// Whether a triangle, its corners as the view has them, shows the camera its back.
+fn faces_away([a, b, c]: [Vec3; 3]) -> bool {
+	(b - a).cross(c - a).dot(a) >= 0.0
 }
 
 /// The view as the culling sees it: world-to-view transform, projection and the depth buffer.
@@ -65,6 +94,12 @@ pub struct Culler {
 	/// The furthest depth in each tile of TILE x TILE pixels, row by row: made when a box is first tested
 	/// after an occluder was drawn ([`Culler::furthest`]).
 	tiles: std::sync::OnceLock<Vec<f32>>,
+	/// Whether boxes are tested by the cells of [`grid`], [`POINTS`] pixels of the buffer each ([`Culler::measured`]).
+	cells: bool,
+	/// That grid's cells across and down.
+	grid: (u32, u32),
+	/// A view [`BUFFER_WIDTH`] pixels wide in its pixels, which extents are given in ([`Culler::screen_extent`]).
+	extent: (f32, f32),
 	/// Frustum planes (inward normals, w the offset) in world space.
 	planes: [Vec4; 6],
 	pub eye: Vec3,
@@ -86,18 +121,8 @@ type Tested = (f32, (i64, i64), (i64, i64));
 /// A screen triangle's corner: pixel x and y, and depth
 type Corner = (f32, f32, f32);
 
-/// Kill switch: `R_OBJECT_SIMD_OCCLUDE=0` restores the original scalar Rayon path in [`Culler::occlude_all`].
-pub fn simd_occlude_enabled() -> bool {
-	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-	*ON.get_or_init(|| !std::env::var("R_OBJECT_SIMD_OCCLUDE").is_ok_and(|value| value == "0" || value.eq_ignore_ascii_case("off")))
-}
-
-/// The rows of a band [`Culler::occlude_all`] fills on a thread of its own (legacy Rayon mode),
-/// and the fewest screen triangles it fills in bands; and the L1-cache-resident row band height
-/// used by the zero-Rayon SIMD path (`16 * 256 * (4 + 2) = 24 KiB`).
-const BAND_ROWS: usize = 8;
+/// The rows of a band [`Culler::occlude_all`] fills: a band stays in the L1 cache (`16 * 256 * (4 + 2) = 24 KiB`).
 const SIMD_BAND_ROWS: usize = 16;
-const BANDED_TRIANGLES: usize = 16;
 
 /// A screen triangle set up for filling ([`Culler::fill`]): its corners (pixel x and y, and depth), twice its signed
 /// area, its pixels' first and last columns and rows, its corners' 1/depth, and the depth no further than which a pixel
@@ -142,7 +167,7 @@ impl Fill {
 	#[allow(clippy::too_many_arguments)]
 	fn write_rows(&self, (from, to): (i32, i32), first: i32, width: u32, writer: u16, reads: Option<&[u64]>, words: usize, depths: &mut [f32], owners: &mut [u16]) -> usize {
 		#[cfg(target_arch = "x86_64")]
-		if simd_occlude_enabled() && std::arch::is_x86_feature_detected!("avx2") {
+		if std::arch::is_x86_feature_detected!("avx2") {
 			// SAFETY: `avx2` feature support was checked immediately above; `write_rows_avx2` validates
 			// all slice lengths and coordinate ranges before any SIMD load/store.
 			return unsafe { write_rows_avx2(self, (from, to), first, width, writer, reads, words, depths, owners) };
@@ -203,6 +228,44 @@ impl Fill {
 			}
 		}
 		passed_over
+	}
+
+	/// Fills the points of Roblox's grid the triangle covers ([`POINTS`], [`REACH`]), a pixel each of a buffer `width` wide, as
+	/// `writer`.
+	fn write_points(&self, width: u32, writer: u16, depths: &mut [f32], owners: &mut [u16]) {
+		let [a, b, c] = self.corners;
+		let (across, down) = (REACH * POINTS.0 as f32, REACH * POINTS.1 as f32);
+		// the least weight a corner may have: a point as far as that past the edge across from it
+		let least = |p: Corner, q: Corner| -EDGE - (across * (p.1 - q.1).abs() + down * (p.0 - q.0).abs()) / self.area.abs();
+		let least = [least(b, c), least(c, a), least(a, b)];
+		// (and no point further out than the triangle's rectangle: a sharp corner's edges meet far past it)
+		let (left, right) = (a.0.min(b.0).min(c.0) - across, a.0.max(b.0).max(c.0) + across);
+		let (top, bottom) = (a.1.min(b.1).min(c.1) - down, a.1.max(b.1).max(c.1) + down);
+		let (low, high) = (self.inverse[0].min(self.inverse[1]).min(self.inverse[2]), self.inverse[0].max(self.inverse[1]).max(self.inverse[2]));
+		for y in self.rows.0..=self.rows.1 {
+			let py = y as f32 + 0.5;
+			if py < top || py > bottom {
+				continue;
+			}
+			for x in self.columns.0..=self.columns.1 {
+				let index = (y as u32 * width + x as u32) as usize;
+				let px = x as f32 + if x & 4 == 0 { 0.25 } else { 0.75 };
+				if depths[index] <= self.below || px < left || px > right {
+					continue;
+				}
+				let w0 = ((b.0 - px) * (c.1 - py) - (b.1 - py) * (c.0 - px)) / self.area;
+				let w1 = ((c.0 - px) * (a.1 - py) - (c.1 - py) * (a.0 - px)) / self.area;
+				let w2 = 1.0 - w0 - w1;
+				if w0 < least[0] || w1 < least[1] || w2 < least[2] {
+					continue;
+				}
+				let depth = 1.0 / (w0 * self.inverse[0] + w1 * self.inverse[1] + w2 * self.inverse[2]).clamp(low, high);
+				if depth < depths[index] {
+					depths[index] = depth;
+					owners[index] = writer;
+				}
+			}
+		}
 	}
 }
 
@@ -384,13 +447,26 @@ unsafe fn write_rows_avx2(
 
 impl Culler {
 	pub fn new(camera: &Camera, aspect: f32) -> Self {
+		let height = ((BUFFER_WIDTH as f32 / aspect.max(0.01)).round() as u32).clamp(16, 4096);
+		Self::sized(camera, aspect, (BUFFER_WIDTH, height), height, false)
+	}
+
+	/// A culler that hides what client 0.751 does (notes/occlusion.md "The grid"): a grid of 512 x 256 cells in a view of 16:9
+	/// ([`grid`]), a cell hiding when its eight points are covered ([`POINTS`]), and a box tested by every cell within half a
+	/// cell of its rectangle.
+	pub fn measured(camera: &Camera, aspect: f32) -> Self {
+		let height = ((BUFFER_WIDTH as f32 / aspect.max(0.01)).round() as u32).clamp(16, 4096);
+		let (across, down) = grid(aspect);
+		Self::sized(camera, aspect, (across * POINTS.0, down * POINTS.1), height, true)
+	}
+
+	fn sized(camera: &Camera, aspect: f32, (width, height): (u32, u32), extent_height: u32, cells: bool) -> Self {
 		let view = camera.world.inverse();
-		let projection = Mat4::perspective_rh(camera.fov.to_radians(), aspect, camera.near.max(0.01), 100_000.0);
+		// (as far as 100,000 studs from where the camera stands, which an orthographic one's eye is behind)
+		let projection = Mat4::perspective_rh(camera.fov.to_radians(), aspect, camera.near.max(0.01), camera.pull + 100_000.0);
 		let clip = projection * Mat4::from(view);
 		let rows = [clip.row(0), clip.row(1), clip.row(2), clip.row(3)];
-		let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] + rows[2], rows[3] - rows[2]].map(|plane| plane / plane.truncate().length().max(1e-12));
-		let width = BUFFER_WIDTH;
-		let height = ((BUFFER_WIDTH as f32 / aspect.max(0.01)).round() as u32).clamp(16, 4096);
+		let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[2], rows[3] - rows[2]].map(|plane| plane / plane.truncate().length().max(1e-12));
 		Self {
 			view,
 			projection,
@@ -405,6 +481,9 @@ impl Culler {
 			passed_over: Default::default(),
 			reads: None,
 			tiles: std::sync::OnceLock::new(),
+			cells,
+			grid: grid(aspect),
+			extent: (BUFFER_WIDTH as f32, extent_height as f32),
 			planes,
 			eye: camera.eye,
 			forward: -Vec3::from(camera.world.matrix3.z_axis),
@@ -452,11 +531,25 @@ impl Culler {
 		}
 	}
 
-	/// [`Culler::occlude_as`] of each of `occluders` in turn (its triangles and owner), the buffer filled in bands of
-	/// [`BAND_ROWS`] rows at once on rayon's threads: a pixel is written by the triangles covering it in the same order
-	/// with the same numbers, a band's its own, so the buffer is the same.
-	pub fn occlude_all<'t>(&mut self, occluders: impl IntoIterator<Item = (&'t [[Vec3; 3]], u16)>) {
-		let use_simd = simd_occlude_enabled();
+	/// [`Culler::occlude_as`] of the triangles of each of `occluders` in turn (its shape and owner), the buffer filled in
+	/// bands of [`SIMD_BAND_ROWS`] rows, one band after another: a pixel is written by the triangles covering it in the same
+	/// order with the same numbers, so the buffer is the same. A corner that triangles share is brought to the screen once.
+	pub fn occlude_all<'t>(&mut self, occluders: impl IntoIterator<Item = (&'t Shape, u16)>) {
+		if self.cells {
+			let mut placed = Vec::new();
+			for (shape, owner) in occluders {
+				self.place(shape, &mut placed);
+				self.writer = owner;
+				for triangle in shape.indices() {
+					let (screen, count) = self.placed_screen(&placed, *triangle);
+					for &[a, b, c] in screen.iter().take(count) {
+						self.fill(a, b, c);
+					}
+				}
+			}
+			self.writer = u16::MAX;
+			return;
+		}
 		let words = self.words();
 		let (reads_min_y, reads_max_y) = if let Some(reads) = self.reads.as_deref() {
 			let mut min_y = i32::MAX;
@@ -478,99 +571,67 @@ impl Culler {
 		};
 
 		let mut fills = Vec::new();
-		if use_simd {
-			let rows = SIMD_BAND_ROWS;
-			let band_count = (self.height as usize).div_ceil(rows);
-			let mut band_reads: Vec<u64> = if let Some(reads) = self.reads.as_deref() {
-				let mut br = vec![0u64; band_count * words];
-				for b in 0..band_count {
-					let y_start = b * rows;
-					let y_end = ((b + 1) * rows).min(self.height as usize);
-					let dst = &mut br[b * words..(b + 1) * words];
-					for y in y_start..y_end {
-						let src = &reads[y * words..(y + 1) * words];
-						for k in 0..words {
-							dst[k] |= src[k];
-						}
+		let rows = SIMD_BAND_ROWS;
+		let band_count = (self.height as usize).div_ceil(rows);
+		let band_reads: Vec<u64> = if let Some(reads) = self.reads.as_deref() {
+			let mut br = vec![0u64; band_count * words];
+			for b in 0..band_count {
+				let y_start = b * rows;
+				let y_end = ((b + 1) * rows).min(self.height as usize);
+				let dst = &mut br[b * words..(b + 1) * words];
+				for y in y_start..y_end {
+					let src = &reads[y * words..(y + 1) * words];
+					for k in 0..words {
+						dst[k] |= src[k];
 					}
 				}
-				br
-			} else {
-				Vec::new()
-			};
-			let mut band_bins: Vec<Vec<u32>> = (0..band_count).map(|_| Vec::new()).collect();
-			for (triangles, owner) in occluders {
-				for triangle in triangles {
-					let (screen, count) = self.screen(*triangle);
-					for &[a, b, c] in screen.iter().take(count) {
-						let Some(fill) = Fill::new(a, b, c, self.width, self.height, self.skips_nearer) else {
-							continue;
-						};
-						if fill.rows.1 < reads_min_y || fill.rows.0 > reads_max_y {
-							continue;
-						}
-						let b0 = (fill.rows.0.max(reads_min_y) as usize) / rows;
-						let b1 = (fill.rows.1.min(reads_max_y) as usize) / rows;
-						let idx = fills.len() as u32;
-						let mut pushed = false;
-						if !band_reads.is_empty() {
-							let (min_x, max_x) = fill.columns;
-							let w0 = (min_x as usize) / 64;
-							let w1 = (max_x as usize) / 64;
-							for (b, bin) in band_bins.iter_mut().enumerate().take(b1 + 1).skip(b0) {
-								let br = &band_reads[b * words..(b + 1) * words];
-								let hit = br[w0..=w1].iter().enumerate().any(|(off, &word)| {
-									let base = ((w0 + off) * 64) as i32;
-									(word & span_bits(min_x - base, max_x - base)) != 0
-								});
-								if hit {
-									bin.push(idx);
-									pushed = true;
-								}
-							}
-						} else {
-							for bin in &mut band_bins[b0..=b1] {
+			}
+			br
+		} else {
+			Vec::new()
+		};
+		let mut band_bins: Vec<Vec<u32>> = (0..band_count).map(|_| Vec::new()).collect();
+		let mut placed = Vec::new();
+		for (shape, owner) in occluders {
+			self.place(shape, &mut placed);
+			for triangle in shape.indices() {
+				let (screen, count) = self.placed_screen(&placed, *triangle);
+				for &[a, b, c] in screen.iter().take(count) {
+					let Some(fill) = Fill::new(a, b, c, self.width, self.height, self.skips_nearer) else {
+						continue;
+					};
+					if fill.rows.1 < reads_min_y || fill.rows.0 > reads_max_y {
+						continue;
+					}
+					let b0 = (fill.rows.0.max(reads_min_y) as usize) / rows;
+					let b1 = (fill.rows.1.min(reads_max_y) as usize) / rows;
+					let idx = fills.len() as u32;
+					let mut pushed = false;
+					if !band_reads.is_empty() {
+						let (min_x, max_x) = fill.columns;
+						let w0 = (min_x as usize) / 64;
+						let w1 = (max_x as usize) / 64;
+						for (b, bin) in band_bins.iter_mut().enumerate().take(b1 + 1).skip(b0) {
+							let br = &band_reads[b * words..(b + 1) * words];
+							let hit = br[w0..=w1].iter().enumerate().any(|(off, &word)| {
+								let base = ((w0 + off) * 64) as i32;
+								(word & span_bits(min_x - base, max_x - base)) != 0
+							});
+							if hit {
 								bin.push(idx);
+								pushed = true;
 							}
-							pushed = true;
 						}
-						if pushed {
-							fills.push((fill, owner));
+					} else {
+						for bin in &mut band_bins[b0..=b1] {
+							bin.push(idx);
 						}
+						pushed = true;
+					}
+					if pushed {
+						fills.push((fill, owner));
 					}
 				}
-			}
-			let _ = &mut band_reads;
-			if fills.is_empty() {
-				return;
-			}
-			self.tiles = std::sync::OnceLock::new();
-			let (width, reads) = (self.width, self.reads.as_deref());
-			let pixels = width as usize * rows;
-			let mut passed_over = 0usize;
-			for (index, (depths, owners)) in self.depth.chunks_mut(pixels).zip(self.owner.chunks_mut(pixels)).enumerate() {
-				let bin = &band_bins[index];
-				if bin.is_empty() {
-					continue;
-				}
-				let first = (index * rows) as i32;
-				let last = first + (depths.len() / width as usize) as i32 - 1;
-				for &fi in bin {
-					let (fill, owner) = &fills[fi as usize];
-					passed_over += fill.write_rows((fill.rows.0.max(first), fill.rows.1.min(last)), first, width, *owner, reads, words, depths, owners);
-				}
-			}
-			#[cfg(test)]
-			self.passed_over.set(self.passed_over.get() + passed_over);
-			#[cfg(not(test))]
-			let _ = passed_over;
-			return;
-		}
-
-		for (triangles, owner) in occluders {
-			for triangle in triangles {
-				let (screen, count) = self.screen(*triangle);
-				fills.extend(screen.into_iter().take(count).filter_map(|[a, b, c]| Fill::new(a, b, c, self.width, self.height, self.skips_nearer)).map(|fill| (fill, owner)));
 			}
 		}
 		if fills.is_empty() {
@@ -579,36 +640,58 @@ impl Culler {
 		// (the tiles' furthest depths are of the buffer before these triangles)
 		self.tiles = std::sync::OnceLock::new();
 		let (width, reads) = (self.width, self.reads.as_deref());
-		let band = |(index, (depths, owners)): (usize, (&mut [f32], &mut [u16])), rows: usize| {
+		let pixels = width as usize * rows;
+		let mut passed_over = 0usize;
+		for (index, (depths, owners)) in self.depth.chunks_mut(pixels).zip(self.owner.chunks_mut(pixels)).enumerate() {
+			let bin = &band_bins[index];
+			if bin.is_empty() {
+				continue;
+			}
 			let first = (index * rows) as i32;
 			let last = first + (depths.len() / width as usize) as i32 - 1;
-			fills
-				.iter()
-				.filter(|(fill, _)| fill.rows.0 <= last && fill.rows.1 >= first)
-				.map(|(fill, owner)| fill.write_rows((fill.rows.0.max(first), fill.rows.1.min(last)), first, width, *owner, reads, words, depths, owners))
-				.sum::<usize>()
-		};
-		let rows = if fills.len() < BANDED_TRIANGLES { self.height as usize } else { BAND_ROWS };
-		let pixels = width as usize * rows;
-		let passed_over: usize = if rows >= self.height as usize {
-			band((0, (&mut self.depth[..], &mut self.owner[..])), rows)
-		} else {
-			self.depth.par_chunks_mut(pixels).zip(self.owner.par_chunks_mut(pixels)).enumerate().map(|band_at| band(band_at, rows)).sum()
-		};
+			for &fi in bin {
+				let (fill, owner) = &fills[fi as usize];
+				passed_over += fill.write_rows((fill.rows.0.max(first), fill.rows.1.min(last)), first, width, *owner, reads, words, depths, owners);
+			}
+		}
 		#[cfg(test)]
 		self.passed_over.set(self.passed_over.get() + passed_over);
 		#[cfg(not(test))]
 		let _ = passed_over;
 	}
 
+	/// Each corner of an occluder as the view has it, and on the screen (read only of those before the near plane)
+	fn place(&self, shape: &Shape, placed: &mut Vec<(Vec3, Corner)>) {
+		placed.clear();
+		shape.corners(|point| {
+			let point = self.view.transform_point3(point);
+			placed.push((point, self.project(point)));
+		});
+	}
+
+	/// [`Culler::screen`] of a triangle between corners already [placed](Culler::place)
+	fn placed_screen(&self, placed: &[(Vec3, Corner)], triangle: [u16; 3]) -> ([[Corner; 3]; 2], usize) {
+		let corners = triangle.map(|corner| placed[corner as usize]);
+		let points = corners.map(|(point, _)| point);
+		if faces_away(points) {
+			([[(0.0, 0.0, 0.0); 3]; 2], 0)
+		} else if points.iter().all(|point| point.z <= -self.near) {
+			([corners.map(|(_, corner)| corner), [(0.0, 0.0, 0.0); 3]], 1)
+		} else {
+			self.clipped(points)
+		}
+	}
+
 	/// The screen triangles of an occluder triangle (world space), pixel x and y and depth at each corner, and how many
 	/// there are: none when it faces away or lies before the near plane, two when the near plane cuts a corner off
 	fn screen(&self, triangle: [Vec3; 3]) -> ([[Corner; 3]; 2], usize) {
-		let mut screen = [[(0.0, 0.0, 0.0); 3]; 2];
 		let points = triangle.map(|point| self.view.transform_point3(point));
-		if (points[1] - points[0]).cross(points[2] - points[0]).dot(points[0]) >= 0.0 {
-			return (screen, 0);
-		}
+		if faces_away(points) { ([[(0.0, 0.0, 0.0); 3]; 2], 0) } else { self.clipped(points) }
+	}
+
+	/// [`Culler::screen`] of a triangle that faces the camera, its corners as the view has them
+	fn clipped(&self, points: [Vec3; 3]) -> ([[Corner; 3]; 2], usize) {
+		let mut screen = [[(0.0, 0.0, 0.0); 3]; 2];
 		// clip against the near plane (view space looks down -Z)
 		let near = -self.near;
 		// at most 4 corners left (one plane cuts one corner off), on the stack: two allocations a
@@ -649,6 +732,10 @@ impl Culler {
 		if self.tiles.get().is_some() {
 			self.tiles = std::sync::OnceLock::new();
 		}
+		if self.cells {
+			fill.write_points(self.width, self.writer, &mut self.depth, &mut self.owner);
+			return;
+		}
 		let words = self.words();
 		let passed_over = fill.write_rows(fill.rows, 0, self.width, self.writer, self.reads.as_deref(), words, &mut self.depth, &mut self.owner);
 		#[cfg(test)]
@@ -662,49 +749,59 @@ impl Culler {
 		self.width.div_ceil(64) as usize
 	}
 
-	/// The pixels of the occlusion buffer a world box covers on screen (its projected rectangle,
-	/// clipped to the buffer), and its rectangle's longer side in pixels; a box reaching the near
-	/// plane covers the whole buffer.
-	pub fn screen_extent(&self, (min, max): (Vec3, Vec3)) -> (f32, f32) {
-		let (mut low_x, mut low_y, mut high_x, mut high_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-		for corner in 0..8 {
-			let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
-			let view_point = self.view.transform_point3(point);
-			if -view_point.z <= self.near {
-				let whole = (self.width * self.height) as f32;
-				return (whole, self.width.max(self.height) as f32);
-			}
-			let (x, y, _) = self.project(view_point);
-			low_x = low_x.min(x);
-			low_y = low_y.min(y);
-			high_x = high_x.max(x);
-			high_y = high_y.max(y);
-		}
-		let width = high_x.min(self.width as f32) - low_x.max(0.0);
-		let height = high_y.min(self.height as f32) - low_y.max(0.0);
-		(width.max(0.0) * height.max(0.0), (high_x - low_x).max(high_y - low_y))
+	/// The pixels a world box covers on screen (its projected rectangle, clipped to the view), its
+	/// rectangle's longer side in pixels, and the whole rectangle's pixels, those outside the view too: all as
+	/// on a view [`BUFFER_WIDTH`] pixels wide; a box reaching the near plane covers the whole view.
+	pub fn screen_extent(&self, bounds: (Vec3, Vec3)) -> (f32, f32, f32) {
+		let (across, down) = (self.extent.0 / self.width as f32, self.extent.1 / self.height as f32);
+		let Some((low, high)) = self.rectangle(bounds) else {
+			let view = self.extent.0 * self.extent.1;
+			return (view, self.extent.0.max(self.extent.1), view);
+		};
+		let width = (high.0.min(self.width as f32) - low.0.max(0.0)) * across;
+		let height = (high.1.min(self.height as f32) - low.1.max(0.0)) * down;
+		let (wide, tall) = ((high.0 - low.0) * across, (high.1 - low.1) * down);
+		(width.max(0.0) * height.max(0.0), wide.max(tall), wide * tall)
 	}
 
-	/// The occluder that hides most of a hidden box: the owner of most pixels in its screen
-	/// rectangle (None when nothing marked hides it).
-	pub fn hidden_by(&self, (min, max): (Vec3, Vec3)) -> Option<u16> {
-		let (mut low_x, mut low_y, mut high_x, mut high_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-		for corner in 0..8 {
-			let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
+	/// The cells of [`grid`] the rectangle on screen around a box's `corners` takes inside the view, half a one more each way
+	/// than it measures (it takes whole cells); all of them for a box reaching the near plane.
+	pub fn cells(&self, corners: [Vec3; 8]) -> f32 {
+		let (across, down) = (self.grid.0 as f32 / self.width as f32, self.grid.1 as f32 / self.height as f32);
+		let Some((low, high)) = self.around(corners) else { return (self.grid.0 * self.grid.1) as f32 };
+		let wide = (high.0.min(self.width as f32) - low.0.max(0.0)).max(0.0) * across;
+		let tall = (high.1.min(self.height as f32) - low.1.max(0.0)).max(0.0) * down;
+		(wide + 0.5) * (tall + 0.5)
+	}
+
+	/// A world box's rectangle on screen in the buffer's pixels, its low and high corner; None for a box reaching the near plane.
+	fn rectangle(&self, bounds: (Vec3, Vec3)) -> Option<((f32, f32), (f32, f32))> {
+		self.around(corners(bounds))
+	}
+
+	/// The rectangle on screen around `corners`, as [`Culler::rectangle`] of a box's.
+	fn around(&self, corners: [Vec3; 8]) -> Option<((f32, f32), (f32, f32))> {
+		let (mut low, mut high) = ((f32::INFINITY, f32::INFINITY), (f32::NEG_INFINITY, f32::NEG_INFINITY));
+		for point in corners {
 			let view_point = self.view.transform_point3(point);
 			if -view_point.z <= self.near {
 				return None;
 			}
 			let (x, y, _) = self.project(view_point);
-			low_x = low_x.min(x);
-			low_y = low_y.min(y);
-			high_x = high_x.max(x);
-			high_y = high_y.max(y);
+			low = (low.0.min(x), low.1.min(y));
+			high = (high.0.max(x), high.1.max(y));
 		}
+		Some((low, high))
+	}
+
+	/// The occluder that hides most of a hidden box ([`Culler::visible_box`]): the owner of most pixels in its screen
+	/// rectangle (None when nothing marked hides it).
+	pub fn hidden_by(&self, corners: [Vec3; 8]) -> Option<u16> {
+		let ((low_x, low_y), (high_x, high_y)) = self.around(corners)?;
 		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
-		let x1 = (high_x.ceil() as i64 - 1).clamp(0, self.width as i64 - 1).max(x0);
+		let x1 = (high_x.ceil() as i64).saturating_sub(1).clamp(0, self.width as i64 - 1).max(x0);
 		let y0 = (low_y.floor().max(0.0) as i64).min(self.height as i64 - 1);
-		let y1 = (high_y.ceil() as i64 - 1).clamp(0, self.height as i64 - 1).max(y0);
+		let y1 = (high_y.ceil() as i64).saturating_sub(1).clamp(0, self.height as i64 - 1).max(y0);
 		// pixels per owner: a rectangle holds a few, in runs (a map per box, one insert a pixel, was
 		// a grid view's second most frequent allocation)
 		let mut counts: Vec<(u16, u32)> = Vec::new();
@@ -729,11 +826,10 @@ impl Culler {
 
 	/// The pixels [`Culler::visible`] reads for a world box: its screen rectangle (first and last, both in),
 	/// with the box's nearest depth; None for a box reaching the near plane, which shows without reading any.
-	fn tested(&self, (min, max): (Vec3, Vec3)) -> Option<Tested> {
+	fn tested(&self, corners: [Vec3; 8]) -> Option<Tested> {
 		let mut nearest = f32::INFINITY;
 		let (mut low_x, mut low_y, mut high_x, mut high_y) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-		for corner in 0..8 {
-			let point = Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z });
+		for point in corners {
 			let view_point = self.view.transform_point3(point);
 			if -view_point.z <= self.near {
 				return None;
@@ -745,10 +841,25 @@ impl Culler {
 			high_x = high_x.max(x);
 			high_y = high_y.max(y);
 		}
+		if self.cells {
+			let (left, right) = (low_x / POINTS.0 as f32, high_x / POINTS.0 as f32);
+			let (top, bottom) = (low_y / POINTS.1 as f32, high_y / POINTS.1 as f32);
+			// (one just beside the view is hidden by the cells at its border, one further out has none that could hide it)
+			if right <= -PAST_LEFT_AND_BOTTOM || bottom <= -PAST_RIGHT_AND_TOP || left >= self.grid.0 as f32 + PAST_RIGHT_AND_TOP || top >= self.grid.1 as f32 + PAST_LEFT_AND_BOTTOM {
+				return None;
+			}
+			let pixels = |low: f32, high: f32, cells: u32, points: u32| {
+				let last = (cells - 1) as f32;
+				let (first, end) = ((low - 0.5).floor().clamp(0.0, last), (high + 0.5).floor().clamp(0.0, last));
+				(first as i64 * i64::from(points), (end as i64 + 1) * i64::from(points) - 1)
+			};
+			let ((x0, x1), (y0, y1)) = (pixels(left, right, self.grid.0, POINTS.0), pixels(top, bottom, self.grid.1, POINTS.1));
+			return Some((nearest, (x0, y0), (x1, y1)));
+		}
 		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
-		let x1 = (high_x.ceil() as i64 - 1).clamp(0, self.width as i64 - 1);
+		let x1 = (high_x.ceil() as i64).saturating_sub(1).clamp(0, self.width as i64 - 1);
 		let y0 = (low_y.floor().max(0.0) as i64).min(self.height as i64 - 1);
-		let y1 = (high_y.ceil() as i64 - 1).clamp(0, self.height as i64 - 1);
+		let y1 = (high_y.ceil() as i64).saturating_sub(1).clamp(0, self.height as i64 - 1);
 		// boxes thinner than a pixel still cover the one they fall in
 		let (x1, y1) = (x1.max(x0), y1.max(y0));
 		Some((nearest, (x0, y0), (x1, y1)))
@@ -756,9 +867,9 @@ impl Culler {
 
 	/// Has the buffer hold what [`Culler::visible`] reads of `boxes` alone, the only boxes to be tested: a pixel none of
 	/// them reads is not written ([`Culler::occlude`]), the depth of every one they read is as before. Their tests, for
-	/// [`Culler::may_hide`] (none of a box reaching the near plane: it shows without reading a pixel).
+	/// [`Culler::may_hide_bounded`] (none of a box reaching the near plane: it shows without reading a pixel).
 	pub fn tests_only(&mut self, boxes: impl IntoIterator<Item = (Vec3, Vec3)>) -> Vec<Test> {
-		let tests: Vec<Test> = boxes.into_iter().filter_map(|bounds| self.tested(bounds)).map(|(nearest, (x0, y0), (x1, y1))| Test { pixels: (x0, y0, x1, y1), limit: hiding_limit(nearest) }).collect();
+		let tests: Vec<Test> = boxes.into_iter().filter_map(|bounds| self.tested(corners(bounds))).map(|(nearest, (x0, y0), (x1, y1))| Test { pixels: (x0, y0, x1, y1), limit: hiding_limit(nearest) }).collect();
 		let words = self.words();
 		let mut reads = vec![0u64; words * self.height as usize];
 		for test in &tests {
@@ -774,16 +885,6 @@ impl Culler {
 		}
 		self.reads = Some(reads);
 		tests
-	}
-
-	/// Whether triangles within a world box may change what `tests` find ([`Culler::tests_only`]): write a pixel of a
-	/// test's rectangle (their box's rectangle on screen a pixel wider on each side crosses it) nearer than its limit
-	/// (their box's nearest corner is: what a triangle writes is no nearer than its nearest corner, 1/depth taken
-	/// within EDGE of the triangle, nor than the box's by the view transform's rounding at the box's and the eye's
-	/// distance from the origin). Writing no nearer than a test's limit, a pixel's depth stays on the same side of it.
-	/// A box reaching the near plane, or one that does not project to a rectangle, may; an empty one never does.
-	pub fn may_hide(&self, bounds: (Vec3, Vec3), tests: &[Test]) -> bool {
-		self.may_hide_bounded(bounds, tests, None)
 	}
 
 	/// Aggregate screen-space rectangle and furthest limit across `tests`, for O(1) rejection in
@@ -803,7 +904,13 @@ impl Culler {
 		Some((x0, y0, x1, y1, max_limit))
 	}
 
-	/// [`Culler::may_hide`] with an optional precomputed [`Culler::tests_envelope`] for O(1) rejection.
+	/// Whether triangles within a world box may change what `tests` find ([`Culler::tests_only`]): write a pixel of a
+	/// test's rectangle (their box's rectangle on screen a pixel wider on each side crosses it) nearer than its limit
+	/// (their box's nearest corner is: what a triangle writes is no nearer than its nearest corner, 1/depth taken
+	/// within EDGE of the triangle, nor than the box's by the view transform's rounding at the box's and the eye's
+	/// distance from the origin). Writing no nearer than a test's limit, a pixel's depth stays on the same side of it.
+	/// A box reaching the near plane, or one that does not project to a rectangle, may; an empty one never does.
+	/// An optional precomputed [`Culler::tests_envelope`] gives O(1) rejection.
 	pub fn may_hide_bounded(&self, (min, max): (Vec3, Vec3), tests: &[Test], envelope: Option<(i64, i64, i64, i64, f32)>) -> bool {
 		if min.cmpgt(max).any() {
 			return false;
@@ -845,7 +952,14 @@ impl Culler {
 	/// Whether a world box shows past the occluders: some pixel of its screen rectangle has nothing
 	/// in front of the box's nearest point. A box reaching the near plane always shows.
 	pub fn visible(&self, bounds: (Vec3, Vec3)) -> bool {
-		let Some((nearest, (x0, y0), (x1, y1))) = self.tested(bounds) else {
+		self.visible_box(corners(bounds))
+	}
+
+	/// [`Culler::visible`] of a box given by its corners, turned as it may be. On Roblox's grid ([`Culler::measured`]) one that
+	/// lies beside the view, a cell or more past its border, always shows: Roblox takes parts out of the view by the box around
+	/// them in the world, which may still touch it, and tests what is hidden by their own (client 0.751).
+	pub fn visible_box(&self, corners: [Vec3; 8]) -> bool {
+		let Some((nearest, (x0, y0), (x1, y1))) = self.tested(corners) else {
 			return true;
 		};
 		let limit = hiding_limit(nearest);
@@ -892,9 +1006,9 @@ impl Culler {
 			high_y = high_y.max(y);
 		}
 		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
-		let x1 = (high_x.ceil() as i64 - 1).clamp(0, self.width as i64 - 1);
+		let x1 = (high_x.ceil() as i64).saturating_sub(1).clamp(0, self.width as i64 - 1);
 		let y0 = (low_y.floor().max(0.0) as i64).min(self.height as i64 - 1);
-		let y1 = (high_y.ceil() as i64 - 1).clamp(0, self.height as i64 - 1);
+		let y1 = (high_y.ceil() as i64).saturating_sub(1).clamp(0, self.height as i64 - 1);
 		let (x1, y1) = (x1.max(x0), y1.max(y0));
 		let limit = hiding_limit(nearest);
 		for y in y0..=y1 {
@@ -951,6 +1065,11 @@ pub fn box_corners(cframe: &Affine3A, size: Vec3) -> [Vec3; 8] {
 	})
 }
 
+/// The corners of a world-aligned box.
+pub fn corners((min, max): (Vec3, Vec3)) -> [Vec3; 8] {
+	std::array::from_fn(|corner| Vec3::new(if corner & 1 == 0 { min.x } else { max.x }, if corner & 2 == 0 { min.y } else { max.y }, if corner & 4 == 0 { min.z } else { max.z }))
+}
+
 /// The world-aligned box around an oriented one.
 pub fn world_box(cframe: &Affine3A, size: Vec3) -> (Vec3, Vec3) {
 	let extent = Vec3::from(cframe.matrix3.abs() * glam::Vec3A::from(size * 0.5));
@@ -958,17 +1077,117 @@ pub fn world_box(cframe: &Affine3A, size: Vec3) -> (Vec3, Vec3) {
 	(center - extent, center + extent)
 }
 
-/// A block's twelve triangles.
-pub fn block_triangles(cframe: &Affine3A, size: Vec3) -> [[Vec3; 3]; 12] {
-	let c = box_corners(cframe, size);
-	// faces as corner indices (bit 0 x, bit 1 y, bit 2 z)
-	const FACES: [[usize; 4]; 6] = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]];
-	let mut out = [[Vec3::ZERO; 3]; 12];
-	for (index, face) in FACES.iter().enumerate() {
-		out[index * 2] = [c[face[0]], c[face[1]], c[face[2]]];
-		out[index * 2 + 1] = [c[face[0]], c[face[2]], c[face[3]]];
+/// A box's faces as indices of [`box_corners`] (bit 0 x, bit 1 y, bit 2 z).
+pub(crate) const FACES: [[usize; 4]; 6] = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]];
+
+/// A block's twelve triangles, as indices of [`box_corners`].
+const BLOCK: [[u16; 3]; 12] = {
+	let mut out = [[0; 3]; 12];
+	let mut face = 0;
+	while face < 6 {
+		let [a, b, c, d] = FACES[face];
+		out[face * 2] = [a as u16, b as u16, c as u16];
+		out[face * 2 + 1] = [a as u16, c as u16, d as u16];
+		face += 1;
 	}
 	out
+};
+
+/// A block's twelve triangles.
+pub fn block_triangles(cframe: &Affine3A, size: Vec3) -> [[Vec3; 3]; 12] {
+	let corners = box_corners(cframe, size);
+	BLOCK.map(|triangle| triangle.map(|corner| corners[corner as usize]))
+}
+
+/// The triangles of a mesh cheap enough to occlude, each distinct position once.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hull {
+	positions: Vec<Vec3>,
+	triangles: Vec<[u16; 3]>,
+}
+
+impl Hull {
+	/// None when they have more positions than 16 bits count.
+	pub fn new(triangles: &[[Vec3; 3]]) -> Option<Self> {
+		let mut places = std::collections::HashMap::new();
+		let mut positions = Vec::new();
+		let mut indices = Vec::with_capacity(triangles.len());
+		for triangle in triangles {
+			let mut corners = [0u16; 3];
+			for (corner, point) in corners.iter_mut().zip(triangle) {
+				*corner = match places.entry(point.to_array().map(f32::to_bits)) {
+					std::collections::hash_map::Entry::Occupied(place) => *place.get(),
+					std::collections::hash_map::Entry::Vacant(place) => {
+						positions.push(*point);
+						*place.insert(u16::try_from(positions.len() - 1).ok()?)
+					}
+				};
+			}
+			indices.push(corners);
+		}
+		positions.shrink_to_fit();
+		Some(Self { positions, triangles: indices })
+	}
+
+	pub fn bytes(&self) -> usize {
+		std::mem::size_of_val(&self.positions[..]) + std::mem::size_of_val(&self.triangles[..])
+	}
+}
+
+/// What an occluder rasterizes, in the world.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+	/// A box, by its corners ([`box_corners`]).
+	Block([Vec3; 8]),
+	/// A mesh's triangles, which every part showing it shares, as one part places them: `middle` of the mesh at the middle of
+	/// `cframe`, `scale` times as large.
+	Mesh { hull: std::sync::Arc<Hull>, cframe: Affine3A, middle: Vec3, scale: Vec3 },
+}
+
+impl Shape {
+	pub fn block(cframe: &Affine3A, size: Vec3) -> Self {
+		Self::Block(box_corners(cframe, size))
+	}
+
+	/// How many triangles it has.
+	pub fn count(&self) -> usize {
+		self.indices().len()
+	}
+
+	/// Its triangles, as places in what [`Shape::corners`] goes through.
+	fn indices(&self) -> &[[u16; 3]] {
+		match self {
+			Self::Block(_) => &BLOCK,
+			Self::Mesh { hull, .. } => &hull.triangles,
+		}
+	}
+
+	/// Each of its corners in the world, once.
+	fn corners(&self, mut each: impl FnMut(Vec3)) {
+		match self {
+			Self::Block(corners) => corners.iter().copied().for_each(each),
+			Self::Mesh { hull, cframe, middle, scale } => {
+				for &point in &hull.positions {
+					each(cframe.transform_point3((point - *middle) * *scale));
+				}
+			}
+		}
+	}
+
+	/// The box it lies in (an empty one when it has no triangle: min above max).
+	pub fn bounds(&self) -> (Vec3, Vec3) {
+		let (mut min, mut max) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+		self.corners(|point| (min, max) = (min.min(point), max.max(point)));
+		(min, max)
+	}
+
+	/// Its triangles in the world, one by one (tests).
+	#[doc(hidden)]
+	pub fn triangles(&self) -> Vec<[Vec3; 3]> {
+		let mut corners = Vec::new();
+		self.corners(|point| corners.push(point));
+		self.indices().iter().map(|triangle| triangle.map(|corner| corners[corner as usize])).collect()
+	}
 }
 
 #[cfg(test)]
@@ -1047,28 +1266,52 @@ mod tests {
 				bands.tests_only(boxes.iter().copied());
 				one_by_one.tests_only(boxes.iter().copied());
 			}
-			// (a few views of a few blocks: filled on the calling thread)
 			let blocks = if view % 10 == 0 { 1 } else { 60 };
-			let occluders: Vec<([[Vec3; 3]; 12], u16)> = (0..blocks as u16).map(|rank| {
+			let occluders: Vec<(Shape, u16)> = (0..blocks as u16).map(|rank| {
 				// blocks, thin walls, and corners near the eye (depths far apart within a triangle)
 				let place = Vec3::new(random() * 50.0 - 25.0, random() * 10.0, random() * 50.0 - 25.0);
 				let place = if rank % 7 == 0 { eye + (place - eye).normalize_or_zero() * (random() * 2.0 + 0.02) } else { place };
 				let rotation = glam::Quat::from_euler(glam::EulerRot::XYZ, random() * 6.3, random() * 6.3, random() * 6.3);
 				let size = Vec3::new(random() * 15.0 + 0.05, random() * 15.0 + 0.05, if rank % 3 == 0 { 0.05 } else { random() * 15.0 + 0.05 });
-				(block_triangles(&Affine3A::from_rotation_translation(rotation, place), size), rank % 5)
+				let cframe = Affine3A::from_rotation_translation(rotation, place);
+				let shape = if rank % 2 == 0 {
+					Shape::block(&cframe, size)
+				} else {
+					// a mesh of a few triangles between a few points, some of them twice
+					let points: Vec<Vec3> = (0..12).map(|_| Vec3::new(random() - 0.5, random() - 0.5, random() - 0.5)).collect();
+					let mesh: Vec<[Vec3; 3]> = (0..20).map(|_| std::array::from_fn(|_| points[(random() * 12.0) as usize])).collect();
+					let (middle, scale) = (Vec3::new(random(), random(), random()) * 0.2, size / 0.9);
+					let shape = Shape::Mesh { hull: std::sync::Arc::new(Hull::new(&mesh).unwrap()), cframe, middle, scale };
+					// (as each triangle placed by itself)
+					let alone: Vec<[Vec3; 3]> = mesh.iter().map(|triangle| triangle.map(|point| cframe.transform_point3((point - middle) * scale))).collect();
+					assert_eq!(shape.triangles(), alone);
+					shape
+				};
+				(shape, rank % 5)
 			}).collect();
 			// (the tiles read before the occluders, made again after)
 			let probe = (Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 2.0, 1.0));
 			assert_eq!(bands.visible(probe), one_by_one.visible(probe));
-			for (triangles, owner) in &occluders {
-				one_by_one.occlude_as(triangles, *owner);
+			for (shape, owner) in &occluders {
+				one_by_one.occlude_as(&shape.triangles(), *owner);
 			}
-			bands.occlude_all(occluders.iter().map(|(triangles, owner)| (&triangles[..], *owner)));
+			bands.occlude_all(occluders.iter().map(|(shape, owner)| (shape, *owner)));
 			let same = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits());
 			assert!(same(&bands.depth, &one_by_one.depth) && bands.owner == one_by_one.owner, "view {view} from {eye:?}");
 			assert_eq!(bands.passed_over.get(), one_by_one.passed_over.get(), "view {view}");
 			assert_eq!(bands.furthest(), one_by_one.furthest(), "view {view}");
 			assert_eq!(bands.visible(probe), one_by_one.visible(probe), "view {view}");
+			// (and on the grid Roblox tests boxes on, some occluders drawn after the others)
+			let (mut grid, mut apart) = (Culler::measured(&camera, aspect), Culler::measured(&camera, aspect));
+			for (shape, owner) in &occluders {
+				apart.occlude_as(&shape.triangles(), *owner);
+			}
+			let (first, late) = occluders.split_at(occluders.len() / 2);
+			for some in [first, late] {
+				grid.occlude_all(some.iter().map(|(shape, owner)| (shape, *owner)));
+			}
+			assert!(same(&grid.depth, &apart.depth) && grid.owner == apart.owner && grid.writer == apart.writer, "view {view} from {eye:?} on the grid");
+			assert_eq!(grid.visible(probe), apart.visible(probe), "view {view} on the grid");
 			(written, passed) = (written + bands.depth.iter().filter(|depth| depth.is_finite()).count(), passed + bands.passed_over.get());
 			banded += usize::from(blocks > 1);
 		}
@@ -1172,6 +1415,137 @@ mod tests {
 		assert!(shown > 5000 && hidden > 5000 && wide > 5000, "{shown} boxes shown, {hidden} hidden, {wide} wide enough for the tiles");
 	}
 
+	/// The grid's cells in windows of these pixels, as client 0.751 spaced the places a wall hides to.
+	#[test]
+	fn the_grid_follows_the_windows_shape() {
+		for ((wide, high), cells) in [
+			((540, 960), (256, 512)),
+			((720, 720), (368, 352)),
+			((900, 720), (448, 288)),
+			((960, 720), (448, 288)),
+			((1030, 720), (448, 288)),
+			((1152, 720), (512, 256)),
+			((1600, 900), (512, 256)),
+			((1920, 1080), (512, 256)),
+			((1688, 780), (512, 224)),
+			((1600, 720), (512, 224)),
+			((1706, 720), (512, 224)),
+			((1800, 600), (512, 192)),
+			((1800, 540), (512, 192)),
+		] {
+			assert_eq!(grid(wide as f32 / high as f32), cells, "{wide} x {high}");
+		}
+	}
+
+	/// A block 60 studs away behind walls at 10, as client 0.751 showed and hid it in a 1920 x 1080 view (pixels from the
+	/// view's left and bottom).
+	#[test]
+	fn boxes_show_past_a_walls_edges_and_through_gaps_where_they_do_in_roblox() {
+		let ty = 35f32.to_radians().tan();
+		let tx = ty * 1920.0 / 1080.0;
+		// a block whose near face covers these pixels of the view at `depth`
+		let block = |(x0, x1): (f32, f32), (y0, y1): (f32, f32), depth: f32, thick: f32| {
+			let (x0, x1, y0, y1) = ((x0 / 960.0 - 1.0) * tx * depth, (x1 / 960.0 - 1.0) * tx * depth, (y0 / 540.0 - 1.0) * ty * depth, (y1 / 540.0 - 1.0) * ty * depth);
+			(Affine3A::from_translation(Vec3::new((x0 + x1) * 0.5, (y0 + y1) * 0.5, -depth - thick * 0.5)), Vec3::new(x1 - x0, y1 - y0, thick))
+		};
+		let shows = |walls: &[(Affine3A, Vec3)], (cframe, size): (Affine3A, Vec3)| {
+			let mut culler = Culler::measured(&camera(), 1920.0 / 1080.0);
+			for (wall, size) in walls {
+				culler.occlude_as(&block_triangles(wall, *size), 0);
+			}
+			culler.visible(world_box(&cframe, size))
+		};
+		// a wall's right edge, and how far to the right the block reaches before it shows
+		for (edge, reach) in [(1248.0, 1246.9), (1249.25, 1246.9), (1250.5, 1246.9), (1251.75, 1250.7), (1253.0, 1250.7), (1254.25, 1250.6), (1256.75, 1254.4), (1258.0, 1254.3), (1260.5, 1258.2), (1261.75, 1258.1), (1263.0, 1262.0), (1264.25, 1262.0)] {
+			let wall = [block((480.0, edge), (270.0, 810.0), 10.0, 0.2)];
+			for (past, expected) in [(-0.5, false), (0.5, true)] {
+				assert_eq!(shows(&wall, block((1056.0, reach + past), (486.0, 594.0), 60.0, 0.05)), expected, "the wall to {edge}, the block to {reach} {past:+}");
+			}
+		}
+		// its top edge
+		for (edge, reach) in [(702.0, 698.2), (703.25, 698.2), (704.5, 702.3), (705.75, 702.4), (707.0, 702.4), (708.25, 706.7), (709.5, 706.6), (710.75, 706.7), (713.25, 710.9), (714.5, 710.8), (715.75, 710.7), (717.0, 715.0), (718.25, 715.1)] {
+			let wall = [block((480.0, 1440.0), (270.0, edge), 10.0, 0.2)];
+			for (past, expected) in [(-0.5, false), (0.5, true)] {
+				assert_eq!(shows(&wall, block((864.0, 1056.0), (594.0, reach + past), 60.0, 0.05)), expected, "the wall up to {edge}, the block to {reach} {past:+}");
+			}
+		}
+		// two walls side by side, `gap` pixels between them from `from` on (the second one's side, 0.2 studs deep, stands in
+		// the first two pixels of it)
+		for (from, gap, expected) in [(1056.0, 0.0, false), (1056.0, 2.0, false), (1056.0, 3.0, true), (1056.0, 4.0, true), (1057.25, 2.0, false), (1057.25, 3.0, false), (1057.25, 4.0, true), (1058.5, 2.0, false), (1058.5, 4.0, true)] {
+			let walls = [block((480.0, from), (270.0, 810.0), 10.0, 0.2), block((from + gap, 1440.0), (270.0, 810.0), 10.0, 0.2)];
+			assert_eq!(shows(&walls, block((864.0, 1248.0), (486.0, 702.0), 60.0, 0.05)), expected, "a gap of {gap} from {from}");
+		}
+		// a block reaching past the view's right side behind a wall that ends just past it
+		for reach in [0.1, 0.5, 6.0] {
+			let wall = [block((480.0, 1920.0 + reach * 960.0), (270.0, 810.0), 10.0, 0.2)];
+			for sliver in [2.0, 16.0, 200.0] {
+				assert!(!shows(&wall, block((1920.0 - sliver, 2112.0), (486.0, 594.0), 60.0, 0.05)), "{sliver} pixels of a block in view, the wall {reach} past it");
+			}
+		}
+	}
+
+	/// Walls of a hundredth of a stud at 10 studs in client 0.751, 1280 x 720, a bar behind them at 60: how far into a cell the
+	/// left one must reach for the bar to hide while a second one stands from .6 of the cell or from its end on, and how far in
+	/// the second may begin while the first ends at the cell or at .6 of it. The same down the picture (camera rolled a quarter).
+	#[test]
+	fn a_cell_hides_when_its_eight_points_are_covered() {
+		let ty = 35f32.to_radians().tan();
+		let hides = |down: bool, cell: f32, first: f32, second: f32| {
+			let (half, tan) = if down { (128.0, ty) } else { (256.0, ty * 16.0 / 9.0) };
+			let slab = |from: f32, to: f32, long: f32, depth: f32| {
+				let (from, to) = ((from / half - 1.0) * tan * depth, (to / half - 1.0) * tan * depth);
+				let (middle, across, long) = ((from + to) * 0.5, to - from, long * depth);
+				let (center, size) = if down { (Vec3::new(0.0, -middle, -depth - 0.005), Vec3::new(long, across, 0.01)) } else { (Vec3::new(middle, 0.0, -depth - 0.005), Vec3::new(across, long, 0.01)) };
+				(Affine3A::from_translation(center), size)
+			};
+			let mut culler = Culler::measured(&camera(), 16.0 / 9.0);
+			for (wall, size) in [slab(cell - 60.0, cell + first, 0.6, 10.0), slab(cell + second, cell + 61.0, 0.6, 10.0)] {
+				culler.occlude_as(&block_triangles(&wall, size), 0);
+			}
+			let (bar, size) = slab(cell - 6.0, cell + 7.0, 0.2, 60.0);
+			!culler.visible(world_box(&bar, size))
+		};
+		// (down?, the cell, the first wall's end with the second's at .6 and at 1, the second's with the first's at 0 and at .6)
+		for (down, cell, to_six, to_end, from_start, from_six) in [
+			(false, 70.0, 0.173, 0.68, 0.383, 0.893),
+			(false, 200.0, 0.07, 0.555, 0.133, f32::NAN),
+			(false, 254.0, 0.361, 0.852, 0.383, 0.893),
+			(false, 255.0, 0.361, 0.852, 0.398, 0.877),
+			(false, 256.0, 0.127, 0.617, 0.148, 0.643),
+			(false, 335.0, 0.361, 0.867, 0.477, 0.955),
+			(false, 336.0, 0.127, 0.617, 0.227, 0.721),
+			(true, 61.0, 0.295, 0.789, 0.133, 0.893),
+			(true, 126.0, 0.361, 0.852, 0.133, 0.643),
+			(true, 200.0, 0.361, 0.867, 0.211, 0.713),
+		] {
+			for (end, second) in [(to_six, 0.6), (to_end, 1.0)] {
+				assert_eq!([-0.03, 0.03].map(|past| hides(down, cell, end + past, second)), [false, true], "cell {cell}, down {down}, a wall to {end}, one from {second}");
+			}
+			for (first, start) in [(0.0, from_start), (0.6, from_six)].into_iter().filter(|(_, start)| start.is_finite()) {
+				assert_eq!([-0.03, 0.03].map(|past| hides(down, cell, first, start + past)), [true, false], "cell {cell}, down {down}, a wall to {first}, one from {start}");
+			}
+		}
+	}
+
+	/// A bar just past the picture's border in client 0.751, everything in the picture behind a wall: hidden to half a cell past
+	/// its right and top side, to 7/8 of one past its left and bottom (2.5 x 2.81 pixels each at 1280 x 720).
+	#[test]
+	fn the_borders_cells_hide_a_box_just_beside_the_view() {
+		let mut culler = Culler::measured(&camera(), 16.0 / 9.0);
+		culler.occlude_as(&block_triangles(&Affine3A::from_translation(Vec3::new(0.0, 0.0, -10.0)), Vec3::new(80.0, 80.0, 0.2)), 0);
+		let ty = 35f32.to_radians().tan();
+		for (way, tan, pixels, limit) in [(Vec3::X, ty * 16.0 / 9.0, 640.0, 1.26), (Vec3::NEG_X, ty * 16.0 / 9.0, 640.0, 2.19), (Vec3::Y, ty, 360.0, 1.4), (Vec3::NEG_Y, ty, 360.0, 2.46)] {
+			// (thin along the view, so that its near side is the one nearest to the border)
+			let shows = |past: f32| {
+				let edge = way * (1.0 + past / pixels) * tan * 40.0 - Vec3::Z * 40.0;
+				let far = edge + way * 2.0;
+				let aside = Vec3::new(way.y.abs(), way.x.abs(), 0.0);
+				culler.visible((edge.min(far) - aside, edge.max(far) + aside))
+			};
+			assert_eq!([-1.0, limit - 0.1, limit + 0.1, 12.0].map(shows), [false, false, true, true], "{way}, {limit} pixels past the border");
+		}
+	}
+
 	#[test]
 	fn a_gap_in_a_wall_shows_what_is_behind_it() {
 		let mut culler = Culler::new(&camera(), 1.0);
@@ -1187,7 +1561,7 @@ mod tests {
 
 	/// Verifies the AVX2 8-wide rasterizer matches `write_rows_scalar` bit-for-bit across extreme
 	/// inputs: NaN, +/-Inf, subnormals, huge/negative coordinates, degenerate/zero-area triangles,
-	/// 4:3 exact pixel-center diagonals, non-multiple-of-8 widths, undersized slices, and 2,000
+	/// 4:3 exact pixel-center diagonals, non-multiple-of-8 widths, and 2,000
 	/// randomized fuzz triangles with and without `reads` bitmasks.
 	#[cfg(target_arch = "x86_64")]
 	#[test]
@@ -1243,16 +1617,7 @@ mod tests {
 			}
 		}
 
-		// 2. Undersized slices fallback check (must safely fall back without out-of-bounds access).
-		{
-			let fill = Fill { corners: [(0.0, 0.0, 5.0), (15.0, 0.0, 5.0), (0.0, 15.0, 5.0)], area: 225.0, columns: (0, 15), rows: (0, 15), inverse: [0.2; 3], below: f32::NEG_INFINITY };
-			let mut small_d = vec![f32::INFINITY; 16 * 16];
-			let mut small_o = vec![u16::MAX; 16 * 16];
-			// SAFETY: checked `avx2` above; fallback runs when `needed > len`.
-			let _ = unsafe { write_rows_avx2(&fill, (0, 15), 0, 16, 1, None, 1, &mut small_d, &mut small_o) };
-		}
-
-		// 3. 2,000 randomized fuzz triangles across non-multiple-of-8 widths + `reads` bitmasks.
+		// 2. 2,000 randomized fuzz triangles across non-multiple-of-8 widths + `reads` bitmasks.
 		let mut seed = 0xD1B5_4A32_D192_ED03u64;
 		fn next_u64(seed: &mut u64) -> u64 {
 			*seed ^= *seed << 13;

@@ -18,6 +18,7 @@ Reference guides for running `r-object`, understanding its rendering rules, and 
 | [service.md](service.md) | Background render service, concurrent callers, HTTP API, job JSON, caching, memory admission, and profiling |
 | [scene.md](scene.md) | `r-object scene`: local scene editing, rendering and pixel picking over JSON lines |
 | [viewport-worker.md](viewport-worker.md) | `r-object viewport-worker`: persistent `ViewportFrame` renderer and its JSON protocol |
+| [web.md](web.md) | r-object in a web page: building the WebGPU viewer, its assets, its calls and its limits |
 | [assets.md](assets.md) | Asset downloads, Open Cloud API keys, account broker, GPU texture caches, shared content store, and disk cleanup |
 | [local-files.md](local-files.md) | Local file identity, OS stamps, recent-window and untrusted-volume hashing, concurrent-write safety, and GUI local files |
 | [parity.md](parity.md) | Studio parity harness: capture Studio setup, pixel comparisons, agreement numbers, and calibration experiments |
@@ -31,6 +32,7 @@ Reference guides for running `r-object`, understanding its rendering rules, and 
 | [particles.md](particles.md) | Particle emitters, beams, trails, and legacy effects |
 | [terrain.md](terrain.md) | Terrain: where its voxels come from, the RVoxels format, slots and colours, water and grass |
 | [layout.md](layout.md) | Repository crates, tools, and directory structure |
+| [moved-files.md](moved-files.md) | Which crate each file of the library belongs to since it was cut into crates |
 
 ## Where the rendering rules come from
 

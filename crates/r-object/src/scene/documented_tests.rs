@@ -385,6 +385,30 @@ fn shading_and_always_on_top_pick_how_a_handle_is_drawn() {
 	assert!(drawn(false, 0, 2).1 < drawn(false, 0, 4).1, "XRay under AlwaysOnTop");
 }
 
+/// BoxHandleAdornment.Shading: "The legacy HandleAdornment.AlwaysOnTop property only takes effect while Shading is Default".
+/// The same rule applies to SphereHandleAdornment.Shading, ConeHandleAdornment.Shading, CylinderHandleAdornment.Shading
+/// and PyramidHandleAdornment.Shading. Check the colour sent to the renderer even when both handles show through a wall.
+/// Source: docs https://create.roblox.com/docs/reference/engine/classes/BoxHandleAdornment#Shading (998990ac)
+#[test]
+fn legacy_always_on_top_only_brightens_handles_with_default_shading() {
+	use rbx_dom_weak::types::Color3;
+
+	for class in ["BoxHandleAdornment", "SphereHandleAdornment", "ConeHandleAdornment", "CylinderHandleAdornment", "PyramidHandleAdornment"] {
+		let color = |shading: u32, on_top: bool| {
+			let handle = InstanceBuilder::new(class)
+				.with_property("Color3", Color3::new(0.25, 0.125, 0.375))
+				.with_property("Shading", Enum::from_u32(shading))
+				.with_property("AlwaysOnTop", on_top);
+			adorning(handle)[0].color
+		};
+		// The default gets brighter in both Studio takes of 3d-draw/audit-adornments/2026-12-18-212044-2ad372, at the default ZIndex, -1.
+		assert!(color(0, true).x > color(0, false).x, "{class} Default");
+		for shading in 1..=4 {
+			assert_eq!(color(shading, true), color(shading, false), "{class} Shading {shading}");
+		}
+	}
+}
+
 /// WireframeHandleAdornment: AddLine "adds a line to the wireframe adornment from a starting point to an ending point, both defined as
 /// a Vector3 relative to the center of the Adornee"; Thickness: "the thickness of the wireframe adornment's lines in pixels"; Color3,
 /// Thickness and Transparency "only affect subsequent draws and do not update lines already drawn"; Scale: "a scale of
@@ -521,9 +545,9 @@ fn handles_stand_at_the_faces_and_axes_they_name() {
 #[test]
 fn a_selection_sphere_is_an_outline_until_its_surface_shows() {
 	let bare = adorning(InstanceBuilder::new("SelectionSphere"));
-	assert!(bare.len() == 1 && bare[0].adorned.is_some_and(|adorned| adorned.outline));
+	assert!(bare.len() == 1 && bare[0].adorned.is_some_and(|adorned| adorned.outline.is_some()));
 	let surfaced = adorning(InstanceBuilder::new("SelectionSphere").with_property("SurfaceTransparency", 0.5f32).with_property("SurfaceColor3", rbx_dom_weak::types::Color3::new(0.0, 1.0, 0.0)));
-	assert!(surfaced.iter().any(|piece| piece.geometry == super::Geometry::Ball && piece.transparency == 0.5 && piece.color == Vec3::Y));
+	assert!(surfaced.iter().any(|piece| piece.adorned.is_some_and(|adorned| adorned.outline.is_none()) && piece.transparency == 0.5 && piece.color == Vec3::Y));
 }
 
 /// GuiBase3d.Visible: "Determines whether this GuiBase3d object and its descendants will be displayed."
@@ -537,6 +561,33 @@ fn a_hidden_adornment_hides_those_below_it() {
 		let below = model.child(above, InstanceBuilder::new("BoxHandleAdornment").with_name("Below"));
 		model.set(below, "Adornee", target);
 		assert_eq!(extract(&model.into_document()).parts.iter().any(|part| part.path.ends_with("Below")), visible);
+	}
+}
+
+/// An adornment of a part in a player's ViewportFrame draws in the place's world, where the part would stand there, whether it is held by
+/// the part, the GUI, the PlayerGui or the Workspace, and the part itself doesn't (a client's, parity-inbox-154 "frames": rows 2 to 5).
+#[test]
+fn an_adornment_of_a_part_in_a_viewport_frame_draws_in_the_world() {
+	for class in ["BoxHandleAdornment", "SelectionBox", "SelectionSphere", "SphereHandleAdornment", "CylinderHandleAdornment", "ConeHandleAdornment", "LineHandleAdornment", "PyramidHandleAdornment"] {
+		for holder in ["part", "gui", "player", "workspace"] {
+			let document = place(|dom, root, workspace, _| {
+				let player = dom.insert(root, InstanceBuilder::new("PlayerGui"));
+				let gui = dom.insert(player, InstanceBuilder::new("ScreenGui"));
+				let frame = dom.insert(gui, InstanceBuilder::new("ViewportFrame"));
+				let part = dom.insert(frame, post("Framed").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * 20.0))));
+				let holder = match holder {
+					"part" => part,
+					"gui" => gui,
+					"player" => player,
+					_ => workspace,
+				};
+				dom.insert(holder, InstanceBuilder::new(class).with_name("Adornment").with_property("Adornee", Variant::Ref(part)));
+			});
+			let scene = extract(&document);
+			let mut pieces = scene.parts.iter().filter(|part| part.class == class).peekable();
+			assert!(pieces.peek().is_some() && pieces.all(|piece| (piece.cframe.translation.x - 20.0).abs() < 3.0), "{class} {holder}");
+			assert!(!scene.parts.iter().any(|part| part.path.ends_with("Framed")), "{class} {holder}");
+		}
 	}
 }
 

@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use r_object_assets::{Download, LocalMiss};
@@ -14,15 +14,19 @@ use super::{ClipKept, PartMaterial, RenderStats, Renderer, Scene, ViewImage, Vie
 
 /// Threads that download, and threads that only load what is on disk: a download never stands in
 /// front of those.
-const WORKERS: usize = 3;
-const LOCAL_WORKERS: usize = 4;
+#[doc(hidden)]
+pub const WORKERS: usize = 3;
+#[doc(hidden)]
+pub const LOCAL_WORKERS: usize = 4;
 const QUEUE_SIZE: usize = 512;
 const HISTORY_LIMIT: usize = 4096;
 
-pub(super) type FrameMaps<'a> = (&'a MapStream, &'a Mutex<Vec<Arc<GpuTexture>>>);
+#[doc(hidden)]
+pub type FrameMaps<'a> = (&'a MapStream, &'a Mutex<Vec<Arc<GpuTexture>>>);
 
 #[derive(Clone, Eq, PartialEq, Hash)]
-enum Key {
+#[doc(hidden)]
+pub enum Key {
 	Image(String, TextureUse),
 	Pack(String),
 	Sky,
@@ -40,7 +44,8 @@ fn remote(uri: &str) -> bool {
 }
 
 /// `R_OBJECT_STREAM_LOCAL=0`: every load on the downloading threads, in the order asked for.
-fn local_lane() -> bool {
+#[doc(hidden)]
+pub fn local_lane() -> bool {
 	static LOCAL: OnceLock<bool> = OnceLock::new();
 	*LOCAL.get_or_init(|| std::env::var("R_OBJECT_STREAM_LOCAL").as_deref() != Ok("0"))
 }
@@ -53,8 +58,7 @@ fn local_lane() -> bool {
 /// one that re-prepared every part that had waited. `R_OBJECT_INLINE_LOCAL=0`: the draw only asks, as before.
 fn inline_local() -> bool {
 	static ON: OnceLock<bool> = OnceLock::new();
-	#[cfg(test)]
-	if tests::QUEUE_ONLY.with(std::cell::Cell::get) {
+	if crate::testing::on() && QUEUE_ONLY.with(std::cell::Cell::get) {
 		return false;
 	}
 	*ON.get_or_init(|| std::env::var("R_OBJECT_INLINE_LOCAL").as_deref() != Ok("0"))
@@ -66,6 +70,9 @@ const INLINE_BUDGET: Duration = Duration::from_millis(2);
 const INLINE_WINDOW: Duration = Duration::from_millis(16);
 
 thread_local! {
+	/// A test's: this thread's draws only ask, as `R_OBJECT_INLINE_LOCAL=0` has them ([`inline_local`])
+	#[doc(hidden)]
+	pub static QUEUE_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 	/// This thread's [`INLINE_WINDOW`]: when it began, and what was spent in it
 	static INLINE_SPENT: std::cell::Cell<(Option<Instant>, Duration)> = const { std::cell::Cell::new((None, Duration::ZERO)) };
 }
@@ -85,9 +92,19 @@ fn batched() -> bool {
 
 impl Key {
 	/// The files a load of this reads from the network, as far as its name says.
-	fn downloads(&self) -> Vec<Download> {
+	#[doc(hidden)]
+	pub fn downloads(&self) -> Vec<Download> {
 		match self {
-			Key::Image(uri, _) => vec![Download::Asset(downloads::key_source(uri).to_owned())],
+			Key::Image(uri, _) => match super::texels::rough_maps(uri) {
+				Some((normal, roughness)) => [Some(normal), super::texels::rough_metalness(uri), Some(roughness)].into_iter().flatten().map(|map| Download::Asset(map.to_owned())).collect(),
+				None => match super::texels::lava_maps(uri) {
+					Some((color, roughness)) => vec![Download::Asset(color.to_owned()), Download::Asset(roughness.to_owned())],
+					None => vec![Download::Asset(downloads::key_source(uri).to_owned())],
+				},
+			},
+			Key::Mesh(uri) if uri.starts_with(super::HEAD_MESH) && matches!(super::MeshVariant::source(uri), Ok((_, super::MeshVariant::HeadInset(_)))) => {
+				vec![Download::Asset(super::HEAD_MESH.to_owned())]
+			}
 			Key::Mesh(uri) | Key::Skin(uri) | Key::Occluder(uri) => vec![Download::Asset(uri.clone())],
 			Key::Union(uri, _) | Key::Pack(uri) => vec![Download::Asset(uri.clone())],
 			Key::InlineUnion(..) | Key::Sky | Key::Detail => Vec::new(),
@@ -96,11 +113,14 @@ impl Key {
 }
 
 #[derive(Default)]
-pub(super) struct Loads {
-	queue: OnceLock<mpsc::SyncSender<Key>>,
+#[doc(hidden)]
+pub struct Loads {
+	#[doc(hidden)]
+	pub queue: OnceLock<mpsc::SyncSender<Key>>,
 	worker_assets: OnceLock<r_object_assets::Assets>,
 	/// What is on its way, and when a draw last asked for it: the latest is downloaded first.
-	pending: Mutex<HashMap<Key, Instant>>,
+	#[doc(hidden)]
+	pub pending: Mutex<HashMap<Key, Instant>>,
 	images: Mutex<HashSet<String>>,
 	/// Every download a load so far is made of, and when it was first loaded.
 	downloads: Mutex<HashMap<Download, Instant>>,
@@ -117,9 +137,8 @@ pub(super) struct Loads {
 	/// Every request a draw made, whether or not it was queued already.
 	requests: AtomicU64,
 	// A shared material input changed. Unlike a part map this can affect the whole scene.
-	geometry_pending: AtomicBool,
-	#[cfg(test)]
-	done: parking_lot::Condvar,
+	#[doc(hidden)]
+	pub geometry_pending: AtomicBool,
 }
 
 /// Only keep the newest lighting request when the time of day changes every frame.
@@ -130,9 +149,12 @@ struct WindowSky {
 }
 
 #[derive(Default)]
-pub(super) struct MapStream {
-	active: AtomicBool,
-	loads: OnceLock<Arc<Loads>>,
+#[doc(hidden)]
+pub struct MapStream {
+	#[doc(hidden)]
+	pub active: AtomicBool,
+	#[doc(hidden)]
+	pub loads: OnceLock<Arc<Loads>>,
 }
 
 impl ClipKept {
@@ -143,15 +165,6 @@ impl ClipKept {
 		let mut images: Vec<_> = loads.images.lock().iter().cloned().collect();
 		images.sort_unstable();
 		images
-	}
-
-	/// The images and meshes this window has loaded, the first first, as [`Renderer::read_ahead`] takes them: what a
-	/// later window of the place reads from disk before its draws ask.
-	pub fn streamed_loads(&self) -> Vec<String> {
-		let Some(loads) = self.maps.loads.get() else { return Vec::new() };
-		let mut loaded: Vec<_> = loads.loaded.lock().iter().map(|(line, at)| (line.clone(), *at)).collect();
-		loaded.sort_unstable_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
-		loaded.into_iter().map(|(line, _)| line).collect()
 	}
 
 	/// The downloads that what this window has drawn is made of, the first wanted first, and when that
@@ -166,7 +179,7 @@ impl ClipKept {
 
 impl Renderer {
 	/// The images, meshes and skins `kept`'s window drew, the first loaded first, as [`Renderer::read_ahead`] takes them:
-	/// what it loaded ([`ClipKept::streamed_loads`]) and what its draws found loaded already, by an earlier window or a
+	/// what it loaded and what its draws found loaded already, by an earlier window or a
 	/// warm-up ([`list_used`]). Only what a file or a download names: a local file's key stamps its state on disk.
 	pub fn window_loads(&self, kept: &ClipKept) -> Vec<String> {
 		let Some(loads) = kept.maps.loads.get() else { return Vec::new() };
@@ -189,7 +202,8 @@ impl Renderer {
 		lines.into_iter().map(|(line, _)| line).collect()
 	}
 
-	pub(super) fn surface_image(&self, uri: &str) -> anyhow::Result<Arc<GpuTexture>> {
+	#[doc(hidden)]
+	pub fn surface_image(&self, uri: &str) -> anyhow::Result<Arc<GpuTexture>> {
 		let Some(stream) = self.surface_stream() else { return self.load_whole(uri, TextureUse::Data) };
 		let result = stream.image(self, uri, TextureUse::Data);
 		if result.as_ref().is_err_and(|error| error.is::<Pending>()) {
@@ -198,7 +212,8 @@ impl Renderer {
 		result
 	}
 
-	pub(super) fn surface_stream(&self) -> Option<&Arc<Loads>> {
+	#[doc(hidden)]
+	pub fn surface_stream(&self) -> Option<&Arc<Loads>> {
 		static SURFACES: OnceLock<bool> = OnceLock::new();
 		self.stream.as_ref().filter(|_| *SURFACES.get_or_init(|| std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() != Ok("0")))
 	}
@@ -238,7 +253,8 @@ impl Renderer {
 
 	/// What the world of one of a view's ViewportFrames keeps between frames. In a window's draw it loads
 	/// beside the frames too, on the window's workers; a capture of the same clip waits for it.
-	pub(super) fn world_clip(&self, clip: &ClipKept, key: String) -> Arc<ClipKept> {
+	#[doc(hidden)]
+	pub fn world_clip(&self, clip: &ClipKept, key: String) -> Arc<ClipKept> {
 		let world = clip.worlds.lock().entry(key).or_insert_with(|| Arc::new(ClipKept::new())).clone();
 		world.maps.active.store(clip.maps.active() && self.world_stream().is_some(), Ordering::Release);
 		if let Some(loads) = clip.maps.loads.get() {
@@ -253,10 +269,28 @@ impl Renderer {
 	}
 
 	pub(super) fn decal_texture(&self, uri: &str, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
+		self.decal_map(uri, TextureUse::Color, stand_ins)
+	}
+
+	/// A Decal's image or one of its own maps.
+	pub(super) fn decal_map(&self, uri: &str, usage: TextureUse, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
 		if let Some(stream) = self.decal_stream() {
-			return stream.image(self, uri, TextureUse::Color);
+			return stream.image(self, uri, usage);
 		}
-		self.load_texture_in(uri, TextureUse::Color, stand_ins)
+		self.load_texture_in(uri, usage, stand_ins)
+	}
+
+	/// The pack of a Decal's maps.
+	pub(super) fn decal_pack(&self, uri: &str) -> anyhow::Result<Arc<super::TexturePack>> {
+		let Some(stream) = self.decal_stream() else { return self.texture_pack(uri) };
+		self.packs.ready(&super::content_key(uri)).unwrap_or_else(|| Err(stream.request(self, Key::Pack(uri.to_owned()))))
+	}
+
+	/// A roughness or metalness map that only the average is taken of ([`GpuTexture::mean`]). One that is here will do, however few of its
+	/// levels the GPU holds: no surface draws it.
+	pub(super) fn averaged_map(&self, uri: &str, stand_ins: Option<&super::ClipStandIns>) -> anyhow::Result<Arc<GpuTexture>> {
+		let Some(stream) = self.surface_stream() else { return self.load_texture_in(uri, TextureUse::Scalar, stand_ins) };
+		self.textures.ready(&(super::content_key(uri), TextureUse::Scalar)).unwrap_or_else(|| stream.image(self, uri, TextureUse::Scalar))
 	}
 
 	/// Draw one frame of an interactive window. A cold image map arrives on a later frame.
@@ -284,7 +318,8 @@ impl Renderer {
 		})
 	}
 
-	fn with_window<T>(&self, kept: &mut ClipKept, draw: impl FnOnce(&Self, &ClipKept) -> anyhow::Result<T>) -> anyhow::Result<T> {
+	#[doc(hidden)]
+	pub fn with_window<T>(&self, kept: &mut ClipKept, draw: impl FnOnce(&Self, &ClipKept) -> anyhow::Result<T>) -> anyhow::Result<T> {
 		static ENABLED: OnceLock<bool> = OnceLock::new();
 		// The caller chooses whether to wait. Window playback can draw a Scene with
 		// live=false (immutable geometry), including when a new place opens.
@@ -310,14 +345,10 @@ impl Renderer {
 			// Every lookup of a window's draw goes through its stream. One that does not is a bug: it fails
 			// a test, and in an app its asset is missing from this picture, which the log says once.
 			if let Some(asset) = window.assets.blocked_fetch() {
-				#[cfg(test)]
-				panic!("a window draw reached a blocking asset lookup: {asset}");
-				#[cfg(not(test))]
-				{
-					static SAID: AtomicBool = AtomicBool::new(false);
-					if !SAID.swap(true, Ordering::Relaxed) {
-						eprintln!("r-object: a window draw reached a blocking asset lookup: {asset}");
-					}
+				assert!(!crate::testing::on(), "a window draw reached a blocking asset lookup: {asset}");
+				static SAID: AtomicBool = AtomicBool::new(false);
+				if !SAID.swap(true, Ordering::Relaxed) {
+					eprintln!("r-object: a window draw reached a blocking asset lookup: {asset}");
 				}
 			}
 			drawn
@@ -330,7 +361,8 @@ impl Renderer {
 }
 
 impl MapStream {
-	pub(super) fn active(&self) -> bool {
+	#[doc(hidden)]
+	pub fn active(&self) -> bool {
 		self.active.load(Ordering::Acquire)
 	}
 
@@ -345,7 +377,8 @@ impl MapStream {
 		self.loads.get().is_some_and(|loads| !self.active() || loads.changed.swap(false, Ordering::AcqRel))
 	}
 
-	pub(super) fn retry_geometry(&self) -> bool {
+	#[doc(hidden)]
+	pub fn retry_geometry(&self) -> bool {
 		self.loads.get().is_some_and(|loads| loads.geometry_pending.swap(false, Ordering::AcqRel))
 	}
 
@@ -427,7 +460,8 @@ impl MapStream {
 	}
 
 	/// Whether a TexturePack's description, which says which maps to stream, is still on its way.
-	pub(super) fn pack_pending(&self, renderer: &Renderer, uri: &str) -> bool {
+	#[doc(hidden)]
+	pub fn pack_pending(&self, renderer: &Renderer, uri: &str) -> bool {
 		if !self.active() || (renderer.surface_stream().is_none() && !remote(uri)) {
 			return false;
 		}
@@ -435,7 +469,8 @@ impl MapStream {
 		renderer.packs.get(&pack).is_none() && !renderer.packs.failed(&pack) && self.schedule(renderer, Key::Pack(uri.to_owned()))
 	}
 
-	pub(super) fn pending(&self, renderer: &Renderer, uri: &str, usage: TextureUse, held: &Mutex<Vec<Arc<GpuTexture>>>) -> bool {
+	#[doc(hidden)]
+	pub fn pending(&self, renderer: &Renderer, uri: &str, usage: TextureUse, held: &Mutex<Vec<Arc<GpuTexture>>>) -> bool {
 		if !self.active() {
 			return false;
 		}
@@ -470,7 +505,8 @@ impl MapStream {
 }
 
 #[derive(Debug)]
-pub(super) struct Pending;
+#[doc(hidden)]
+pub struct Pending;
 
 impl std::fmt::Display for Pending {
 	fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -545,8 +581,6 @@ impl Loads {
 		let mut pending = self.pending.lock();
 		pending.remove(key);
 		self.changed.store(true, Ordering::Release);
-		#[cfg(test)]
-		self.done.notify_all();
 	}
 
 	pub(super) fn defer_capture(&self) {
@@ -570,7 +604,8 @@ impl Loads {
 	}
 
 	/// Only a complete upload can be bound without a synchronous read of the mip levels.
-	pub(super) fn image(self: &Arc<Self>, renderer: &Renderer, uri: &str, usage: TextureUse) -> anyhow::Result<Arc<GpuTexture>> {
+	#[doc(hidden)]
+	pub fn image(self: &Arc<Self>, renderer: &Renderer, uri: &str, usage: TextureUse) -> anyhow::Result<Arc<GpuTexture>> {
 		let ready = || match renderer.textures.ready(&(super::content_key(uri), usage)) {
 			Some(Ok(texture)) if texture.held().is_none_or(|held| held.base != 0) => None,
 			ready => ready,
@@ -645,7 +680,8 @@ impl Loads {
 		self.request(renderer, Key::Occluder(uri.to_owned()))
 	}
 
-	fn schedule(self: &Arc<Self>, renderer: &Renderer, key: Key) -> bool {
+	#[doc(hidden)]
+	pub fn schedule(self: &Arc<Self>, renderer: &Renderer, key: Key) -> bool {
 		self.defer_capture();
 		let queue = self.queue.get_or_init(|| MapStream::workers(renderer, self));
 		let mut pending = self.pending.lock();
@@ -688,9 +724,10 @@ impl MapStream {
 	}
 }
 
-/// A load as a line of [`ClipKept::streamed_loads`]: `image <use> <uri>`, `mesh <uri>` or `skin <uri>` ([`list_used`]);
+/// A load as a line of [`Renderer::window_loads`]: `image <use> <uri>`, `mesh <uri>` or `skin <uri>` ([`list_used`]);
 /// the others are not read ahead (the sky is made of a scene's lighting, not a file).
-fn load_line(key: &Key) -> Option<String> {
+#[doc(hidden)]
+pub fn load_line(key: &Key) -> Option<String> {
 	match key {
 		Key::Image(uri, usage) => Some(format!("image {usage:?} {uri}")),
 		Key::Mesh(uri) => Some(format!("mesh {uri}")),
@@ -699,7 +736,8 @@ fn load_line(key: &Key) -> Option<String> {
 	}
 }
 
-fn parse_load_line(line: &str) -> Option<Key> {
+#[doc(hidden)]
+pub fn parse_load_line(line: &str) -> Option<Key> {
 	let (kind, rest) = line.split_once(' ')?;
 	match kind {
 		"image" => {
@@ -737,7 +775,8 @@ pub struct ReadAhead {
 
 /// How long a read-ahead holds what no draw has asked for: the first minutes of a visit, where what the place's last
 /// window drew is drawn again.
-const HOLD_FOR: Duration = if cfg!(test) { Duration::from_millis(1500) } else { Duration::from_secs(120) };
+#[doc(hidden)]
+pub const HOLD_FOR: Duration = Duration::from_secs(120);
 
 /// How often it looks for what a draw has asked for.
 const HOLD_LOOK: Duration = Duration::from_millis(500);
@@ -757,7 +796,8 @@ fn ahead_by_vram() -> bool {
 const PRESSED_PERCENT: u64 = 80;
 
 /// The bytes a read-ahead may hold: the caller's cap, and at most an eighth of the GPU's budget where it is known.
-fn read_ahead_cap(most_bytes: u64, vram: Option<&super::gpu::Vram>) -> u64 {
+#[doc(hidden)]
+pub fn read_ahead_cap(most_bytes: u64, vram: Option<&super::gpu::Vram>) -> u64 {
 	match vram.filter(|vram| vram.budget > 0 && ahead_by_vram()) {
 		Some(vram) => most_bytes.min(vram.budget / 8),
 		None => most_bytes,
@@ -765,8 +805,16 @@ fn read_ahead_cap(most_bytes: u64, vram: Option<&super::gpu::Vram>) -> u64 {
 }
 
 /// Whether the GPU is past [`PRESSED_PERCENT`] of its budget.
-fn gpu_pressed(vram: Option<&super::gpu::Vram>) -> bool {
+#[doc(hidden)]
+pub fn gpu_pressed(vram: Option<&super::gpu::Vram>) -> bool {
 	vram.is_some_and(|vram| ahead_by_vram() && vram.budget > 0 && vram.usage > vram.budget / 100 * PRESSED_PERCENT)
+}
+
+/// Whether a read-ahead that began `began` ago still holds what no draw has asked for: until [`HOLD_FOR`], and not on a
+/// GPU past [`PRESSED_PERCENT`] of its budget (the cache drops then what no draw holds).
+#[doc(hidden)]
+pub fn holds(began: Duration, vram: Option<&super::gpu::Vram>) -> bool {
+	began < HOLD_FOR && !gpu_pressed(vram)
 }
 
 #[derive(Default)]
@@ -774,6 +822,17 @@ struct Held {
 	textures: Vec<Arc<GpuTexture>>,
 	meshes: Vec<Arc<super::GpuMesh>>,
 	bytes: u64,
+	/// The hold has ended: nothing is held from here on, and nothing more read ahead
+	over: bool,
+}
+
+impl ReadAhead {
+	/// Its threads are done, the hold over, and nothing is held
+	#[doc(hidden)]
+	pub fn let_go(&self) -> bool {
+		let held = self._held.lock();
+		Arc::strong_count(&self._held) == 1 && held.over && held.textures.is_empty() && held.meshes.is_empty() && held.bytes == 0
+	}
 }
 
 impl Drop for ReadAhead {
@@ -783,12 +842,25 @@ impl Drop for ReadAhead {
 }
 
 impl Renderer {
-	/// Loads the images and meshes `lines` name ([`ClipKept::streamed_loads`] of an earlier window) from disk into
+	/// Loads the images and meshes `lines` name ([`Renderer::window_loads`] of an earlier window) from disk into
 	/// this renderer's caches on `threads` threads of their own, the first first, so that a window's draw finds them
 	/// ready: a file on disk drawn in the frame that asks for it. Reads nothing from the network (a file not on disk
-	/// is the window's to download), holds what it loaded while it lives, and stops once what it holds weighs
-	/// `most_bytes` or an eighth of the GPU's budget ([`read_ahead_cap`]).
+	/// is the window's to download), holds what it loaded until [`holds`] says no more, and stops then, or once what it
+	/// holds weighs `most_bytes` or an eighth of the GPU's budget ([`read_ahead_cap`]).
 	pub fn read_ahead(&self, lines: Vec<String>, threads: usize, most_bytes: u64) -> ReadAhead {
+		self.read_ahead_while(lines, threads, most_bytes, holds)
+	}
+
+	/// [`Self::read_ahead`], holding what no draw has asked for while `holds` says so of the time since it began and of
+	/// the GPU's memory.
+	#[doc(hidden)]
+	pub fn read_ahead_while(
+		&self,
+		lines: Vec<String>,
+		threads: usize,
+		most_bytes: u64,
+		holds: impl Fn(Duration, Option<&super::gpu::Vram>) -> bool + Send + 'static,
+	) -> ReadAhead {
 		let keys: Arc<Vec<Key>> = Arc::new(lines.iter().filter_map(|line| parse_load_line(line)).collect());
 		let ahead = ReadAhead { stop: Arc::default(), loaded: Arc::default(), absent: Arc::default(), capped: Arc::default(), _held: Arc::default(), asked: Arc::default(), never_asked: Arc::default() };
 		{
@@ -797,8 +869,7 @@ impl Renderer {
 			let gpu = self.gpu.clone();
 			let _ = std::thread::Builder::new().name("r-object-ahead-hold".into()).spawn(move || {
 				let began = Instant::now();
-				// (a GPU past PRESSED_PERCENT of its budget ends the hold now: the cache drops what no draw holds)
-				while !stop.load(Ordering::Acquire) && began.elapsed() < HOLD_FOR && !gpu_pressed(gpu.vram().as_ref()) {
+				while !stop.load(Ordering::Acquire) && holds(began.elapsed(), gpu.vram().as_ref()) {
 					std::thread::sleep(HOLD_LOOK);
 					let mut held = held.lock();
 					let before = held.textures.len() + held.meshes.len();
@@ -809,7 +880,7 @@ impl Renderer {
 				let mut held = held.lock();
 				never.fetch_add((held.textures.len() + held.meshes.len()) as u64, Ordering::Relaxed);
 				let (left, asked) = (held.textures.len() + held.meshes.len(), asked.load(Ordering::Relaxed));
-				*held = Held::default();
+				*held = Held { over: true, ..Held::default() };
 				if asked + left as u64 > 0 {
 					eprintln!("r-object: read ahead {asked} images and meshes a draw asked for; {left} not asked for in {} s, let go", began.elapsed().as_secs());
 				}
@@ -823,24 +894,34 @@ impl Renderer {
 			let _ = std::thread::Builder::new().name(format!("r-object-ahead-{index}")).spawn(move || {
 				while !stop.load(Ordering::Acquire) {
 					let Some(key) = keys.get(next.fetch_add(1, Ordering::AcqRel)) else { break };
-					if held.lock().bytes > most_bytes {
-						capped.store(true, Ordering::Release);
-						break;
+					{
+						let held = held.lock();
+						if held.over {
+							break;
+						}
+						if held.bytes > most_bytes {
+							capped.store(true, Ordering::Release);
+							break;
+						}
 					}
 					// (a fresh local view a file: its miss is the file's)
 					let local = renderer.with_assets(renderer.assets.local_only());
 					let ok = match key {
 						Key::Image(uri, usage) => local.load_whole(uri, *usage).map(|texture| {
 							let mut held = held.lock();
-							held.bytes += texture.bytes();
-							held.textures.push(texture);
+							if !held.over {
+								held.bytes += texture.bytes();
+								held.textures.push(texture);
+							}
 						}),
 						Key::Mesh(uri) => local.load_mesh(uri).map(|mesh| {
 							let mut held = held.lock();
-							if ahead_by_vram() {
-								held.bytes += super::resources::Weighed::bytes(&*mesh);
+							if !held.over {
+								if ahead_by_vram() {
+									held.bytes += super::resources::Weighed::bytes(&*mesh);
+								}
+								held.meshes.push(mesh);
 							}
-							held.meshes.push(mesh);
 						}),
 						// (not held: a place's skin sources fit well inside their cache's 512 MiB)
 						Key::Skin(uri) => local.load_skin_source(uri).map(drop),
@@ -856,717 +937,3 @@ impl Renderer {
 	}
 }
 
-#[cfg(test)]
-mod tests {
-	/// What was read ahead is held until a draw asks for it (the draw holds it then), and what no draw asked for is let go
-	/// at [`HOLD_FOR`] (1.5 s in tests): the cache does not drop the one, and nothing stays pinned past the first minutes.
-	#[test]
-	fn read_ahead_holds_what_no_draw_has_asked_for_and_lets_go_once_one_has() {
-		let state = std::env::temp_dir().join(format!("r-object-read-ahead-hold-{}", std::process::id()));
-		let content = state.join("content");
-		std::fs::create_dir_all(content.join("textures")).unwrap();
-		for name in ["asked", "unasked"] {
-			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[30, 90, 200, 255].repeat(16), true).unwrap()).unwrap();
-		}
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
-		let lines = ["asked", "unasked"].map(|name| format!("image Color rbxasset://textures/{name}.png")).to_vec();
-		let ahead = renderer.read_ahead(lines, 1, u64::MAX);
-		let until = |done: &dyn Fn() -> bool| {
-			let deadline = Instant::now() + Duration::from_secs(10);
-			while !done() && Instant::now() < deadline {
-				std::thread::sleep(Duration::from_millis(20));
-			}
-		};
-		until(&|| ahead.loaded.load(Ordering::Acquire) == 2);
-		// a draw asks for one: it holds it from then on, and the read-ahead lets go of it
-		let key = (super::super::content_key("rbxasset://textures/asked.png"), TextureUse::Color);
-		let drawn = renderer.textures.ready(&key).expect("read ahead").expect("loaded");
-		until(&|| ahead.asked.load(Ordering::Acquire) == 1);
-		assert_eq!((ahead.asked.load(Ordering::Acquire), ahead.never_asked.load(Ordering::Acquire)), (1, 0));
-		// the other, asked for by none, is let go at HOLD_FOR
-		until(&|| ahead.never_asked.load(Ordering::Acquire) == 1);
-		assert_eq!((ahead.asked.load(Ordering::Acquire), ahead.never_asked.load(Ordering::Acquire)), (1, 1));
-		drop(drawn);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// What an earlier window loaded is read from disk into the caches before a draw asks: the draw finds it ready.
-	/// A file not on disk is left to the window, and the byte cap stops it.
-	#[test]
-	fn read_ahead_loads_what_an_earlier_window_loaded() {
-		let state = std::env::temp_dir().join(format!("r-object-read-ahead-{}", std::process::id()));
-		let content = state.join("content");
-		std::fs::create_dir_all(content.join("textures")).unwrap();
-		for name in ["first", "second"] {
-			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[90, 160, 30, 255].repeat(16), true).unwrap()).unwrap();
-		}
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
-		let lines = |names: &[&str]| names.iter().map(|name| format!("image Color rbxasset://textures/{name}.png")).collect::<Vec<_>>();
-		let wait = |ahead: &ReadAhead, files: u64| {
-			let deadline = Instant::now() + Duration::from_secs(20);
-			while ahead.loaded.load(Ordering::Acquire) + ahead.absent.load(Ordering::Acquire) < files && !ahead.capped.load(Ordering::Acquire) && Instant::now() < deadline {
-				std::thread::sleep(Duration::from_millis(5));
-			}
-		};
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config.clone())).unwrap();
-		let mut listed = lines(&["first", "missing", "second"]);
-		// (a skin is read as its source is: one not on disk is left to the window too)
-		listed.push("skin rbxasset://missing-skin.mesh".into());
-		let ahead = renderer.read_ahead(listed, 2, u64::MAX);
-		wait(&ahead, 4);
-		assert_eq!((ahead.loaded.load(Ordering::Acquire), ahead.absent.load(Ordering::Acquire)), (2, 2));
-		for name in ["first", "second"] {
-			let key = (super::super::content_key(&format!("rbxasset://textures/{name}.png")), TextureUse::Color);
-			assert!(renderer.textures.ready(&key).is_some_and(|ready| ready.is_ok()), "{name} was not read ahead");
-		}
-		// a cap of nothing: the first file, then no more
-		let capped = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
-		let ahead = capped.read_ahead(lines(&["first", "second"]), 1, 0);
-		wait(&ahead, 2);
-		assert_eq!(ahead.loaded.load(Ordering::Acquire), 1);
-		assert!(ahead.capped.load(Ordering::Acquire));
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// A window's list holds what its draws found loaded already (by a warm-up here) beside what it loaded itself, so a
-	/// later window reads both ahead; what was loaded and no draw of the window asked for is not on it.
-	#[test]
-	fn a_window_lists_what_its_draws_found_loaded_already() {
-		let state = std::env::temp_dir().join(format!("r-object-window-loads-{}", std::process::id()));
-		let content = state.join("content");
-		std::fs::create_dir_all(content.join("textures")).unwrap();
-		for name in ["warm", "unasked", "read"] {
-			std::fs::write(content.join("textures").join(format!("{name}.png")), crate::output::encode_png(4, 4, &[60, 120, 240, 255].repeat(16), true).unwrap()).unwrap();
-		}
-		let uri = |name: &str| format!("rbxasset://textures/{name}.png");
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
-		// a warm-up loads two before the window opens; its draw asks for one of them and for one on disk only
-		for name in ["warm", "unasked"] {
-			renderer.load_whole(&uri(name), TextureUse::Color).unwrap();
-		}
-		let mut kept = ClipKept::new();
-		renderer
-			.with_window(&mut kept, |window, _| {
-				let stream = window.surface_stream().expect("a window streams");
-				for name in ["warm", "read"] {
-					let deadline = Instant::now() + Duration::from_secs(10);
-					while stream.image(window, &uri(name), TextureUse::Color).is_err() && Instant::now() < deadline {
-						std::thread::sleep(Duration::from_millis(5));
-					}
-				}
-				Ok(())
-			})
-			.unwrap();
-		let listed = renderer.window_loads(&kept);
-		let line = |name: &str| format!("image Color {}", uri(name));
-		assert!(listed.contains(&line("warm")) && listed.contains(&line("read")), "{listed:?}");
-		assert!(!listed.contains(&line("unasked")), "{listed:?}");
-		// what it loaded itself is the old list
-		assert_eq!(kept.streamed_loads(), vec![line("read")]);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// A read-ahead takes at most an eighth of the GPU's budget, and lets go of what no draw asked for past 80 % of it.
-	#[test]
-	fn a_read_ahead_is_sized_by_the_gpu() {
-		use super::super::gpu::Vram;
-		const GIB: u64 = 1 << 30;
-		// the owner's 16 GB card: the caller's 1 GiB; a 4 GB card's ~3.5 GiB budget: under half a GiB
-		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 15 * GIB, ..Default::default() })), GIB);
-		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 7 * GIB / 2, ..Default::default() })), 7 * GIB / 16);
-		// no budget known (another backend): the caller's cap
-		assert_eq!(read_ahead_cap(GIB, None), GIB);
-		assert_eq!(read_ahead_cap(GIB, Some(&Vram { usage: 0, budget: 0, ..Default::default() })), GIB);
-		assert!(!gpu_pressed(Some(&Vram { usage: 3 * GIB, budget: 4 * GIB, ..Default::default() })));
-		assert!(gpu_pressed(Some(&Vram { usage: 33 * GIB / 10, budget: 4 * GIB, ..Default::default() })));
-		assert!(!gpu_pressed(None));
-	}
-
-	/// The lines a window records are the ones read-ahead takes back.
-	#[test]
-	fn a_load_line_reads_back_as_its_key() {
-		for key in [Key::Image("rbxassetid://7".into(), TextureUse::Normal), Key::Image("rbxasset://a b.png".into(), TextureUse::Scalar), Key::Mesh("rbxassetid://9#lod=1".into()), Key::Skin("rbxassetid://11".into())] {
-			assert!(parse_load_line(&load_line(&key).unwrap()) == Some(key.clone()), "a load line did not read back");
-		}
-		assert!(load_line(&Key::Sky).is_none() && parse_load_line("sky").is_none() && parse_load_line("image Bogus x").is_none());
-	}
-
-	thread_local! {
-		/// This test thread's draws only ask, as `R_OBJECT_INLINE_LOCAL=0` has them ([`inline_local`]).
-		pub(super) static QUEUE_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-	}
-
-	/// A file on disk is read by the draw that asks for it and drawn by it, nothing queued; with the draws only asking,
-	/// it is queued for the next one, as before.
-	#[test]
-	fn a_draw_reads_a_file_on_disk_itself_and_draws_it() {
-		let state = std::env::temp_dir().join(format!("r-object-inline-{}", std::process::id()));
-		let content = state.join("content");
-		std::fs::create_dir_all(content.join("textures")).unwrap();
-		std::fs::write(content.join("textures").join("on-disk.png"), crate::output::encode_png(4, 4, &[200, 40, 10, 255].repeat(16), true).unwrap()).unwrap();
-		let config = r_object_assets::AssetConfig { offline: true, studio_content: Some(content), ..r_object_assets::AssetConfig::new(&state) };
-		for queue_only in [false, true] {
-			QUEUE_ONLY.with(|cell| cell.set(queue_only));
-			let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config.clone())).unwrap();
-			let loads = Arc::new(Loads::default());
-			let (send, receive) = mpsc::sync_channel(4);
-			assert!(loads.queue.set(send).is_ok());
-			let maps = MapStream { active: AtomicBool::new(true), loads: OnceLock::from(loads.clone()) };
-			renderer.stream = Some(loads);
-			let held = Mutex::default();
-			let pending = maps.pending(&renderer, "rbxasset://textures/on-disk.png", TextureUse::Color, &held);
-			let queued = receive.try_iter().count();
-			assert_eq!((pending, queued, held.lock().len()), if queue_only { (true, 1, 0) } else { (false, 0, 1) }, "queue only: {queue_only}");
-		}
-		QUEUE_ONLY.with(|cell| cell.set(false));
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	use super::*;
-	use crate::render::camera::CameraSpec;
-	use crate::render::resources::LoadOutcome;
-	use crate::scene::SurfaceAppearance;
-	use crate::scene::build::{ModelBuilder, PartSpec};
-	use crate::scene::environment::ViewportLighting;
-	use glam::Vec3;
-	use std::time::Duration;
-
-	#[test]
-	fn window_draws_while_a_map_loads_then_matches_a_fresh_capture() {
-		if std::env::var("R_OBJECT_STREAM_MAPS").as_deref() == Ok("0") {
-			return;
-		}
-		draw_during_load(ImageKind::Map);
-		draw_during_load(ImageKind::Pack);
-	}
-
-	#[test]
-	fn window_draws_without_a_pending_decal_then_shows_it() {
-		if std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0") && std::env::var("R_OBJECT_STREAM_DECALS").as_deref() != Ok("0") {
-			draw_during_load(ImageKind::Decal);
-		}
-	}
-
-	#[test]
-	fn window_draws_while_a_beam_image_loads() {
-		if std::env::var("R_OBJECT_STREAM_MAPS").as_deref() != Ok("0") && std::env::var("R_OBJECT_STREAM_EFFECTS").as_deref() != Ok("0") {
-			draw_during_load(ImageKind::Beam);
-		}
-	}
-
-	enum ImageKind {
-		Beam,
-		Map,
-		Pack,
-		Decal,
-	}
-
-	fn draw_during_load(kind: ImageKind) {
-		let pack = matches!(kind, ImageKind::Pack);
-		let state = std::env::temp_dir().join(format!("r-object-stream-test-{}", std::process::id()));
-		let config = r_object_assets::AssetConfig {
-			store: None,
-			offline: false,
-			studio_content: Some(state.join("no-install")),
-			..r_object_assets::AssetConfig::new(&state)
-		};
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
-		let mut model = ModelBuilder::new("Streaming");
-		model.part(&PartSpec { size: Vec3::splat(4.0), ..Default::default() });
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		// A ViewportFrame deliberately removes beams before drawing them.
-		if !matches!(kind, ImageKind::Beam) {
-			scene.in_viewport_frame(ViewportLighting {
-				ambient: Vec3::ONE,
-				light_color: Vec3::ZERO,
-				light_direction: Vec3::NEG_Y,
-				sky: None,
-			});
-		}
-		// Window playback extracts an ordinary scene. It reserves live for mutable geometry.
-		assert!(!scene.live);
-		scene.play = true;
-		let uri = "rbxassetid://7070709";
-		let pack_uri = "rbxassetid://7070710";
-		let part = Arc::make_mut(&mut scene.parts[0]);
-		match kind {
-			ImageKind::Beam => scene.beams.push(crate::scene::beams::Beam {
-				path: "Workspace.Ribbon".into(),
-				referent: rbx_dom_weak::types::Ref::none(),
-				attachment0: glam::Affine3A::from_translation(Vec3::new(-3.0, 0.0, -3.0)),
-				attachment1: glam::Affine3A::from_translation(Vec3::new(3.0, 0.0, -3.0)),
-				color: vec![(0.0, Vec3::ONE), (1.0, Vec3::ONE)],
-				transparency: vec![(0.0, 0.0, 0.0), (1.0, 0.0, 0.0)],
-				brightness: 1.0,
-				light_emission: 0.0,
-				light_influence: 0.0,
-				texture: Some(uri.to_string()),
-				texture_length: 1.0,
-				texture_mode: 0,
-				texture_speed: 0.0,
-				texture_offset: 0.0,
-				width0: 1.5,
-				width1: 1.5,
-				curve_size0: 0.0,
-				curve_size1: 0.0,
-				segments: 4,
-				face_camera: true,
-				z_offset: 0.0,
-			}),
-			ImageKind::Decal => part.decals.push(crate::scene::Decal {
-				surface: Default::default(),
-				face: 5,
-				texture: uri.into(),
-				color: Vec3::ONE,
-				transparency: 0.0,
-				z_index: 0,
-				tiling: None,
-				uv_offset: [0.0; 2],
-				uv_scale: [1.0; 2],
-			}),
-			ImageKind::Map | ImageKind::Pack => {
-				part.surface_appearance = Some(SurfaceAppearance {
-					pixelated: false,
-					color_map: Some(uri.into()),
-					normal_map: None,
-					metalness_map: None,
-					roughness_map: None,
-					texture_pack: pack.then(|| pack_uri.into()),
-					alpha_mode: 0,
-					color: Vec3::ONE,
-					emissive_mask: None,
-					emissive_strength: 0.0,
-					emissive_tint: Vec3::ONE,
-				});
-			}
-		}
-		let views = [ViewRequest {
-			width: 96,
-			height: 96,
-			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 65.0 },
-			..Default::default()
-		}];
-		let mut kept = ClipKept::live();
-		assert!(!kept.maps.active() && kept.live_gpu && !renderer.assets.config().offline);
-		let mut capture = ClipKept::live();
-		// Only the image under test should be in flight.
-		let _ = renderer.prepare_environment(&scene);
-		let _ = renderer.celestial_bodies(&scene.environment, &mut Vec::new());
-		let image = r_object_image::Image::from_rgba8(4, 4, [240, 16, 8, 255].repeat(16));
-		let color = GpuTexture::upload(&renderer.gpu, uri, &image, TextureUse::Color).unwrap();
-		let key = (uri.to_string(), TextureUse::Color);
-		// Hold the cache's one cold loader open until two frames have actually drawn. No network.
-		let (started, ready) = mpsc::channel();
-		let (release, wait) = mpsc::channel();
-		let loader = renderer.with_assets(renderer.assets.clone());
-		let load = std::thread::spawn(move || {
-			let hold = || {
-				started.send(()).unwrap();
-				// Even a regressed window must never fall through to a real download.
-				let _ = wait.recv_timeout(Duration::from_secs(10));
-			};
-			if pack {
-				// Usage 3 makes the appearance select its own colour map once the XML arrives.
-				loader.textures.insert_cached(key, color);
-				loader.packs.get_or_load_checked(&pack_uri.to_string(), &loader.assets, || {
-					hold();
-					let value = crate::render::TexturePack { usage: 3, ..Default::default() };
-					Ok(LoadOutcome { value, keep: true, offline_fallback: false })
-				}).unwrap();
-			} else {
-				loader.textures.get_or_load_checked(&key, &loader.assets, || {
-					hold();
-					Ok(LoadOutcome { value: color, keep: true, offline_fallback: false })
-				}).unwrap();
-			}
-		});
-		ready.recv().unwrap();
-		// A new scene can arrive between the last window draw and the profiler shot.
-		assert!(renderer.try_capture_interactive(&scene, views[0].clone(), &mut capture).unwrap().is_none());
-		let cold = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
-		let again = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
-		assert!(renderer.try_capture_interactive(&scene, views[0].clone(), &mut kept).unwrap().is_none());
-		renderer.render_interactive(&scene, &views, &mut capture).unwrap();
-		assert!(cold[0].rgba == again[0].rgba);
-		let loads = kept.maps.loads.get().unwrap();
-		assert_eq!(loads.pending.lock().len(), 1);
-		release.send(()).unwrap();
-		load.join().unwrap();
-		let shot = renderer.render_kept(&scene, &views, &capture).unwrap().0;
-		{
-			let mut pending = loads.pending.lock();
-			loads.done.wait_while_for(&mut pending, |keys| !keys.is_empty(), Duration::from_secs(30));
-			assert!(pending.is_empty());
-		}
-		if !pack {
-			assert_eq!(kept.streamed_images(), [uri]);
-		}
-		let resident = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
-		let (read, _) = renderer.try_capture_interactive(&scene, views[0].clone(), &mut kept).unwrap().expect("a resident view can be captured");
-		let fresh = renderer.render_kept(&scene, &views, &ClipKept::live()).unwrap().0;
-		let captured = std::thread::spawn(read).join().unwrap().unwrap();
-		assert!(captured.rgba == fresh[0].rgba, "a later frame changed the queued capture");
-		assert!(cold[0].rgba != fresh[0].rgba, "the map should change the picture");
-		assert!(shot[0].rgba == fresh[0].rgba, "synchronous capture reused the pending material");
-		assert!(resident[0].rgba == fresh[0].rgba, "completed map did not replace the pending material");
-	}
-
-	/// The world in a ViewportFrame loads beside the window's frames as the rest of the window does, and
-	/// once it is there its preparation is kept.
-	#[test]
-	fn window_draws_while_a_viewport_frames_world_loads() {
-		if ["R_OBJECT_STREAM_MAPS", "R_OBJECT_STREAM_WORLDS"].iter().any(|name| std::env::var(name).as_deref() == Ok("0")) {
-			return;
-		}
-		let state = std::env::temp_dir().join(format!("r-object-stream-world-{}", std::process::id()));
-		let config = r_object_assets::AssetConfig { store: None, offline: false, studio_content: Some(state.join("no-install")), ..r_object_assets::AssetConfig::new(&state) };
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
-		let uri = "rbxassetid://7070719";
-		let mut model = ModelBuilder::new("World");
-		model.part(&PartSpec { size: Vec3::splat(4.0), ..Default::default() });
-		let mut world = crate::scene::extract::extract(&model.into_document());
-		world.in_viewport_frame(ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Y, sky: None });
-		Arc::make_mut(&mut world.parts[0]).surface_appearance = Some(SurfaceAppearance {
-			pixelated: false,
-			color_map: Some(uri.into()),
-			normal_map: None,
-			metalness_map: None,
-			roughness_map: None,
-			texture_pack: None,
-			alpha_mode: 0,
-			color: Vec3::ONE,
-			emissive_mask: None,
-			emissive_strength: 0.0,
-			emissive_tint: Vec3::ONE,
-		});
-		let view = ViewRequest { width: 96, height: 96, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 65.0 }, ..Default::default() };
-		// Only the map under test should be in flight.
-		let _ = renderer.prepare_environment(&world);
-		let image = r_object_image::Image::from_rgba8(4, 4, [240, 16, 8, 255].repeat(16));
-		let color = GpuTexture::upload(&renderer.gpu, uri, &image, TextureUse::Color).unwrap();
-		let key = (uri.to_string(), TextureUse::Color);
-		let (started, ready) = mpsc::channel();
-		let (release, wait) = mpsc::channel();
-		let loader = renderer.with_assets(renderer.assets.clone());
-		let load = std::thread::spawn(move || {
-			loader.textures.get_or_load_checked(&key, &loader.assets, || {
-				started.send(()).unwrap();
-				wait.recv_timeout(Duration::from_secs(10)).expect("the window waited for its ViewportFrame's map");
-				Ok(LoadOutcome { value: color, keep: true, offline_fallback: false })
-			}).unwrap();
-		});
-		ready.recv().unwrap();
-		let mut kept = ClipKept::live();
-		let draw = |kept: &mut ClipKept| {
-			renderer.with_window(kept, |window, kept| {
-				let clip = window.world_clip(kept, "Board#f0".into());
-				let (mut images, stats) = window.render_viewport(&world, &view, Some(&clip))?;
-				assert_eq!(window.assets.blocked_fetch(), None, "the world asked for its map in the draw");
-				Ok((images.remove(0).rgba, stats.geometry_reused))
-			}).unwrap()
-		};
-		let cold = draw(&mut kept);
-		let again = draw(&mut kept);
-		assert!(cold.0 == again.0 && !again.1, "an incomplete preparation was kept");
-		release.send(()).unwrap();
-		load.join().unwrap();
-		{
-			let loads = kept.maps.loads.get().unwrap();
-			let mut pending = loads.pending.lock();
-			loads.done.wait_while_for(&mut pending, |keys| !keys.is_empty(), Duration::from_secs(30));
-			assert!(pending.is_empty());
-		}
-		let whole = draw(&mut kept);
-		let fresh = renderer.render_viewport(&world, &view, None).unwrap().0.remove(0).rgba;
-		assert!(whole.0 == fresh, "the loaded map did not replace the pending one");
-		assert!(cold.0 != fresh, "the map should change the picture");
-		assert!(draw(&mut kept) == (fresh, true), "a complete world was prepared again");
-	}
-
-	#[test]
-	fn a_new_draw_lookup_cannot_fetch_or_join_an_in_flight_cache_cell() {
-		let state = std::env::temp_dir().join(format!("r-object-window-guard-{}", std::process::id()));
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
-		let uri = "rbxasset://missing.mesh";
-		let assets = renderer.assets.without_fetches();
-		assert!(assets.with_offline(true).fetch(uri).is_err());
-		assert_eq!(assets.blocked_fetch(), Some(uri));
-		assert!(renderer.assets.blocked_fetch().is_none());
-
-		let window = renderer.assets.without_fetches();
-		let (release, wait) = mpsc::channel();
-		let (ready, start) = mpsc::channel();
-		let loader = renderer.with_assets(renderer.assets.clone());
-		let key = uri.to_owned();
-		let load = std::thread::spawn(move || {
-			loader.packs.get_or_load_checked(&key, &loader.assets, || {
-				ready.send(()).unwrap();
-				wait.recv_timeout(Duration::from_secs(10)).expect("window joined a blocking load");
-				Ok(LoadOutcome { value: super::super::TexturePack::default(), keep: true, offline_fallback: false })
-			}).unwrap();
-		});
-		start.recv().unwrap();
-		let lookup = || renderer.packs.get_or_load_checked(&uri.to_owned(), &window, || panic!("window started a blocking load"));
-		assert!(lookup().is_err());
-		release.send(()).unwrap();
-		load.join().unwrap();
-		assert!(window.blocked_fetch().is_some());
-		assert!(lookup().is_ok());
-	}
-
-	#[test]
-	fn a_file_on_disk_never_waits_behind_downloads() {
-		if !local_lane() {
-			return;
-		}
-		let state = std::env::temp_dir().join(format!("r-object-window-local-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let file = state.join("map.png");
-		crate::output::write_png(&file, 4, 4, &[240, 16, 8, 255].repeat(16), true).unwrap();
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
-		// More downloads than there are threads for them, all stuck.
-		let stuck: Vec<String> = (0..WORKERS + LOCAL_WORKERS + 1).map(|i| format!("rbxassetid://70080{i}")).collect();
-		let (ready, start) = mpsc::channel();
-		let gate = Arc::new(parking_lot::RwLock::new(()));
-		let closed = gate.write();
-		let holders: Vec<_> = stuck.iter().cloned().map(|uri| {
-			let (loader, ready, gate) = (renderer.with_assets(renderer.assets.clone()), ready.clone(), gate.clone());
-			std::thread::spawn(move || {
-				loader.packs.get_or_load_checked(&uri, &loader.assets, || {
-					ready.send(()).unwrap();
-					drop(gate.try_read_for(Duration::from_secs(30)));
-					Ok(LoadOutcome { value: super::super::TexturePack::default(), keep: true, offline_fallback: false })
-				}).unwrap();
-			})
-		}).collect();
-		for _ in &stuck {
-			start.recv().unwrap();
-		}
-		let loads = Arc::new(Loads::default());
-		for uri in &stuck {
-			loads.schedule(&renderer, Key::Pack(uri.clone()));
-		}
-		let uri = format!("file:///{}", file.display().to_string().replace('\\', "/"));
-		let image = Key::Image(uri, TextureUse::Color);
-		loads.schedule(&renderer, image.clone());
-		{
-			let mut pending = loads.pending.lock();
-			loads.done.wait_while_for(&mut pending, |keys| keys.contains_key(&image), Duration::from_secs(20));
-			assert!(!pending.contains_key(&image), "a local file waited behind a download");
-			assert_eq!(pending.len(), stuck.len());
-		}
-		drop(closed);
-		for holder in holders {
-			holder.join().unwrap();
-		}
-		let mut pending = loads.pending.lock();
-		loads.done.wait_while_for(&mut pending, |keys| !keys.is_empty(), Duration::from_secs(20));
-		assert!(pending.is_empty(), "the downloads' threads never took the rest");
-	}
-
-	#[test]
-	fn window_queues_local_material_files_and_shared_atlases() {
-		// (as R_OBJECT_INLINE_LOCAL=0: a draw only asks)
-		QUEUE_ONLY.with(|queue_only| queue_only.set(true));
-		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
-			return;
-		}
-		let state = std::env::temp_dir().join(format!("r-object-window-surfaces-{}", std::process::id()));
-		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
-		let loads = Arc::new(Loads::default());
-		let (send, receive) = mpsc::sync_channel(3);
-		assert!(loads.queue.set(send).is_ok());
-		let maps = MapStream { active: AtomicBool::new(true), loads: OnceLock::from(loads.clone()) };
-		renderer.stream = Some(loads);
-		let held = Mutex::default();
-		for _ in 0..2 {
-			assert!(maps.pending(&renderer, "rbxasset://missing.png", TextureUse::Color, &held));
-			assert!(maps.pack_pending(&renderer, "rbxasset://missing.xml"));
-			assert!(renderer.surface_image(super::super::SURFACE_ALBEDO).err().unwrap().is::<Pending>());
-		}
-		assert_eq!(receive.try_iter().count(), 3);
-		assert_eq!(renderer.textures.misses.load(Ordering::Relaxed), 0);
-		assert_eq!(renderer.packs.misses.load(Ordering::Relaxed), 0);
-		assert!(maps.retry_geometry());
-	}
-
-	#[test]
-	fn a_window_does_not_lock_the_detail_array_while_it_loads() {
-		if std::env::var("R_OBJECT_STREAM_SURFACES").as_deref() == Ok("0") {
-			return;
-		}
-		let state = std::env::temp_dir().join(format!("r-object-window-detail-{}", std::process::id()));
-		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
-		let loads = Arc::new(Loads::default());
-		let (send, receive) = mpsc::sync_channel(1);
-		assert!(loads.queue.set(send).is_ok());
-		renderer.stream = Some(loads.clone());
-		let (release, wait) = mpsc::channel();
-		let (ready, start) = mpsc::channel();
-		let loader = renderer.with_assets(renderer.assets.clone());
-		let load = std::thread::spawn(move || {
-			let _held = loader.detail_maps.lock();
-			ready.send(()).unwrap();
-			wait.recv_timeout(Duration::from_secs(10)).expect("window waited for the detail maps");
-		});
-		start.recv().unwrap();
-		for _ in 0..2 {
-			assert!(renderer.draw_detail_maps(&mut Vec::new()).is_none());
-		}
-		release.send(()).unwrap();
-		load.join().unwrap();
-		assert!(matches!(receive.try_recv(), Ok(Key::Detail)));
-		assert!(loads.geometry_pending.load(Ordering::Acquire));
-	}
-
-	#[test]
-	fn a_window_queues_the_sky_and_sun_without_reading_their_sources() {
-		// (as R_OBJECT_INLINE_LOCAL=0: a draw only asks)
-		QUEUE_ONLY.with(|queue_only| queue_only.set(true));
-		if std::env::var("R_OBJECT_STREAM_SKY").as_deref() == Ok("0") {
-			return;
-		}
-		let state = std::env::temp_dir().join(format!("r-object-window-sky-{}", std::process::id()));
-		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig::new(&state))).unwrap();
-		let mut scene = Scene::default();
-		scene.environment.clock_time = 12.0;
-		scene.environment.sky = Some(crate::scene::environment::Sky {
-			skybox: std::array::from_fn(|i| format!("rbxasset://missing-{i}.png")),
-			sun_texture: "rbxasset://missing-sun.png".into(),
-			moon_angular_size: 0.0,
-			..Default::default()
-		});
-		let loads = Arc::new(Loads::default());
-		let (send, receive) = mpsc::sync_channel(2);
-		assert!(loads.queue.set(send).is_ok());
-		renderer.stream = Some(loads);
-		for _ in 0..2 {
-			let maps = renderer.environment(&scene, &mut Vec::new(), &mut 0);
-			assert!(Arc::ptr_eq(&maps, &renderer.gradient_environment()));
-			let bodies = renderer.celestial_bodies(&scene.environment, &mut Vec::new());
-			assert!(bodies.sun_texture.is_none());
-		}
-		assert!(matches!(receive.try_recv(), Ok(Key::Sky)));
-		assert!(matches!(receive.try_recv(), Ok(Key::Image(uri, TextureUse::Color)) if uri.ends_with("missing-sun.png")));
-		assert_eq!(renderer.skies.misses.load(Ordering::Relaxed), 0);
-		assert_eq!(renderer.textures.misses.load(Ordering::Relaxed), 0);
-	}
-
-	#[test]
-	fn a_cold_mesh_only_queues_work_even_without_a_worker() {
-		// (as R_OBJECT_INLINE_LOCAL=0: a draw only asks)
-		QUEUE_ONLY.with(|queue_only| queue_only.set(true));
-		let state = std::env::temp_dir().join(format!("r-object-queue-test-{}", std::process::id()));
-		let config = r_object_assets::AssetConfig::new(&state);
-		let mut renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(config)).unwrap();
-		let loads = Arc::new(Loads::default());
-		let (send, receive) = mpsc::sync_channel(3);
-		assert!(loads.queue.set(send).is_ok());
-		renderer.stream = Some(loads.clone());
-		// No disk, network or worker is needed. A fourth, distinct key finds the queue full.
-		for _ in 0..2 {
-			assert!(renderer.load_mesh("rbxasset://missing.mesh").err().unwrap().is::<Pending>());
-			assert!(renderer.load_skin_source("rbxasset://missing.mesh").err().unwrap().is::<Pending>());
-			assert!(renderer.cost_mesh("rbxasset://missing.mesh", "missing").err().unwrap().is::<Pending>());
-			assert!(renderer.load_mesh("rbxasset://full.mesh").err().unwrap().is::<Pending>());
-		}
-		assert_eq!(renderer.meshes.misses.load(Ordering::Relaxed), 0);
-		assert_eq!(renderer.skins.sources.misses.load(Ordering::Relaxed), 0);
-		assert_eq!(renderer.cost_meshes.misses.load(Ordering::Relaxed), 0);
-		assert_eq!(loads.pending.lock().len(), 3);
-		assert_eq!(receive.try_iter().count(), 3);
-	}
-
-	#[test]
-	fn window_switches_meshes_while_requests_are_in_flight() {
-		check_meshes(0..3);
-	}
-
-	#[test]
-	fn window_loads_a_union_while_its_mesh_is_in_flight() {
-		check_meshes(3..4);
-	}
-
-	fn check_meshes(indices: std::ops::Range<u32>) {
-		if std::env::var("R_OBJECT_STREAM_MESHES").as_deref() == Ok("0") || std::env::var("R_OBJECT_STREAM_MAPS").as_deref() == Ok("0") {
-			return;
-		}
-		use crate::render::resources::LoadError;
-		use crate::scene::Geometry;
-
-		let state = std::env::temp_dir().join(format!("r-object-stream-mesh-{}", std::process::id()));
-		let renderer = Renderer::new(crate::render::test_gpu(), r_object_assets::Assets::new(r_object_assets::AssetConfig {
-			store: None,
-			offline: false,
-			studio_content: Some(state.join("no-install")),
-			..r_object_assets::AssetConfig::new(&state)
-		})).unwrap();
-		let mut model = ModelBuilder::new("Preview");
-		model.part(&PartSpec { size: Vec3::splat(4.0), ..Default::default() });
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		scene.in_viewport_frame(ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Y, sky: None });
-		// Window playback extracts an ordinary scene. It reserves live for mutable geometry.
-		assert!(!scene.live);
-		scene.play = true;
-		let views = [ViewRequest {
-			width: 96,
-			height: 96,
-			camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 65.0 },
-			..Default::default()
-		}];
-		let mut kept = ClipKept::live();
-		assert!(!kept.maps.active() && kept.live_gpu && !renderer.assets.config().offline);
-		renderer.render_kept(&scene, &views, &kept).unwrap();
-		for idx in indices {
-			let union = idx == 3;
-			if union && std::env::var("R_OBJECT_STREAM_UNIONS").as_deref() == Ok("0") {
-				continue;
-			}
-			let uri = format!("rbxassetid://{}", 7033001 + idx);
-			let part = Arc::make_mut(&mut scene.parts[0]);
-			part.class = "MeshPart".into();
-			part.geometry = match idx {
-				1 => Geometry::Special { mesh_type: crate::scene::extract::mesh_type::FILE_MESH, mesh: Some(uri.clone()), scale: Vec3::splat(4.0), offset: Vec3::ZERO },
-				3 => Geometry::Union { asset: Some(uri.clone()), mesh_data: None, initial_size: Vec3::ONE, use_part_color: true, fidelity: 0, smoothing: 0.0 },
-				_ => Geometry::MeshPart { mesh: uri.clone(), initial_size: Vec3::ONE, fidelity: 0 },
-			};
-			let key = if union { format!("union:{uri}") } else { format!("mesh:{uri}") };
-			let loader = renderer.with_assets(renderer.assets.clone());
-			let (ready, start) = mpsc::channel();
-			let (release, wait) = mpsc::channel();
-			let worker = std::thread::spawn(move || {
-				let value = crate::render::GpuMesh::upload(&loader.gpu, "preview", &crate::render::geometry::block());
-				let loaded = loader.meshes.get_or_load_checked(&key, &loader.assets, || {
-					ready.send(()).unwrap();
-					if wait.recv_timeout(Duration::from_secs(10)).is_err() {
-						return Err(LoadError::Cached(anyhow::anyhow!("window blocked on an uncached mesh")));
-					}
-					if idx == 2 {
-						return Err(LoadError::Cached(anyhow::anyhow!("refused")));
-					}
-					Ok(LoadOutcome { value, keep: true, offline_fallback: false })
-				});
-				assert_eq!(loaded.is_err(), idx == 2);
-			});
-			start.recv().unwrap();
-			let first = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
-			let again = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
-			assert!(first[0].rgba == again[0].rgba);
-			release.send(()).expect("window waited for the mesh");
-			worker.join().unwrap();
-			let loads = kept.maps.loads.get().unwrap();
-			let mut pending = loads.pending.lock();
-			loads.done.wait_while_for(&mut pending, |keys| !keys.is_empty(), Duration::from_secs(30));
-			assert!(pending.is_empty());
-			drop(pending);
-			let misses = renderer.meshes.misses.load(Ordering::Relaxed);
-			let complete = renderer.render_interactive(&scene, &views, &mut kept).unwrap().0;
-			let reference = renderer.render_kept(&scene, &views, &ClipKept::live()).unwrap().0;
-			assert_eq!(renderer.meshes.misses.load(Ordering::Relaxed), misses);
-			assert_eq!(first[0].rgba == reference[0].rgba, idx == 2);
-			assert!(complete[0].rgba == reference[0].rgba, "preview {idx} never settled");
-		}
-	}
-}

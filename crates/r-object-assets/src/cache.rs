@@ -2,13 +2,14 @@
 //!
 //! Disk layout: `<state_dir>/assets/<2 hex>/<32 hex>.bin` (content) and `.json` (metadata: uri,
 //! fetch time, source host, size, sniffed kind), named by the FNV-1a 128-bit hash of the canonical
-//! URI; `.refused` remembers a download the API refused (its status, until when, why). Files are written to a unique temporary name in the same directory and renamed into place,
+//! URI (a pinned version's as [`disk_key`] spells it); `.refused` remembers a download the API refused (its status, until when, why). Files are written to a unique temporary name in the same directory and renamed into place,
 //! so readers in any process see either nothing or a complete file. No secret is ever written.
 //!
 //! A cached file is never written into, only replaced by a rename. So one file may have several
 //! names (hard links: another state dir's download taken on a miss, [`crate::AssetConfig::shared`],
 //! or identical files linked by `r-object clean`), and replacing one name leaves the others as they were.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -20,12 +21,21 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Fetched, FileStamp, RefusalReason};
 
-/// FNV-1a, 128 bits, as 32 hex digits.
+/// The spelling a cached file goes by on disk, in its name's hash and its metadata: `?version=V` for a pinned version, as
+/// every cache written before the canonical URI was `&version=V` has it (and builds from then share the content store).
+fn disk_key(key: &str) -> Cow<'_, str> {
+	match key.strip_prefix("rbxassetid://").and_then(|rest| rest.split_once("&version=")) {
+		Some((id, version)) => Cow::Owned(format!("rbxassetid://{id}?version={version}")),
+		None => Cow::Borrowed(key),
+	}
+}
+
+/// FNV-1a of `key`'s [`disk_key`], 128 bits, as 32 hex digits.
 pub(crate) fn hash_key(key: &str) -> String {
 	const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
 	const PRIME: u128 = 0x0000000001000000000000000000013b;
 	let mut hash = OFFSET;
-	for b in key.as_bytes() {
+	for b in disk_key(key).as_bytes() {
 		hash ^= *b as u128;
 		hash = hash.wrapping_mul(PRIME);
 	}
@@ -44,7 +54,7 @@ pub(crate) struct Meta {
 }
 
 /// A refused download remembered on disk: its HTTP status, until when (Unix seconds) and why (none
-/// for a 404, a 406 or a CDN's refusal, nor in files written before reasons were kept).
+/// for a 404 or a CDN's refusal).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Refusal {
 	pub status: u16,
@@ -154,7 +164,7 @@ impl DiskCache {
 		if let Some(store) = &self.store {
 			let (store_bin, store_json) = files(store, &hash);
 			if let Ok(bytes) = std::fs::read(&store_bin) {
-				if meta_of(&store_json).is_some_and(|meta| meta.uri == key && meta.size == bytes.len()) {
+				if meta_of(&store_json).is_some_and(|meta| meta.uri == disk_key(key) && meta.size == bytes.len()) {
 					crate::store::touch(&store_bin);
 					crate::store::touch(&store_json);
 					// a failed link only costs the next process the same lookup
@@ -187,7 +197,7 @@ impl DiskCache {
 				continue;
 			};
 			// one its metadata disagrees with (damaged, or written into through another name) is left
-			if meta_of(&shared_json).is_some_and(|meta| meta.uri != key || meta.size != bytes.len()) {
+			if meta_of(&shared_json).is_some_and(|meta| meta.uri != disk_key(key) || meta.size != bytes.len()) {
 				continue;
 			}
 			// a failed link only costs the next process the same lookup
@@ -222,7 +232,7 @@ impl DiskCache {
 		let (bin, json) = self.paths(key);
 		write_atomic(&bin, bytes)?;
 		// (compact: nothing reads it but `read`, and every asset has one)
-		let text = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
+		let text = serde_json::to_vec(&Meta { uri: disk_key(key).into_owned(), ..meta.clone() }).map_err(std::io::Error::other)?;
 		write_atomic(&json, &text)?;
 		self.publish(&hash_key(key));
 		Ok(())
@@ -234,14 +244,14 @@ impl DiskCache {
 		let (src_bin, _) = self.paths(source_key);
 		let (bin, json) = self.paths(key);
 		link_atomic(&src_bin, &bin)?;
-		let text = serde_json::to_vec(meta).map_err(std::io::Error::other)?;
+		let text = serde_json::to_vec(&Meta { uri: disk_key(key).into_owned(), ..meta.clone() }).map_err(std::io::Error::other)?;
 		write_atomic(&json, &text)?;
 		self.publish(&hash_key(key));
 		Ok(())
 	}
 
 	/// Where a refusal of `key` is remembered: this state dir, then the content store (which every
-	/// state dir's refusals go to: a fresh one need not ask again, nor wait out a transcode being made).
+	/// state dir's refusals go to: a fresh one need not ask again).
 	fn refusal_paths(&self, key: &str) -> impl Iterator<Item = PathBuf> {
 		let hash = hash_key(key);
 		[Some(&self.dir), self.store.as_ref()].into_iter().flatten().map(move |dir| dir.join(&hash[..2]).join(format!("{hash}.refused"))).collect::<Vec<_>>().into_iter()
@@ -253,8 +263,7 @@ impl DiskCache {
 	}
 
 	/// The refusal of a download of `key`, while it is remembered (`now` in Unix seconds). An
-	/// authorisation refusal (401, 403, 409) without a reason is not (written before reasons were
-	/// kept, or a CDN's): it is asked again.
+	/// authorisation refusal (401, 403, 409) without a reason (a CDN's) is not: it is asked again.
 	pub(crate) fn read_refusal(&self, key: &str, now: u64) -> Option<Refusal> {
 		let refusal = self.newest_refusal(key)?;
 		let current = refusal.reason.is_some() || !matches!(refusal.status, 401 | 403 | 409);
@@ -272,51 +281,72 @@ impl DiskCache {
 	}
 }
 
+/// A file under a temporary name, removed unless it was renamed into place: a full drive or a refused rename leaves none behind.
+struct Temp(PathBuf);
+
+impl Drop for Temp {
+	fn drop(&mut self) {
+		if !self.0.as_os_str().is_empty() {
+			let _ = std::fs::remove_file(&self.0);
+		}
+	}
+}
+
 /// A unique temporary name next to `path` (its directory created).
-fn temp_beside(path: &Path) -> std::io::Result<PathBuf> {
+fn temp_beside(path: &Path) -> std::io::Result<Temp> {
 	let dir = path.parent().ok_or_else(|| std::io::Error::other("no parent directory"))?;
 	std::fs::create_dir_all(dir)?;
 	let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("entry");
 	let unique = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
 	let nanos = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-	Ok(dir.join(format!(".{name}.{}.{unique}.{nanos}.tmp", std::process::id())))
+	Ok(Temp(dir.join(format!(".{name}.{}.{unique}.{nanos}.tmp", std::process::id()))))
 }
 
 /// Writes `bytes` to a unique temporary file next to `path` and renames it into place. When the
-/// rename fails because another process holds or just replaced the target, an existing target
-/// counts as success (same URI, same content).
+/// rename fails because another process holds the target, one that holds `bytes` already or that another
+/// writer placed meanwhile counts as success; an older one is an error, not the new content.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+	write_atomic_with(path, |file| file.write_all(bytes))
+}
+
+fn write_atomic_with(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
+	let before = placed(path);
 	let temp = temp_beside(path)?;
-	{
-		let mut file = std::fs::File::create(&temp)?;
-		file.write_all(bytes)?;
-	}
-	place(&temp, path)
+	write(&mut std::fs::File::create(&temp.0)?)?;
+	place(temp, path, before)
 }
 
 /// Makes `path` another name of the file `source` names (a hard link; a copy where no link can be
 /// made: another volume, a file at the file system's link limit), through a temporary name and a
 /// rename as [`write_atomic`].
 pub(crate) fn link_atomic(source: &Path, path: &Path) -> std::io::Result<()> {
+	let before = placed(path);
 	let temp = temp_beside(path)?;
-	if std::fs::hard_link(source, &temp).is_err()
-		&& let Err(error) = std::fs::copy(source, &temp)
-	{
-		let _ = std::fs::remove_file(&temp);
-		return Err(error);
+	if std::fs::hard_link(source, &temp.0).is_err() {
+		std::fs::copy(source, &temp.0)?;
 	}
-	place(&temp, path)
+	place(temp, path, before)
 }
 
-/// Renames `temp` to `path` (see [`write_atomic`]).
-fn place(temp: &Path, path: &Path) -> std::io::Result<()> {
+/// Which file lies at `path`: its time and size (none: no file there).
+fn placed(path: &Path) -> Option<(SystemTime, u64)> {
+	let meta = std::fs::metadata(path).ok().filter(std::fs::Metadata::is_file)?;
+	Some((meta.modified().ok()?, meta.len()))
+}
+
+/// Renames `temp` to `path`, where `before` lay when its write began (see [`write_atomic`]).
+fn place(mut temp: Temp, path: &Path, before: Option<(SystemTime, u64)>) -> std::io::Result<()> {
 	let mut last_error = None;
 	for attempt in 0..5u32 {
-		match std::fs::rename(temp, path) {
-			Ok(()) => return Ok(()),
+		match std::fs::rename(&temp.0, path) {
+			Ok(()) => {
+				// (its name is free: nothing to remove)
+				temp.0 = PathBuf::new();
+				return Ok(());
+			}
 			Err(e) => {
-				if path.is_file() && attempt > 0 {
-					let _ = std::fs::remove_file(temp);
+				let same = || std::fs::read(path).is_ok_and(|there| std::fs::read(&temp.0).is_ok_and(|new| there == new));
+				if attempt > 0 && placed(path).is_some_and(|now| before != Some(now) || same()) {
 					return Ok(());
 				}
 				last_error = Some(e);
@@ -324,7 +354,6 @@ fn place(temp: &Path, path: &Path) -> std::io::Result<()> {
 			}
 		}
 	}
-	let _ = std::fs::remove_file(temp);
 	Err(last_error.unwrap_or_else(|| std::io::Error::other("rename failed")))
 }
 
@@ -434,10 +463,10 @@ mod tests {
 	#[test]
 	fn stamps_invalidate() {
 		let mut cache = MemoryCache::new(100);
-		let stamp = FileStamp::from_parts(Path::new(""), 3, None, None);
+		let stamp = FileStamp::of_bytes(b"old");
 		cache.insert("f", fetched(3), Some(stamp));
 		assert!(cache.get("f", Some(stamp)).is_some());
-		assert!(cache.get("f", Some(FileStamp::from_parts(Path::new(""), 4, None, None))).is_none());
+		assert!(cache.get("f", Some(FileStamp::of_bytes(b"new"))).is_none());
 	}
 
 	#[test]
@@ -465,7 +494,7 @@ mod tests {
 		let read = disk.read_refusal("rbxassetid://19", 99).unwrap();
 		assert_eq!((read.status, read.reason), (403, Some(RefusalReason::Moderated)));
 		assert!(disk.read_refusal("rbxassetid://19", 100).is_none(), "expired");
-		// files written before reasons were kept: a 404 still holds, a 403 is asked again for its reason
+		// without a reason a 404 holds and a 403 is asked again
 		write_atomic(&disk.refusal_paths("rbxassetid://404").next().unwrap(), br#"{"status":404,"until":100}"#).unwrap();
 		let read = disk.read_refusal("rbxassetid://404", 0).unwrap();
 		assert_eq!((read.status, read.reason), (404, None));
@@ -494,6 +523,71 @@ mod tests {
 		// No temporary files left behind
 		let leftovers = std::fs::read_dir(dir.join("x")).unwrap().count();
 		assert_eq!(leftovers, 1);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// A pinned version's file keeps the name and the metadata every cache made before had for it (`?version=V`), in a state dir
+	/// and in the content store that older builds share: this one's downloads are theirs, and theirs this one's.
+	#[test]
+	fn a_pinned_versions_files_keep_their_older_name() {
+		let root = std::env::temp_dir().join(format!("r-object-assets-older-name-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&root);
+		let store = root.join("store");
+		let name = "fb7f15dc6dc5ffc78acf6795df18f77f"; // hash_key("rbxassetid://88?version=3") of those builds
+		let (old_bin, old_json) = files(&store.join("assets"), name);
+		let meta = |uri: &str| Meta { uri: uri.into(), fetched_at: 1, source_host: "test".into(), size: 7, kind: "bin".into() };
+		write_atomic(&old_json, &serde_json::to_vec(&meta("rbxassetid://88?version=3")).unwrap()).unwrap();
+		write_atomic(&old_bin, b"payload").unwrap();
+		write_atomic(&files(&root.join("a/assets"), name).0.with_extension("refused"), br#"{"status":404,"until":100}"#).unwrap();
+		let key = crate::ContentId::Asset { id: 88, version: Some(3) }.canonical();
+		let disk = DiskCache::new(&root.join("a"), &[], Some(&store));
+		assert_eq!(disk.read_refusal(&key, 0).map(|refusal| refusal.status), Some(404));
+		assert_eq!(disk.read(&key).as_deref(), Some(&b"payload"[..]), "an older build's download");
+
+		let disk = DiskCache::new(&root.join("b"), &[], None);
+		disk.write(&key, b"payload", &meta(&key)).unwrap();
+		assert_eq!(disk.paths(&key), files(&root.join("b/assets"), name));
+		assert_eq!(disk.read_meta(&key).unwrap().uri, "rbxassetid://88?version=3", "what an older build looks for");
+		let _ = std::fs::remove_dir_all(&root);
+	}
+
+	/// A write that ends early (a full drive) leaves nothing in the folder, and what was there stays.
+	#[test]
+	fn a_failed_write_leaves_no_temporary_file() {
+		let dir = std::env::temp_dir().join(format!("r-object-assets-failed-write-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let path = dir.join("file.bin");
+		write_atomic(&path, b"old").unwrap();
+		let full = write_atomic_with(&path, |file| {
+			file.write_all(b"half of it")?;
+			Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+		});
+		assert_eq!(full.unwrap_err().kind(), std::io::ErrorKind::StorageFull);
+		// a link to nothing: neither the link nor the copy can be made
+		assert!(link_atomic(&dir.join("none.bin"), &path).is_err());
+		let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+		assert_eq!(left, ["file.bin"]);
+		assert_eq!(std::fs::read(&path).unwrap(), b"old");
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	/// A file another program holds open keeps its old content, and the write says so: a refresh reported the old bytes as the new ones.
+	#[cfg(windows)]
+	#[test]
+	fn a_held_file_is_not_said_to_be_replaced() {
+		use std::os::windows::fs::OpenOptionsExt;
+		let dir = std::env::temp_dir().join(format!("r-object-assets-held-{}", std::process::id()));
+		let _ = std::fs::remove_dir_all(&dir);
+		let path = dir.join("file.bin");
+		write_atomic(&path, b"old").unwrap();
+		// (FILE_SHARE_READ alone: nobody may replace or delete it)
+		let held = std::fs::File::options().read(true).share_mode(1).open(&path).unwrap();
+		assert!(write_atomic(&path, b"new").is_err());
+		write_atomic(&path, b"old").unwrap();
+		drop(held);
+		write_atomic(&path, b"new").unwrap();
+		assert_eq!(std::fs::read(&path).unwrap(), b"new");
+		assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 

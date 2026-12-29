@@ -5,6 +5,7 @@
 //! (automation/rules/sun, 2026-12-19-mxu70i24 and 2026-12-19-mxu72ucb): how far the shadow maps reach and what leaks under
 //! a plate 3 studs over a floor in the last cascade, and how wide a shadow's edge is.
 
+use super::fixture_state::{FixtureState, file_uri};
 use super::*;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use rbx_dom_weak::types::{Content, Vector3};
@@ -14,22 +15,15 @@ const SUN: Vec3 = Vec3::new(-0.862626, 0.439530, 0.250380);
 
 struct Sun {
 	renderer: Renderer,
-	state: std::path::PathBuf,
+	state: FixtureState,
 }
 
 impl Sun {
 	fn new() -> Self {
-		static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-		let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-		let state = std::env::temp_dir().join(format!("r-object-sun-shadow-test-{}-{id}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
+		let state = FixtureState::new("sun-shadow");
 		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		Self { renderer: Renderer::new(gpu, assets).expect("a renderer"), state }
-	}
-
-	fn uri(path: &std::path::Path) -> String {
-		format!("file:///{}", path.display().to_string().replace('\\', "/"))
 	}
 
 	/// The fixture's Lighting: the sun alone (no ambient or environment light).
@@ -43,9 +37,9 @@ impl Sun {
 	/// A Sky of the test's own black images with no sun or moon drawn. The sky lights nothing under
 	/// [`Sun::lit`], and the views draw a background colour.
 	fn black_sky(&self) -> crate::scene::environment::Sky {
-		let path = self.state.join("black-sky.png");
+		let path = self.state.path().join("black-sky.png");
 		crate::output::write_png(&path, 8, 8, &[0, 0, 0, 255].repeat(64), false).unwrap();
-		crate::scene::environment::Sky { skybox: std::array::from_fn(|_| Self::uri(&path)), celestial_bodies_shown: false, ..Default::default() }
+		crate::scene::environment::Sky { skybox: std::array::from_fn(|_| file_uri(&path)), celestial_bodies_shown: false, ..Default::default() }
 	}
 
 	/// The mean level (0-255) of the `side` x `side` pixels round `at` in `image` seen by `view`.
@@ -64,17 +58,10 @@ impl Sun {
 	}
 }
 
-impl Drop for Sun {
-	fn drop(&mut self) {
-		let _ = std::fs::remove_dir_all(&self.state);
-	}
-}
-
 /// A 2,000-stud floor and, when `height` is given, a 60 x 0.4 x 60 plate that far over it whose shadow
 /// falls on `target` in the band it throws beside itself (+X, across the sun), where a camera looking
-/// along +Z sees the floor past the plate; `maps` off draws it without the sun's shadow maps
-/// (`RObjectNoSunShadowMaps`: the light grid's sun alone).
-fn far_scene(target: Vec3, height: Option<f32>, maps: bool) -> Scene {
+/// along +Z sees the floor past the plate.
+fn far_scene(target: Vec3, height: Option<f32>) -> Scene {
 	let mut model = ModelBuilder::new("Far");
 	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(2000.0, 1.0, 2000.0), color: [255; 3], material: 272, ..Default::default() });
 	if let Some(height) = height {
@@ -83,20 +70,17 @@ fn far_scene(target: Vec3, height: Option<f32>, maps: bool) -> Scene {
 		let middle = target - offset + Vec3::new(offset.x / 2.0 - 30.0, 0.2, 0.0);
 		model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(middle), size: Vec3::new(60.0, 0.4, 60.0), color: [40; 3], material: 272, ..Default::default() });
 	}
-	let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
-	scene.environment.sun_shadow_maps = maps;
-	scene
+	Sun::lit(crate::scene::extract::extract(&model.into_document()))
 }
 
 /// The engine: a plate 3 studs over the floor (Δ 6.8 studs along the sun) takes 0.85 of the level a plate 30 studs up takes
 /// in the last cascade, 443 studs from the camera (the client: open floor 176 of 255, under the 30-stud plate 3, in the
 /// 3-stud plate's band 29; views far-near-*), and none 670 studs away, beyond the shadow maps' reach of 587.5 (a field of
 /// view of 70, its last sphere reaching 796 studs), where only the light grid's sun shades the floor: there the client reads
-/// the band beside the 3-stud plate as open floor (176) and the 30-stud plate's as 0.545 of it (96; views far-far-*). r-object
-/// let 0.2-0.6 of the light under such plates there and shadowed to the sphere's end. What the 30-stud plate leaves out there
-/// is the light grid's sun alone: [`the_light_grids_sun_alone_shades_the_floor_beyond_the_shadow_maps_reach_as_the_clients`].
+/// the band beside the 3-stud plate as open floor (176) and the 30-stud plate's as 0.545 of it (96; views far-far-*). What
+/// the 30-stud plate leaves out there is the light grid's sun alone:
+/// [`the_light_grids_sun_alone_shades_the_floor_beyond_the_shadow_maps_reach_as_the_clients`].
 #[test]
-#[ignore = "known failing: 443 studs out a plate 3 studs up takes all (1.0) of the display level a plate 30 studs up takes, where the client leaves 0.15 of it under the 3-stud plate (open 176, under the 30-stud plate 3, in the 3-stud plate's band 29): the last sun shadow map ends at the assumed 400 studs, short of the plate. For OBJ-SHADOW (sun shadows)"]
 fn the_suns_shadow_ends_at_its_reach_and_leaks_nothing_far_out() {
 	let sun = Sun::new();
 	let mut wrong = Vec::new();
@@ -117,7 +101,6 @@ fn the_suns_shadow_ends_at_its_reach_and_leaks_nothing_far_out() {
 /// The engine (views far-far-*, as above): 670 studs out, beyond the sun shadow maps' reach, the light grid's sun alone
 /// leaves the band beside a plate 30 studs up 0.545 of the open floor's level (96 of 176).
 #[test]
-#[ignore = "known failing: 671 studs out, beyond the sun shadow maps' reach, the light grid's sun leaves the band beside a plate 30 studs up 0.457 of the open floor's level (80 of 175), where the client leaves 0.545 (96 of 176). For OBJ-RULES (the voxel sun)"]
 fn the_light_grids_sun_alone_shades_the_floor_beyond_the_shadow_maps_reach_as_the_clients() {
 	let sun = Sun::new();
 	let far = Vec3::new(0.0, 0.0, 300.0);
@@ -125,95 +108,135 @@ fn the_light_grids_sun_alone_shades_the_floor_beyond_the_shadow_maps_reach_as_th
 	assert!((deep / open - 0.545).abs() < 0.03, "{distance:.0} studs out: open {open}, beside the plate 30 studs up {} of it; the client 0.545", deep / open);
 }
 
+/// Roblox Studio (0.751.0.7511593 on macOS, graphics quality level 21; studio-public-api voxel-sun/*, two takes that agree):
+/// how much of the light grid's sun the floor 670 studs out keeps under and beside a 60 x 0.4 x 60 plate 30 or 60 studs up,
+/// with the sun in five directions. When r-object weighted a voxel's neighbours by the sun's components to the power 1.5 and didn't
+/// round the light up to 1/255, it left 4 where the client leaves 45 under a noon sun, and 116.6 for 132.9 under a low one.
+#[test]
+fn the_light_grids_sun_shades_the_far_floor_as_the_clients_from_every_side() {
+	let sun = Sun::new();
+	let mut wrong = Vec::new();
+	// ClockTime, GeographicLatitude, the plate's height, and the client's level at each (x, z) on the floor
+	let views: [(f32, f32, f32, [[f32; 3]; 3]); 5] = [
+		(12.0, 38.0, 60.0, [[6.0, 310.0, 44.9], [24.0, 300.0, 44.9], [30.0, 260.0, 224.0]]),
+		(17.0, 38.0, 60.0, [[90.0, 330.0, 132.9], [84.0, 310.0, 128.5], [90.0, 290.0, 130.5]]),
+		(15.0, 60.0, 30.0, [[0.0, 300.0, 42.5], [30.0, 300.0, 166.7], [36.0, 280.0, 180.0]]),
+		(9.5, 10.0, 60.0, [[6.0, 290.0, 58.9], [-30.0, 300.0, 196.8], [-48.0, 310.0, 211.0]]),
+		(16.2, 23.5, 60.0, [[18.0, 280.0, 144.7], [12.0, 300.0, 148.0], [36.0, 290.0, 139.0]]),
+	];
+	for (clock, latitude, height, points) in views {
+		let (hour, tilt) = ((clock - 12.0) / 24.0 * std::f32::consts::TAU, (latitude - 23.5_f32).to_radians());
+		let towards = Vec3::new(-hour.sin() * tilt.cos(), hour.cos() * tilt.cos(), tilt.sin());
+		let mut model = ModelBuilder::new("Far");
+		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(2000.0, 1.0, 2000.0), color: [255; 3], material: 272, ..Default::default() });
+		let middle = Vec3::new(0.0, 0.2, 300.0) + towards * (height / towards.y);
+		model.part(&PartSpec { name: "Plate".into(), cframe: Affine3A::from_translation(middle), size: Vec3::new(60.0, 0.4, 60.0), color: [40; 3], material: 272, ..Default::default() });
+		let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
+		(scene.environment.clock_time, scene.environment.geographic_latitude) = (clock, latitude);
+		let view = ViewRequest { width: 804, height: 619, camera: CameraSpec::LookAt { eye: [0.0, 200.0, -340.0], target: [0.0, 0.0, 300.0], fov: 15.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		let (images, _) = sun.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+		for [x, z, client] in points {
+			let level = Sun::level(&images[0], &view, Vec3::new(x, 0.0, z), 3);
+			if (level - client).abs() > 3.0 {
+				wrong.push(format!("ClockTime {clock}, latitude {latitude}, at ({x}, {z}): {level:.1}; the client {client}"));
+			}
+		}
+	}
+	assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The floor's level at `target` from a camera `back` studs behind it and 200 up (a field of view of 70) with a plate
 /// `height` studs up beside it ([`far_scene`]; none: open floor), and the camera's distance.
 fn far_level(sun: &Sun, target: Vec3, back: f32, height: Option<f32>) -> (f32, f32) {
 	let eye = target + Vec3::new(0.0, 200.0, -back);
 	let view = ViewRequest { width: 512, height: 512, camera: CameraSpec::LookAt { eye: eye.into(), target: target.into(), fov: 70.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
-	let (images, _) = sun.renderer.render(&far_scene(target, height, true), std::slice::from_ref(&view)).unwrap();
+	let (images, _) = sun.renderer.render(&far_scene(target, height), std::slice::from_ref(&view)).unwrap();
 	// (the band beside a plate 3 studs up is 5.9 studs wide: 5 pixels here 443 studs out, 3 at 670)
 	(Sun::level(&images[0], &view, target, 1), eye.distance(target))
 }
 
-/// The engine (fixtures/sun-shadows.luau "patterns", the cascade 150 studs from the camera): a card 3
-/// studs over the floor cut into squares by its colour map's alpha shadows the floor as the same squares
-/// built from parts do: 1.5-stud squares' holes 134.5 of 153 against 135, 0.75-stud squares a mean of
-/// 84 against 95. r-object read the alpha at the shadow texels' own level, whose blur shrank the holes: 121
-/// against its parts' 132.5, and 65 against 91.5. Not measured: its card of Studio's built-in quad mesh is not recorded yet (an
-/// EditableMesh's card, which casts no shadow, can't stand in).
+/// A card cut into squares by its colour map's alpha shadows a floor as the same squares built from parts do, and both as in the client:
+/// boards of 4 x 4 and 8 x 8 squares on 6 studs, every other one open, 3 studs over the floor under the sun alone, each at three
+/// places on the third map's texels (0.2 studs), seen from 150 studs up. (whether a card, squares a side, then in shares of the open floor's level the
+/// mean of the lighter half of the squares' shadows, which are the holes', and of the darker half), read at the pixel over the middle of each.
+/// Recording: studio-automation 3d-light/lane-sun-checker, Studio 0.751, quality 21, its picture halved to this view's size. The
+/// maps worked out apart from r-object (SUN_WARP) come to within 0.010 of all eight with the card's full-size map cut at SHADOW_CUT_OPACITY;
+/// cut at 0.5 the card of 8 x 8 would be 0.070 and 0.095 too light. So the limit is 0.02 either way.
+const CHECKERBOARDS: [(bool, u32, f32, f32); 4] = [(false, 4, 0.851, 0.023), (false, 8, 0.604, 0.358), (true, 4, 0.859, 0.037), (true, 8, 0.634, 0.394)];
+
 #[test]
 fn a_cut_out_checkerboard_shadows_as_one_built_from_parts() {
+	const SIDE: f32 = 6.0;
 	let sun = Sun::new();
-	let mesh_path = sun.state.join("card.mesh");
+	let mesh_path = sun.state.path().join("card.mesh");
 	std::fs::write(&mesh_path, super::vertex_colour_tests::quad_mesh([255; 4])).unwrap();
-	let mesh = Sun::uri(&mesh_path);
-	let card = Vec3::new(0.0, 3.0, 0.0);
-	let sky = sun.black_sky();
-	// `count` x `count` squares on a 6-stud card, the opaque ones where (column + row) is even
-	let square = |count: u32, index: u32| card + Vec3::new(((index % count) as f32 + 0.5) * 6.0 / count as f32 - 3.0, 0.0, ((index / count) as f32 + 0.5) * 6.0 / count as f32 - 3.0);
-	let scene = |count: u32, alpha: bool| {
-		let mut model = ModelBuilder::new("Checker");
-		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(200.0, 1.0, 200.0), color: [200; 3], material: 272, ..Default::default() });
-		if alpha {
-			let cframe = Affine3A::from_translation(card) * Affine3A::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-			let part = model.part(&PartSpec { class: "MeshPart", name: "Card".into(), cframe, size: Vec3::new(6.0, 6.0, 0.001), material: 272, ..Default::default() });
-			model.set(part, "MeshContent", Content::from_uri(mesh.as_str()));
-			model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.05));
-		} else {
-			let side = 6.0 / count as f32;
+	let mesh = file_uri(&mesh_path);
+	// the middle of a board, and of one of its squares (the opaque ones where column + row is even)
+	let middle = |row: usize, copy: usize| Vec3::new(-45.0 + copy as f32 * 30.0 + (copy + 1) as f32 * 0.043, 3.0, -33.0 + row as f32 * 22.0 + (copy + 1) as f32 * 0.061);
+	let square = |board: Vec3, count: u32, index: u32| board + (Vec3::new((index % count) as f32 + 0.5, 0.0, (index / count) as f32 + 0.5) / count as f32 - Vec3::new(0.5, 0.0, 0.5)) * SIDE;
+	let mut model = ModelBuilder::new("Checker");
+	model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(300.0, 1.0, 300.0), color: [200; 3], material: 272, ..Default::default() });
+	for (row, (card, count, ..)) in CHECKERBOARDS.into_iter().enumerate() {
+		for board in (0..3).map(|copy| middle(row, copy)) {
+			if card {
+				let cframe = Affine3A::from_translation(board) * Affine3A::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+				let part = model.part(&PartSpec { class: "MeshPart", name: format!("Card{count}"), cframe, size: Vec3::new(SIDE, SIDE, 0.001), material: 272, ..Default::default() });
+				model.set(part, "MeshContent", Content::from_uri(mesh.as_str()));
+				model.set(part, "InitialSize", Vector3::new(4.0, 4.0, 0.05));
+				continue;
+			}
+			let side = SIDE / count as f32;
 			for index in (0..count * count).filter(|index| (index % count + index / count).is_multiple_of(2)) {
-				model.part(&PartSpec { name: "Square".into(), cframe: Affine3A::from_translation(square(count, index)), size: Vec3::new(side, 0.05, side), material: 272, ..Default::default() });
+				model.part(&PartSpec { name: "Square".into(), cframe: Affine3A::from_translation(square(board, count, index)), size: Vec3::new(side, 0.05, side), color: [200; 3], material: 272, ..Default::default() });
 			}
 		}
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		if let Some(part) = scene.parts.iter_mut().find(|part| matches!(part.geometry, crate::scene::Geometry::MeshPart { .. })) {
-			let map_path = sun.state.join(format!("checker-{count}.png"));
-			let cell = 64 / count;
-			let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [60, 140, 60, if (index % 64 / cell + index / 64 / cell).is_multiple_of(2) { 255 } else { 0 }]).collect();
-			crate::output::write_png(&map_path, 64, 64, &rgba, false).unwrap();
-			Arc::make_mut(part).surface_appearance = Some(crate::scene::SurfaceAppearance {
-				pixelated: false,
-				color_map: Some(Sun::uri(&map_path)),
-				normal_map: None,
-				metalness_map: None,
-				roughness_map: None,
-				texture_pack: None,
-				alpha_mode: 1,
-				color: Vec3::ONE,
-				emissive_mask: None,
-				emissive_strength: 1.0,
-				emissive_tint: Vec3::ONE,
-			});
-		}
-		let mut scene = Sun::lit(scene);
-		scene.environment.sky = Some(sky.clone());
-		scene
-	};
-	// straight down from 150 studs over the shadow's middle: the third cascade (texels of 0.14 studs)
-	let middle = card - SUN * (card.y / SUN.y);
-	let view = ViewRequest { width: 256, height: 256, camera: CameraSpec::LookAt { eye: [middle.x, 150.0, middle.z - 0.05], target: middle.into(), fov: 40.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
-	// the floor under each square's middle: its shadow's lighter half the holes (whichever way the card's
-	// texture runs), and the mean of all; the open floor beside the shadow
-	let read = |count: u32, alpha: bool| {
-		let (images, stats) = sun.renderer.render(&scene(count, alpha), std::slice::from_ref(&view)).unwrap();
-		assert!(stats.missing.is_empty(), "missing {:?}", stats.missing);
-		let mut levels: Vec<f32> = (0..count * count).map(|index| Sun::level(&images[0], &view, square(count, index) - SUN * (card.y / SUN.y), 1)).collect();
-		levels.sort_by(f32::total_cmp);
-		let half = levels.len() / 2;
-		let holes = levels[half..].iter().sum::<f32>() / half as f32;
-		let mean = levels.iter().sum::<f32>() / levels.len() as f32;
-		(holes, mean, Sun::level(&images[0], &view, middle + Vec3::new(0.0, 0.0, 9.0), 3))
-	};
-	for count in [4, 8] {
-		let (parts_holes, parts_mean, open) = read(count, false);
-		let (alpha_holes, alpha_mean, _) = read(count, true);
-		assert!(open - parts_mean > 0.2 * open, "{count} x {count}: the parts shadow the floor ({parts_mean} under them, {open} open)");
-		let (holes, mean) = ((alpha_holes - parts_holes) / open, (alpha_mean - parts_mean) / open);
-		assert!(holes.abs() < 0.03 && mean.abs() < 0.05, "{count} x {count} squares: the alpha checkerboard's holes {alpha_holes} and mean {alpha_mean} as the parts' {parts_holes} and {parts_mean} ({holes}, {mean} of the open floor apart)");
 	}
+	let mut scene = crate::scene::extract::extract(&model.into_document());
+	for part in scene.parts.iter_mut().filter(|part| matches!(part.geometry, crate::scene::Geometry::MeshPart { .. })) {
+		let count: u32 = if part.path.ends_with("Card4") { 4 } else { 8 };
+		let map_path = sun.state.path().join(format!("checker-{count}.png"));
+		let cell = 64 / count;
+		// (the card's texture runs towards -Z)
+		let rgba: Vec<u8> = (0..64u32 * 64).flat_map(|index| [60, 140, 60, if (index % 64 / cell + (63 - index / 64) / cell).is_multiple_of(2) { 255 } else { 0 }]).collect();
+		crate::output::write_png(&map_path, 64, 64, &rgba, false).unwrap();
+		Arc::make_mut(part).surface_appearance = Some(crate::scene::SurfaceAppearance {
+			pixelated: false,
+			color_map: Some(file_uri(&map_path)),
+			normal_map: None,
+			metalness_map: None,
+			roughness_map: None,
+			texture_pack: None,
+			alpha_mode: 1,
+			color: Vec3::ONE,
+			emissive_mask: None,
+			emissive_strength: 1.0,
+			emissive_tint: Vec3::ONE,
+		});
+	}
+	let mut scene = Sun::lit(scene);
+	scene.environment.sky = Some(sun.black_sky());
+	let view = ViewRequest { width: 1440, height: 810, camera: CameraSpec::LookAt { eye: [0.0, 150.0, -0.05], target: [0.0; 3], fov: 40.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+	let (images, stats) = sun.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+	assert!(stats.missing.is_empty(), "missing {:?}", stats.missing);
+	let shares = |(row, &(_, count, ..)): (usize, &(bool, u32, f32, f32))| {
+		let mut shares = [0.0; 2];
+		for board in (0..3).map(|copy| middle(row, copy)) {
+			let shadow = |at: Vec3| at - SUN * (at.y / SUN.y);
+			let open = Sun::level(&images[0], &view, shadow(board) + Vec3::Z * 9.0, 3);
+			let mut levels: Vec<f32> = (0..count * count).map(|index| Sun::level(&images[0], &view, shadow(square(board, count, index)), 1) / open).collect();
+			levels.sort_by(|a, b| b.total_cmp(a));
+			for (share, half) in shares.iter_mut().zip(levels.chunks(levels.len() / 2)) {
+				*share += half.iter().sum::<f32>() / half.len() as f32 / 3.0;
+			}
+		}
+		shares
+	};
+	let found: Vec<[f32; 2]> = CHECKERBOARDS.iter().enumerate().map(shares).collect();
+	let near = CHECKERBOARDS.iter().zip(&found).all(|(&(_, _, holes, squares), found)| (found[0] - holes).abs() <= 0.02 && (found[1] - squares).abs() <= 0.02);
+	assert!(near, "the holes' and the squares' shares of the open floor's level: {found:.3?}, in the client {CHECKERBOARDS:.3?}");
 }
 
-/// A map's blur widens with ShadowSoftness and stops at the filter's widest, as the client's edges do: the 10-90 % width
+/// A map's blur widens with ShadowSoftness and stops at SUN_BLUR_MOST's steps, as the client's edges do: the 10-90 % width
 /// of the edge of a 20-stud plate's shadow, the plate 3 studs up, seen straight down from 40 studs, is 0.45, 0.60, 0.825 and
 /// 0.85 studs at ShadowSoftness 0.1, 0.2, 0.4 and 0.8 in the client (views edge-soft-*).
 #[test]
@@ -239,7 +262,7 @@ fn the_blur_widens_past_softness_0_2_as_studios_edges_do() {
 	assert!(widths.iter().all(|&(_, ours, client)| (ours - client).abs() <= 0.1), "the edge's 10-90 % width by ShadowSoftness (softness, ours, the client's): {widths:?}");
 }
 
-/// The client draws the sun's first map one sample a texel along the world's Z here (SUN_FIRST_SQUARE), so a shadow's edge steps
+/// The client draws the sun's first map one sample a texel along the world's Z here (SUN_SQUARE), so a shadow's edge steps
 /// over the floor as that grid's texels fall: 6 x 0.2 x 6 plates 6 studs over a floor, turned 0, 30 and 45 degrees, ClockTime
 /// 14.5, Brightness 2, the sun alone. (turn, x, z, the client's level) at 1/4, 1/2 and 3/4 along each edge of the shadow, 0.1
 /// studs inside and outside where the geometry puts it, the mean of 3 x 3 pixels; the points were set by that rule alone.
@@ -311,33 +334,40 @@ fn a_low_suns_shadow_edges_lie_where_the_clients_turned_map_puts_them() {
 	assert!(common.abs() <= 8.0 && spread <= 4.3, "{spread:.2} levels off the client's on average beside the {common:.2} they share: {off:.1?}");
 }
 
-/// How much sunlight the client's far shadow maps let through behind a caster (SUN_LEAK), in the second, third and fourth: twelve
-/// black plates at Transparency 0.5, which cast a full shadow, float 0.2 to 5 times `reach` studs in front of a white floor
-/// along the sunlight, and the camera looks along it, so the middle of each shadow shows through its own plate. (the
-/// camera's distance, the plates' side, `reach`, the client's level at each plate by its distance, the mean of 3 x 3
-/// pixels), ClockTime 14.5, the sun alone. Recording: studio-automation obj-board/side/shadow-leak, leak-c1, -c2 and -c3. With the
-/// leak growing with the cascade's radius alone up to 3.6 studs r-object was 22.7 levels off on average and 71.8 at most.
-const LEAK_VIEWS: [(f32, f32, f32, [f32; 12]); 3] = [
-	(62.0, 4.0, 1.0, [107.4, 89.3, 69.7, 48.6, 30.3, 10.3, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
-	(160.0, 9.0, 2.5, [107.8, 86.1, 63.4, 41.2, 22.4, 2.2, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]),
-	(420.0, 18.0, 4.0, [121.7, 116.8, 109.6, 100.9, 90.9, 77.4, 63.8, 47.2, 29.7, 6.7, 3.4, 3.6]),
+/// How much sunlight the client's shadow maps let through behind a caster (shadow.wgsl SUN_LEAK): twelve black plates at Transparency 0.5,
+/// which cast a full shadow, float 0.2 to 5 times `reach` studs in front of a white floor along the sunlight, and the camera looks along
+/// it, so the middle of each shadow shows through its own plate. (the camera's distance, its field of view, the plates' side, `reach`, the
+/// client's level at each plate by its distance, the mean of 3 x 3 pixels; NAN where the shadow falls beside its plate), ClockTime
+/// 14.5, the sun alone. Recording: studio-automation obj-board/side/shadow-leak, leak-c0, -c0-fov70, -c1, -c2, -c3-fov20 and -c3.
+const LEAK_VIEWS: [(f32, f32, f32, f32, [f32; 12]); 6] = [
+	(20.0, 50.0, 2.4, 0.45, [112.2, 102.4, 90.6, 76.9, 64.0, 47.1, 28.9, 12.0, 1.0, 1.0, 1.0, 1.0]),
+	(16.0, 70.0, 2.4, 0.6, [111.4, 99.2, 84.8, 69.7, 56.7, 39.3, 20.4, 2.9, 1.0, 1.0, 1.0, f32::NAN]),
+	(62.0, 50.0, 4.0, 1.0, [107.4, 89.3, 69.7, 48.6, 30.3, 10.3, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]),
+	(160.0, 50.0, 9.0, 2.5, [107.8, 86.1, 63.4, 41.2, 22.4, 2.2, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0]),
+	(420.0, 20.0, 18.0, 3.5, [121.0, 114.4, 106.1, 96.9, 85.3, 70.2, 54.8, 38.0, 22.7, 3.7, 3.4, 3.4]),
+	(420.0, 50.0, 18.0, 4.0, [121.7, 116.8, 109.6, 100.9, 90.9, 77.4, 63.8, 47.2, 29.7, 6.7, 3.4, 3.6]),
 ];
 
-/// LEAK_VIEWS' second and third maps (leak-c1 and -c2); the last map's: [`the_last_map_lets_through_as_much_light_behind_a_plate_as_the_clients`].
+/// LEAK_VIEWS' first map, at two fields of view (leak-c0 and -c0-fov70).
 #[test]
-fn the_far_maps_let_through_as_much_light_behind_a_plate_as_the_clients() {
+fn the_first_map_lets_through_as_much_light_behind_a_plate_as_the_clients() {
 	leak_plates_match(&LEAK_VIEWS[..2]);
 }
 
-/// LEAK_VIEWS' last map (leak-c3, the camera 420 studs from the plates).
+/// LEAK_VIEWS' second and third maps (leak-c1 and -c2).
 #[test]
-#[ignore = "known failing: the last sun shadow map ends at the assumed 400 studs, so these plates 420 studs out lie past it and only the light grid's sun shades them, 8 of the 12 by 6.8 to 29.2 levels darker than the client's (Studio's last map reaches them). For OBJ-SHADOW (sun shadows)"]
+fn the_far_maps_let_through_as_much_light_behind_a_plate_as_the_clients() {
+	leak_plates_match(&LEAK_VIEWS[2..4]);
+}
+
+/// LEAK_VIEWS' last map (leak-c3-fov20 and -c3, the camera 420 studs from the plates).
+#[test]
 fn the_last_map_lets_through_as_much_light_behind_a_plate_as_the_clients() {
-	leak_plates_match(&LEAK_VIEWS[2..]);
+	leak_plates_match(&LEAK_VIEWS[4..]);
 }
 
 /// Draws `views`' plates (LEAK_VIEWS) and holds them to the client's levels: at most 1.5 off on average, none over 5.
-fn leak_plates_match(views: &[(f32, f32, f32, [f32; 12])]) {
+fn leak_plates_match(views: &[(f32, f32, f32, f32, [f32; 12])]) {
 	const STEPS: [f32; 12] = [0.2, 0.35, 0.5, 0.65, 0.8, 1.0, 1.2, 1.45, 1.75, 2.2, 3.0, 5.0];
 	// near and far plates side by side
 	const ORDER: [usize; 12] = [0, 6, 1, 7, 2, 8, 3, 9, 4, 10, 5, 11];
@@ -347,7 +377,7 @@ fn leak_plates_match(views: &[(f32, f32, f32, [f32; 12])]) {
 	let flat = Vec3::new(sun.x, 0.0, sun.z).normalize();
 	let across = Vec3::new(flat.z, 0.0, -flat.x);
 	let mut off = Vec::new();
-	for &(distance, side, reach, client) in views {
+	for &(distance, fov, side, reach, client) in views {
 		let mut model = ModelBuilder::new("Leak");
 		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(2000.0, 1.0, 2000.0), color: [255; 3], material: 272, ..Default::default() });
 		let spots: Vec<Vec3> = (0..12).map(|spot| across * ((spot % 4) as f32 - 1.5) * 1.5 * side + flat * ((spot / 4) as f32 - 1.0) * 1.5 * side / sun.y).collect();
@@ -358,11 +388,60 @@ fn leak_plates_match(views: &[(f32, f32, f32, [f32; 12])]) {
 		}
 		let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
 		scene.environment.clock_time = 14.5;
-		let view = ViewRequest { width: 640, height: 360, camera: CameraSpec::LookAt { eye: (sun * distance).into(), target: [0.0; 3], fov: 50.0 }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		let view = ViewRequest { width: 640, height: 360, camera: CameraSpec::LookAt { eye: (sun * distance).into(), target: [0.0; 3], fov }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
 		let (images, _) = renderer.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
-		off.extend(spots.iter().zip(ORDER).map(|(&spot, step)| (distance, STEPS[step] * reach, Sun::level(&images[0], &view, spot, 3) - client[step])));
+		off.extend(spots.iter().zip(ORDER).filter(|&(_, step)| !client[step].is_nan()).map(|(&spot, step)| (distance, STEPS[step] * reach, Sun::level(&images[0], &view, spot, 3) - client[step])));
 	}
 	let mean = off.iter().map(|plate| plate.2.abs()).sum::<f32>() / off.len() as f32;
 	let worst: Vec<_> = off.iter().filter(|plate| plate.2.abs() > 5.0).collect();
-	assert!(off.len() == 12 * views.len() && mean <= 1.5 && worst.is_empty(), "{mean:.2} levels off the client's on average; over 5 (camera's distance, plate's distance, levels): {worst:?}");
+	let plates = views.iter().flat_map(|view| view.4).filter(|level| !level.is_nan()).count();
+	assert!(off.len() == plates && mean <= 1.5 && worst.is_empty(), "{mean:.2} levels off the client's on average; over 5 (camera's distance, plate's distance, levels): {worst:?}; all: {off:.2?}");
+}
+
+/// The client's far shadow maps take one sample a texel, their texels' lines through the world's origin, so the shadow of a
+/// checkerboard of 1.5-stud squares (4 x 4 of them, 0.05 studs thick, 3 studs over a floor; twice as large in the last map) falls
+/// in steps that show each map's texels and their blur. (the camera's height straight over the shadow, its field of view, the
+/// squares' scale, ShadowSoftness, the client's levels), the mean of 3 x 3 pixels every half stud from -2.75 to 2.75 across the
+/// first row of squares, then down the first column, in the second, third and last maps, the sun alone. Recording:
+/// studio-public-api sun-maps/check-d60-n4, -d150-n4 and -d300-n4 (Studio 0.751 for macOS, quality 21, 1608 x 1238). With
+/// 131.25 and 562.5 studs over 1,280 and 2,560 texels, squares 4/3 as wide as the spheres, r-object was 2.8 to 5.3 levels off on
+/// average in the views from 150 and 300 studs; it is 1.2 at most now.
+#[test]
+fn a_checkerboards_shadow_falls_on_the_clients_far_maps_texels() {
+	const VIEWS: [(f32, f32, f32, f32, [f32; 24]); 6] = [
+		(60.0, 25.0, 1.0, 0.0, [0.0, 0.0, 0.0, 131.7, 139.0, 137.7, 0.0, 0.0, 0.0, 138.7, 139.0, 139.0, 0.0, 0.0, 0.0, 139.1, 139.1, 139.1, 0.0, 0.0, 0.0, 139.2, 139.1, 139.3]),
+		(60.0, 25.0, 1.0, 0.2, [0.0, 0.0, 9.7, 107.4, 134.2, 98.3, 0.3, 0.0, 11.8, 109.1, 137.1, 139.0, 0.0, 0.0, 0.0, 125.1, 136.8, 125.4, 0.0, 0.0, 0.0, 124.1, 136.3, 136.6]),
+		(150.0, 15.0, 1.0, 0.0, [1.0, 1.0, 1.0, 100.2, 138.4, 121.9, 2.8, 1.0, 25.6, 125.8, 139.0, 139.2, 1.0, 1.0, 1.0, 130.9, 137.3, 135.9, 1.0, 1.0, 1.0, 127.2, 138.9, 138.4]),
+		(150.0, 15.0, 1.0, 0.2, [17.6, 1.0, 40.4, 99.9, 121.2, 91.0, 27.2, 1.0, 48.1, 106.3, 133.9, 139.1, 30.2, 1.0, 39.6, 112.9, 124.7, 104.0, 16.0, 1.0, 26.7, 111.4, 128.7, 125.0]),
+		(300.0, 10.0, 2.0, 0.0, [42.1, 8.2, 48.7, 132.3, 138.0, 105.7, 20.7, 7.9, 32.3, 130.0, 139.0, 139.2, 13.1, 8.2, 109.3, 109.2, 109.3, 129.7, 18.1, 8.3, 109.3, 109.3, 109.2, 139.8]),
+		(300.0, 10.0, 2.0, 0.2, [51.9, 26.9, 67.0, 116.7, 128.6, 95.2, 43.2, 26.3, 60.9, 114.3, 137.8, 139.2, 49.3, 26.9, 109.3, 109.2, 109.3, 110.1, 40.0, 24.9, 109.3, 109.3, 109.2, 138.6]),
+	];
+	let sun = Sun::new();
+	let middle = -SUN * (3.0 / SUN.y);
+	let mut off = Vec::new();
+	for (height, fov, scale, softness, client) in VIEWS {
+		let mut model = ModelBuilder::new("Checker");
+		model.part(&PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(200.0 * scale, 1.0, 200.0 * scale), color: [200; 3], material: 272, ..Default::default() });
+		for index in (0..16).filter(|index| (index % 4 + index / 4) % 2 == 0) {
+			let at = Vec3::new(((index % 4) as f32 * 1.5 - 2.25) * scale, 3.0, ((index / 4) as f32 * 1.5 - 2.25) * scale);
+			model.part(&PartSpec { name: "Square".into(), cframe: Affine3A::from_translation(at), size: Vec3::new(1.5 * scale, 0.05, 1.5 * scale), material: 272, ..Default::default() });
+		}
+		let mut scene = Sun::lit(crate::scene::extract::extract(&model.into_document()));
+		scene.environment.shadow_softness = softness;
+		let view = ViewRequest { width: 1608, height: 1238, camera: CameraSpec::LookAt { eye: [middle.x, height, middle.z - 0.05], target: [middle.x, 0.0, middle.z], fov }, background: Background::Color([0.0, 0.0, 1.0]), bloom: false, ..Default::default() };
+		let (images, _) = sun.renderer.render(&scene, std::slice::from_ref(&view)).unwrap();
+		off.extend(client.iter().enumerate().map(|(index, client)| {
+			let along = -2.75 + 0.5 * (index % 12) as f32;
+			let (x, z) = if index < 12 { (along, -2.25) } else { (-2.25, along) };
+			let at = Vec3::new(middle.x + x * scale, 0.0, middle.z + z * scale);
+			(height, softness, index, Sun::level(&images[0], &view, at, 3) - client)
+		}));
+	}
+	// (blurs that ignored ShadowSoftness are 7 to 16 levels off at one of the two)
+	for view in off.chunks(24) {
+		let (height, softness, ..) = view[0];
+		let mean = view.iter().map(|point| point.3.abs()).sum::<f32>() / 24.0;
+		let worst: Vec<_> = view.iter().filter(|point| point.3.abs() > 7.0).collect();
+		assert!(mean <= if softness > 0.0 { 2.0 } else { 1.2 } && worst.is_empty(), "{height} studs up at ShadowSoftness {softness}: {mean:.2} levels off the client's on average; over 7 (camera's height, softness, point, levels): {worst:?}");
+	}
 }

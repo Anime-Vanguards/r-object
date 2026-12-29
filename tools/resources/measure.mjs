@@ -238,13 +238,15 @@ async function main() {
 	const run = { suite: suiteName, platform: saved?.platform || platform, commit, date, where: saved?.where || where(args, cpus), cpus: saved?.cpus || cpus || os.availableParallelism(), workloads: {} };
 	for (const [id, runs] of results) run.workloads[id] = { metrics: summarize(runs).metrics, runs: runs.map(({ metrics, exitCode, folders, perProcess, leftRunningNames }) => ({ metrics, exitCode, folders, perProcess, leftRunningNames })) };
 
+	// a run file is held to the baseline of the platform that made it, whichever machine checks it
+	const measuredOn = run.platform;
 	const compare = args.compare || "baseline";
 	let against = "nothing (--compare none)";
 	let bases = {};
 	const overrides = readBaseline(BASELINE).tolerances || {};
 	if (compare === "baseline") {
-		bases = readBaseline(BASELINE).platforms?.[platform] || {};
-		against = `the ${platform} baseline in tools/resources/baseline.json`;
+		bases = readBaseline(BASELINE).platforms?.[measuredOn] || {};
+		against = `the ${measuredOn} baseline in tools/resources/baseline.json`;
 	} else if (compare !== "none") {
 		const other = JSON.parse(fs.readFileSync(compare, "utf8"));
 		for (const [id, entry] of Object.entries(other.workloads || {})) bases[id] = { metrics: entry.metrics };
@@ -256,11 +258,11 @@ async function main() {
 		const rows = check(result, bases[id], overrides);
 		checked.push({ workload: byId.get(id), rows, result, verdict: verdict(rows, result) });
 	}
-	const report = { suite: suiteName, platform, against, checked };
+	const report = { suite: suiteName, platform: measuredOn, against, checked };
 	console.log(text(report));
 	if (args.summary) fs.appendFileSync(args.summary, markdown(report));
 	if (args.out) fs.writeFileSync(args.out, `${JSON.stringify(run, null, "\t")}\n`);
-	if (args.history) fs.appendFileSync(args.history, `${JSON.stringify({ suite: suiteName, platform, commit, date, where: run.where, workloads: Object.fromEntries(Object.entries(run.workloads).map(([id, entry]) => [id, entry.metrics])) })}\n`);
+	if (args.history) fs.appendFileSync(args.history, `${JSON.stringify({ suite: suiteName, platform: measuredOn, commit, date, where: run.where, workloads: Object.fromEntries(Object.entries(run.workloads).map(([id, entry]) => [id, entry.metrics])) })}\n`);
 
 	if (args["write-baseline"]) {
 		const entries = {};
@@ -272,8 +274,8 @@ async function main() {
 			entries[id] = entryFrom(runs, { commit, date: date.slice(0, 10), where: run.where });
 			for (const noisy of tooNoisy(entries[id], overrides)) console.error(`${id}: ${noisy.key} varied ${noisy.spread}x between runs, more than its budget allows (${noisy.ratio}x): it may flake`);
 		}
-		writeBaseline(BASELINE, platform, entries);
-		console.log(`baseline.json: ${Object.keys(entries).length} workloads recorded for ${platform} (${repeat} runs each)`);
+		writeBaseline(BASELINE, measuredOn, entries);
+		console.log(`baseline.json: ${Object.keys(entries).length} workloads recorded for ${measuredOn} (${repeat} runs each)`);
 	}
 	if (!args.keep && !saved) fs.rmSync(work, REMOVE_WORK);
 	else if (!saved) console.error(`kept the run's folders in ${work}`);

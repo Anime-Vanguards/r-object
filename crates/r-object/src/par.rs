@@ -17,13 +17,16 @@ thread_local! {
 /// The emitters a clip's thread plays and simulates itself: an attack's 500, some 3,000 particles, took
 /// 0.4 ms a frame on the pool's eight threads and no longer on the frame's own, the clip 0.55 core-seconds
 /// less of its 5.2.
-pub(crate) const CLIP_EMITTERS: usize = 2048;
+#[doc(hidden)]
+pub const CLIP_EMITTERS: usize = 2048;
 
 /// Marks the calling thread as one of a clip's until dropped.
-pub(crate) struct ClipThread(bool);
+#[doc(hidden)]
+pub struct ClipThread(bool);
 
 impl ClipThread {
-	pub(crate) fn enter() -> Self {
+	#[doc(hidden)]
+	pub fn enter() -> Self {
 		ClipThread(CLIP.replace(true))
 	}
 }
@@ -35,13 +38,31 @@ impl Drop for ClipThread {
 }
 
 /// Whether a loop of `items` goes to rayon's threads: from a clip's thread only when it has `least` or more.
-pub(crate) fn spread(items: usize, least: usize) -> bool {
+#[doc(hidden)]
+pub fn spread(items: usize, least: usize) -> bool {
 	items >= least || !CLIP.get()
+}
+
+/// Runs `work` on a thread of its own and waits for it (an error: it panicked): for work that may not run on the caller's
+/// pool, whose queued work a waiting worker takes on. A browser build has the one thread, and no pool to take work from.
+#[doc(hidden)]
+pub fn apart<T: Send>(work: impl FnOnce() -> T + Send) -> std::thread::Result<T> {
+	if cfg!(target_arch = "wasm32") {
+		return Ok(work());
+	}
+	std::thread::scope(|scope| scope.spawn(work).join())
 }
 
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn work_apart_runs_on_its_own_thread_and_its_panic_is_an_error() {
+		let here = std::thread::current().id();
+		assert_ne!(apart(|| std::thread::current().id()).unwrap(), here);
+		assert!(apart(|| -> u32 { std::panic::resume_unwind(Box::new("no")) }).is_err());
+	}
 
 	#[test]
 	fn a_clips_thread_keeps_short_loops() {

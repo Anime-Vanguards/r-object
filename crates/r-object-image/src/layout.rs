@@ -1,26 +1,41 @@
-//! Texture dimension helpers shared by the containers.
+//! The size an image may claim, and texture dimension helpers shared by the containers.
 
 use crate::{Container, ImageError, PixelFormat};
 
-/// Largest accepted width / height / depth / layer count.
-pub(crate) const MAX_DIMENSION: u32 = 1 << 16;
+/// The one limit on what an image claims, by its largest side ([`crate::Origin::largest_side`]): every container is held
+/// to it before memory is taken for its texels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limit {
+	pub(crate) side: u32,
+}
 
-/// Largest accepted texel count of level 0 over all layers and slices (4 GiB as RGBA8).
-pub(crate) const MAX_TEXELS: u64 = 1 << 30;
+impl Limit {
+	/// Texels of level 0 over all its layers and slices: a square image's of that side.
+	fn texels(self) -> u64 {
+		u64::from(self.side) * u64::from(self.side)
+	}
 
-pub(crate) fn check_dimensions(container: Container, width: u32, height: u32, depth: u32, layers: u32) -> Result<(), ImageError> {
-	let too_large = |detail: String| Err(ImageError::Unsupported { container, detail });
-	if width == 0 || height == 0 || depth == 0 || layers == 0 {
-		return Err(ImageError::Corrupt { container, detail: format!("size {width}x{height}x{depth}, {layers} layers") });
+	/// Memory a decoder may take: 8 bytes for each of those texels, what 16 bits a channel need, or a GIF's canvas beside
+	/// its frame.
+	pub(crate) fn bytes(self) -> u64 {
+		self.texels() * 8
 	}
-	if width > MAX_DIMENSION || height > MAX_DIMENSION || depth > MAX_DIMENSION || layers > MAX_DIMENSION {
-		return too_large(format!("too large: {width}x{height}x{depth}, {layers} layers"));
+
+	pub(crate) fn check(self, container: Container, width: u32, height: u32, depth: u32, layers: u32) -> Result<(), ImageError> {
+		if width == 0 || height == 0 || depth == 0 || layers == 0 {
+			return Err(ImageError::Corrupt { container, detail: format!("size {width}x{height}x{depth}, {layers} layers") });
+		}
+		let side = self.side;
+		let claimed = if depth == 1 && layers == 1 { format!("{width}x{height}") } else { format!("{width}x{height}x{depth}, {layers} layers") };
+		if width > side || height > side || depth > side || layers > side {
+			return Err(ImageError::Unsupported { container, detail: format!("too large: {claimed}, at most {side} a side") });
+		}
+		// (each 2^14 at most: no overflow)
+		if u64::from(width) * u64::from(height) * u64::from(depth) * u64::from(layers) > self.texels() {
+			return Err(ImageError::Unsupported { container, detail: format!("too large: {claimed}, at most the texels of {side}x{side}") });
+		}
+		Ok(())
 	}
-	let texels = width as u64 * height as u64 * depth as u64 * layers as u64;
-	if texels > MAX_TEXELS {
-		return too_large(format!("too large: {texels} texels"));
-	}
-	Ok(())
 }
 
 /// Number of levels in a full mip chain down to 1x1x1.
@@ -42,6 +57,19 @@ pub(crate) fn block_surface_bytes(format: PixelFormat, width: u32, height: u32) 
 	blocks.checked_mul(block)
 }
 
+/// Bytes of the whole mip chain as RGBA8, over all layers: a level is counted as its blocks where those are more (4 x 4
+/// texels at the least). `u64::MAX` where that is past counting.
+pub(crate) fn chain_bytes(format: PixelFormat, width: u32, height: u32, depth: u32, layers: u32) -> u64 {
+	(0..full_chain_len(width, height, depth))
+		.map(|level| {
+			let (w, h, d) = level_dims(width, height, depth, level);
+			let texels = u64::from(w) * u64::from(h) * 4;
+			let blocks = format.block_bytes().map_or(0, |block| u64::from(w.div_ceil(4)) * u64::from(h.div_ceil(4)) * block as u64);
+			texels.max(blocks).saturating_mul(u64::from(d)).saturating_mul(u64::from(layers))
+		})
+		.fold(0, u64::saturating_add)
+}
+
 /// Bytes of one 2D surface in `format` (blocks or RGBA8).
 pub(crate) fn surface_bytes(format: PixelFormat, width: u32, height: u32) -> Option<usize> {
 	match format {
@@ -53,6 +81,19 @@ pub(crate) fn surface_bytes(format: PixelFormat, width: u32, height: u32) -> Opt
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_limit_is_a_side_and_the_texels_of_its_square() {
+		let limit = Limit { side: 16_384 };
+		let error = |width, height, depth, layers| limit.check(Container::Dds, width, height, depth, layers).unwrap_err().to_string();
+		assert!(limit.check(Container::Dds, 16_384, 16_384, 1, 1).is_ok());
+		assert!(limit.check(Container::Dds, 4096, 4096, 1, 6).is_ok(), "a cube map");
+		assert_eq!(error(16_385, 1, 1, 1), "unsupported Dds image: too large: 16385x1, at most 16384 a side");
+		assert_eq!(error(1, 1, 1, 16_385), "unsupported Dds image: too large: 1x1x1, 16385 layers, at most 16384 a side");
+		assert_eq!(error(8192, 8192, 1, 6), "unsupported Dds image: too large: 8192x8192x1, 6 layers, at most the texels of 16384x16384");
+		assert_eq!(error(16_384, 16_384, 16_384, 16_384), "unsupported Dds image: too large: 16384x16384x16384, 16384 layers, at most the texels of 16384x16384");
+		assert_eq!(error(0, 4, 1, 1), "corrupt Dds image: size 0x4x1, 1 layers");
+	}
 
 	#[test]
 	fn chains() {

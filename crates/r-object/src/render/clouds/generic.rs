@@ -1,7 +1,7 @@
 //! Terrain Clouds' figures (clouds.wgsl) and the sun's dimming near the camera: a plain single-scattering march
 //! fitted to Studio's pictures (docs/rendering.md "Clouds").
 
-use super::{CpuVolume, Tuning, cpu_volumes, threshold, tuned};
+use super::{CpuVolume, CpuVolumes, Tuning, threshold, tuned};
 use crate::scene::environment::Clouds;
 
 /// The march's figures (clouds.wgsl), fitted together to the scene board's Studio recordings of Cover 0.6, 0.7 and 0.9 at
@@ -57,11 +57,11 @@ fn field(volumes: &(CpuVolume, CpuVolume), p: glam::Vec3, tuning: &Tuning) -> f3
 /// to the camera's place, by Beer-Lambert as the sky's march dims its own light, the light keeping at
 /// least [`FLOOR`] of itself; 0 without clouds or volumes. It dims only what is near the camera
 /// (shadow.wgsl `cloud_sun`).
-pub fn sun_cover(assets: &r_object_assets::Assets, camera: glam::Vec3, towards: glam::Vec3, clouds: Option<&Clouds>) -> f32 {
+pub fn sun_cover(volumes: &CpuVolumes, assets: &r_object_assets::Assets, camera: glam::Vec3, towards: glam::Vec3, clouds: Option<&Clouds>) -> f32 {
 	let (Some(clouds), Some(towards)) = (clouds, towards.try_normalize()) else {
 		return 0.0;
 	};
-	let Some(volumes) = cpu_volumes(assets) else {
+	let Some(volumes) = volumes.get(assets) else {
 		return 0.0;
 	};
 	let tuning = tuned();

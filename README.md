@@ -1,5 +1,10 @@
 # r-object — Offline Renderer for Roblox 3D Objects
 
+> [!IMPORTANT]
+> **Want to discuss R3 (r-object, r-engine and r-interface) or talk to the maintainers?**
+> 1. Join the [Roblox OSS Community server on Discord](https://discord.gg/W9MGtuwdcG).
+> 2. Write in the [r-object * r-engine * r-interface project thread](https://discord.com/channels/385151591524597761/1568358295247388672).
+
 `r-object` renders Roblox 3D assets offline without opening Roblox Studio or launching a client. It accepts `.rbxm` / `.rbxmx` models, `.rbxl` / `.rbxlx` places, [`.rbx` archives](docs/archives.md) of either, Roblox asset IDs, live exports from an open Studio window, and `.luau` scripts.
 
 Output targets Roblox Studio at maximum graphics quality (quality level 21, `Future` lighting), calibrated against captures taken in Roblox Studio on a capture place that `r-object studio open` launches ([docs/parity.md](docs/parity.md)). A background render service keeps the GPU device, pipelines, meshes, textures, and parsed models warm in memory so many processes can render in parallel.
@@ -91,6 +96,7 @@ target/release/r-object cost Map.rbxm --sweep 5                                 
 | [docs/scene.md](docs/scene.md) | `r-object scene`: edit, render and pick in one offline session over JSON lines |
 | [docs/viewport-worker.md](docs/viewport-worker.md) | `r-object viewport-worker`: persistent 3D worker and JSON protocol for `ViewportFrame`s |
 | [docs/assets.md](docs/assets.md) | Asset downloads, Open Cloud API keys, account broker, GPU texture caches, shared content store, and disk management |
+| [docs/web.md](docs/web.md) | r-object in a web page: the WebGPU viewer, its build, assets and limits |
 | [docs/parity.md](docs/parity.md) | Measuring parity against Studio: capture place, comparisons, calibration experiments |
 | [docs/rendering.md](docs/rendering.md) | Renderer internals: scene extraction, color pipeline, lighting, shadows, sky, clouds, post effects, GUIs |
 | [docs/materials.md](docs/materials.md) | Built-in materials (2022 & pre-2022), SurfaceAppearance, MaterialVariants, Neon, Glass, ForceField, decals, characters |
@@ -102,7 +108,7 @@ target/release/r-object cost Map.rbxm --sweep 5                                 
 `r-object` is used daily in production workflows by its maintainers, with Windows (MSVC) as the primary development platform. Prebuilt releases cover Windows `x86_64`, Linux `x86_64`, and macOS `arm64`. It is not published on crates.io, and CLI flags, job JSON schemas, and the fields of a render's [`summary.json`](docs/render.md#output-files-and-pixel-ids) may evolve between commits.
 
 Current limitations:
-- **No smooth terrain or water:** `Workspace.Terrain` geometry, water, and grass are skipped. Only Terrain `Clouds` are rendered.
+- **Terrain in place files** uses the undocumented `SmoothGrid` format, which r-object skips. [Scripted and recorded Terrain](docs/terrain.md) renders with smooth surfaces, water and grass. `Terrain.Clouds` render independently.
 - **No layered clothing fitting:** `WrapLayer` and `WrapTarget` meshes render as their raw authored geometry rather than fitted to the character rig, and the render's warnings say so.
 - **Clouds:** Terrain `Clouds` are fitted to Studio's pictures, but the fine detail along their edges stays in one place where Studio moves it ([docs/rendering.md](docs/rendering.md#clouds)).
 - **Parts not in this repository:** this repository is published from the maintainers' internal one (see [CONTRIBUTING.md](CONTRIBUTING.md#how-pull-requests-are-merged)), which keeps a few parts back:

@@ -33,7 +33,7 @@ fn main() {
 			"--refresh" => config.refresh = true,
 			"--parallel" => parallel = true,
 			"-h" | "--help" => usage(),
-			_ => uris.push(arg),
+			_ => uris.push(r_object_assets::typed_uri(&arg)),
 		}
 	}
 	if uris.is_empty() {

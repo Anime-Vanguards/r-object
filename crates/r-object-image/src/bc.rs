@@ -2,8 +2,9 @@
 //!
 //! The arithmetic (565 expansion, interpolation rounding) follows bcdec
 //! (<https://github.com/iOrange/bcdec>), so the decoders are bit-exact against it; the tests compare
-//! against `bcdec_rs` on random and real blocks. Hardware decoders differ from this by at most one
-//! step in some interpolated values.
+//! against `bcdec_rs` on random and real blocks. A graphics card blends a block's two colours in its
+//! own way: an NVIDIA card's greens lie up to five of 255 beside these ([`decode_bc1_as_drawn`]),
+//! its reds and blues at most one.
 //!
 //! Output conventions for [`crate::to_rgba8`]: BC4 → (r, 0, 0, 255) and BC5 → (r, g, 0, 255), the
 //! values a GPU returns when sampling the block format.
@@ -19,6 +20,16 @@ pub(crate) fn decode_surface(format: PixelFormat, data: &[u8], width: u32, heigh
 	let Some(block_bytes) = format.block_bytes() else {
 		return false;
 	};
+	decode_blocks(block_bytes, data, (width, height), out, |block, texels| decode_block(format, block, texels, bc1_alpha))
+}
+
+/// [`decode_surface`] of BC1 blocks in the colours a graphics card draws them in ([`drawn_palette`]).
+pub(crate) fn decode_bc1_as_drawn(data: &[u8], width: u32, height: u32, out: &mut [u8], bc1_alpha: bool) -> bool {
+	decode_blocks(8, data, (width, height), out, |block, texels| palette_block(block, drawn_palette(block, bc1_alpha), texels))
+}
+
+/// Puts the blocks of a surface in place, each decoded by `decode`; false when the sizes do not match.
+fn decode_blocks(block_bytes: usize, data: &[u8], (width, height): (u32, u32), out: &mut [u8], decode: impl Fn(&[u8], &mut [[u8; 4]; 16])) -> bool {
 	let (w, h) = (width as usize, height as usize);
 	let (bw, bh) = (w.div_ceil(4).max(1), h.div_ceil(4).max(1));
 	if data.len() < bw * bh * block_bytes || out.len() != w * h * 4 {
@@ -30,7 +41,7 @@ pub(crate) fn decode_surface(format: PixelFormat, data: &[u8], width: u32, heigh
 		for bx in 0..bw {
 			let offset = (by * bw + bx) * block_bytes;
 			let block = &data[offset..offset + block_bytes];
-			decode_block(format, block, &mut texels, bc1_alpha);
+			decode(block, &mut texels);
 
 			// Copy the in-bounds part of the 4x4 block (edge blocks may be partial)
 			let x0 = bx * 4;
@@ -134,9 +145,39 @@ fn color_palette(block: &[u8], force_four: bool, punch_alpha: bool) -> [[u8; 4];
 	palette
 }
 
+/// The palette of a BC1 block as NVIDIA's cards draw it, which the recordings of a Roblox client show. bcdec's ([`color_palette`]) lies one
+/// of 255 beside it in many greens, up to five where a block's ends are far apart: a card repeats the bits of green's two ends (50 of 63 is
+/// 203, not 202) and blends those, five sixteenths of the way and not a third. The arithmetic is that of `evaluatePaletteNV5x` in
+/// nvimage/BlockDXT.cpp of the NVIDIA Texture Tools (MIT, THIRD_PARTY_NOTICES.md); no number is fitted.
+fn drawn_palette(block: &[u8], punch_alpha: bool) -> [[u8; 4]; 4] {
+	let c0 = i32::from(u16::from_le_bytes([block[0], block[1]]));
+	let c1 = i32::from(u16::from_le_bytes([block[2], block[3]]));
+	let (r0, g0, b0) = (c0 >> 11, (c0 >> 5) & 0x3f, c0 & 0x1f);
+	let (r1, g1, b1) = (c1 >> 11, (c1 >> 5) & 0x3f, c1 & 0x1f);
+	let (g0, g1) = ((g0 << 2) | (g0 >> 4), (g1 << 2) | (g1 >> 4));
+	let apart = g1 - g0;
+	let thirds = |sum: i32| (sum * 22 / 8) as u8;
+	let first = [thirds(3 * r0), g0 as u8, thirds(3 * b0), 255];
+	let second = [thirds(3 * r1), g1 as u8, thirds(3 * b1), 255];
+	if c0 > c1 {
+		let nearer_first = [thirds(2 * r0 + r1), ((256 * g0 + apart / 4 + 128 + apart * 80) / 256) as u8, thirds(2 * b0 + b1), 255];
+		let nearer_second = [thirds(r0 + 2 * r1), ((256 * g1 - apart / 4 + 128 - apart * 80) / 256) as u8, thirds(b0 + 2 * b1), 255];
+		[first, second, nearer_first, nearer_second]
+	} else {
+		let half = |sum: i32| (sum * 33 / 8) as u8;
+		let middle = [half(r0 + r1), ((256 * g0 + apart / 4 + 128 + apart * 128) / 256) as u8, half(b0 + b1), 255];
+		[first, second, middle, [0, 0, 0, if punch_alpha { 0 } else { 255 }]]
+	}
+}
+
 #[inline]
 fn color_block(block: &[u8], texels: &mut [[u8; 4]; 16], force_four: bool, punch_alpha: bool) {
-	let palette = color_palette(block, force_four, punch_alpha);
+	palette_block(block, color_palette(block, force_four, punch_alpha), texels);
+}
+
+/// A colour block's texels, each the entry of `palette` it names
+#[inline]
+fn palette_block(block: &[u8], palette: [[u8; 4]; 4], texels: &mut [[u8; 4]; 16]) {
 	let mut indices = u32::from_le_bytes([block[4], block[5], block[6], block[7]]);
 	for texel in texels.iter_mut() {
 		*texel = palette[(indices & 3) as usize];
@@ -611,6 +652,59 @@ mod tests {
 	#[test]
 	fn bc1_matches_bcdec() {
 		check_random(PixelFormat::Bc1, 200_000, 1);
+	}
+
+	/// Blocks as a card draws them against what a Roblox client's own card made of them. Each line: the two green ends of a block (of 63), the
+	/// entry a texel names, and the step of the stored light (64 to a doubling) it shows: read off two balls of Reflectance 1 and a block
+	/// of 0.5 that mirror the default sky, over every texel with that pair (studio-automation board/sim-53d9d2c
+	/// color/SmoothPlastic-reflectance-1, tricks/mirror-1, surfaces/studs-reflectance-0.5). Of the 247 pairs read to 0.1 of a step these are all
+	/// those for which bcdec's blend, which [`crate::to_rgba8`] keeps, gives another step than the card's. The card's is on the recorded one in
+	/// 49, bcdec's in 8 (over all 247: 230 and 189); the other 7 are on neither.
+	#[test]
+	fn bc1_green_is_drawn_as_recorded() {
+		#[rustfmt::skip]
+		const RECORDED: [(u16, u16, u32, u32); 64] = [
+			(30, 42, 3, 29), (31, 43, 3, 34), (32, 33, 3, 5), (33, 32, 2, 5), (34, 31, 3, 1), (34, 32, 3, 5), (34, 33, 2, 9), (35, 31, 2, 9), (35, 34, 2, 14),
+			(35, 49, 2, 37), (36, 34, 3, 13), (36, 35, 2, 18), (36, 37, 3, 22), (37, 35, 3, 17), (37, 36, 2, 23), (37, 38, 3, 27), (37, 48, 2, 42),
+			(38, 36, 3, 22), (38, 37, 2, 27), (38, 49, 2, 47), (39, 37, 3, 27), (40, 48, 2, 52), (46, 47, 2, 4), (47, 45, 2, 4), (47, 46, 3, 5), (48, 37, 3, 42),
+			(49, 35, 3, 36), (49, 41, 3, 58), (49, 45, 2, 10), (49, 48, 2, 13), (50, 48, 3, 13), (50, 49, 0, 17), (50, 49, 2, 16), (50, 50, 2, 17),
+			(50, 50, 3, 17), (50, 51, 3, 19), (51, 48, 2, 17), (51, 49, 0, 20), (51, 49, 3, 16), (51, 50, 0, 20), (51, 50, 1, 17), (51, 50, 2, 19),
+			(51, 51, 2, 20), (51, 51, 3, 20), (52, 49, 0, 23), (52, 49, 2, 20), (52, 49, 3, 17), (52, 50, 0, 23), (52, 50, 1, 17), (52, 50, 3, 19),
+			(52, 51, 2, 22), (52, 52, 2, 23), (52, 52, 3, 23), (53, 50, 2, 23), (53, 50, 3, 20), (53, 51, 1, 20), (53, 51, 3, 22), (53, 52, 2, 26),
+			(54, 52, 1, 23), (54, 52, 3, 26), (54, 53, 2, 28), (55, 53, 3, 29), (55, 54, 2, 33), (56, 55, 2, 36),
+		];
+		let step = |green: u8| {
+			let light = (f64::from(green) / 255.0).powi(2);
+			(light / light.log2().floor().exp2() * 64.0) as u32 - 64
+		};
+		let (mut as_drawn, mut as_plain) = (0, 0);
+		for (first, second, entry, recorded) in RECORDED {
+			// (red puts the first end above the second, so that the block has four colours)
+			let (c0, c1) = ((1 << 11) | (first << 5), second << 5);
+			let mut block = [0u8; 8];
+			block[..2].copy_from_slice(&c0.to_le_bytes());
+			block[2..4].copy_from_slice(&c1.to_le_bytes());
+			block[4..].copy_from_slice(&(entry * 0x5555_5555).to_le_bytes());
+			let (mut drawn, mut plain) = ([0u8; 64], [0u8; 64]);
+			assert!(decode_bc1_as_drawn(&block, 4, 4, &mut drawn, false) && decode_surface(PixelFormat::Bc1, &block, 4, 4, &mut plain, false));
+			assert!(step(drawn[1]).abs_diff(recorded) <= 1, "ends {first} and {second}, entry {entry}: {} of 255, step {} for {recorded}", drawn[1], step(drawn[1]));
+			as_drawn += u32::from(step(drawn[1]) == recorded);
+			as_plain += u32::from(step(plain[1]) == recorded);
+		}
+		assert_eq!((as_drawn, as_plain), (49, 8), "of {} pairs", RECORDED.len());
+		// red and blue: at most one of 255 beside bcdec's, and black stays black
+		let mut rng = Rng(12);
+		let mut block = [0u8; 8];
+		for _ in 0..50_000 {
+			rng.fill(&mut block);
+			let (drawn, plain) = (drawn_palette(&block, true), color_palette(&block, false, true));
+			for (drawn, plain) in drawn.iter().zip(&plain) {
+				assert_eq!(drawn[3], plain[3], "{block:02x?}");
+				for (channel, most) in [(0, 1), (1, 5), (2, 1)] {
+					assert!(drawn[channel].abs_diff(plain[channel]) <= most, "{block:02x?}: {drawn:?} for {plain:?}");
+				}
+			}
+		}
 	}
 
 	#[test]

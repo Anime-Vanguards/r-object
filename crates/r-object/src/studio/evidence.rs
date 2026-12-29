@@ -81,14 +81,14 @@ struct Render {
 	gui_scale: f32,
 }
 
-pub(super) struct Picture {
+pub(crate) struct Picture {
 	pub rgba: Vec<u8>,
 	pub companion: Option<Vec<u8>>,
 	pub attempts: u32,
 	pub origin: Origin,
 }
 
-pub(super) struct Origin {
+pub(crate) struct Origin {
 	source: Source,
 	original: Option<Original>,
 	current: Option<Check>,
@@ -195,8 +195,6 @@ impl CaptureSession<'_> {
 			ensure!(self.studio.is_none() && self.config()?.is_none(), "cannot verify the selected configuration of a legacy image");
 			eprintln!("r-object: legacy offline image, capture settings, date and drift unknown");
 			self.replay = Replay::Legacy;
-			self.gui_scale = None;
-			self.materials_2022 = !self.identity.ends_with("|pre2022");
 		}
 		Ok(Origin { source, original, current: self.current().cloned() })
 	}

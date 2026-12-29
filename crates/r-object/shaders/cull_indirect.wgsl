@@ -79,13 +79,16 @@ fn intersects_sun_frustum(cascade: u32, center: vec3<f32>, extent: vec3<f32>) ->
 	return true;
 }
 
+// (render::SUN_CASTER_REACH)
+const SUN_CASTER_REACH: f32 = 2000.0;
+
 fn sun_cascade_reaches(cascade: u32, bound_center: vec3<f32>, bound_radius: f32) -> bool {
 	let sphere = uniforms.sun_spheres[cascade];
 	let sun = uniforms.sun_dir_mask.xyz;
 	let radius = bound_radius * 2.0;
 	let offset = bound_center - sphere.xyz;
 	let along = dot(offset, sun);
-	return along >= -(sphere.w + radius) && length(offset - sun * along) <= sphere.w * SQRT_2 + radius;
+	return along >= -(sphere.w + radius) && along <= sphere.w + SUN_CASTER_REACH + radius && length(offset - sun * along) <= sphere.w * SQRT_2 + radius;
 }
 
 @compute @workgroup_size(256)

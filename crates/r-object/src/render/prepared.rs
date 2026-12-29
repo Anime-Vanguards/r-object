@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 use glam::{Affine3A, Vec3};
 use parking_lot::Mutex;
@@ -31,7 +31,8 @@ static NEXT_PART_ID: AtomicU64 = AtomicU64::new(1);
 /// One part's draws and instances, indexed from its own first instance and draw (a scene's
 /// preparation lays them after the parts before it).
 #[derive(Clone)]
-pub(super) struct PreparedPart {
+#[doc(hidden)]
+pub struct PreparedPart {
 	/// Prepared without a material map that was still loading for the window.
 	pub streaming: bool,
 	/// Monotonic identifier unique to this prepared part instance (for clip-local deduplication).
@@ -44,6 +45,8 @@ pub(super) struct PreparedPart {
 	pub drawn: Option<(Vec3, Vec3)>,
 	/// Its material tiles with the Organic noise
 	pub organic: bool,
+	/// It shows built-in SmoothPlastic or Plastic, and so lies under every other material in one plane while it is opaque ([`draw_order`])
+	pub plain: bool,
 	/// What its material resolution could not load (replayed on clip-local reuse)
 	pub material_missing: Vec<String>,
 	/// What its draws could not load (its material's own are reported before them)
@@ -57,7 +60,8 @@ pub(super) struct PreparedPart {
 }
 
 impl PreparedPart {
-	pub(super) fn next_id() -> u64 {
+	#[doc(hidden)]
+	pub fn next_id() -> u64 {
 		NEXT_PART_ID.fetch_add(1, Ordering::Relaxed)
 	}
 
@@ -67,7 +71,8 @@ impl PreparedPart {
 }
 
 /// A light grid's texture, kept by the parts that fill it (`lightgrid::key`).
-pub(super) struct PreparedGrid {
+#[doc(hidden)]
+pub struct PreparedGrid {
 	pub texture: wgpu::Texture,
 	pub view: wgpu::TextureView,
 	pub origin: Vec3,
@@ -114,18 +119,19 @@ impl KeptState {
 	}
 }
 
-pub(super) struct PreparedGeometry {
+#[doc(hidden)]
+pub struct PreparedGeometry {
 	pub draws: Vec<DrawItem>,
 	pub instances: wgpu::Buffer,
 	pub no_lights: wgpu::Buffer,
 	/// The light grid's view, minimum corner, size and the sun its second channel carries ([`PreparedGrid`])
 	pub light_grid: Option<(wgpu::TextureView, Vec3, Vec3, Option<Vec3>)>,
 	pub light_grid_texture: Option<wgpu::Texture>,
-	/// The view's box the grid was made for and whether it was to carry the sun, none without GlobalShadows
-	pub grid_for: Option<(Option<super::light_box::LightBox>, bool)>,
+	/// The view's box the grid was made for, the sun it was to carry and where what is lit reads it, none without GlobalShadows
+	pub grid_for: Option<super::lightgrid::MadeFor>,
 	/// Where the grid lies (`lightgrid::place_in`)
 	pub grid_place: Option<super::lightgrid::Place>,
-	pub bounds: Option<(Vec3, Vec3)>,
+	pub framing: crate::scene::Framing,
 	pub organic_noise: Option<Arc<GpuTexture>>,
 	pub surface_maps: Option<(Arc<GpuTexture>, Arc<GpuTexture>)>,
 	/// The detail normal maps, where a part draws one (render::detail)
@@ -150,6 +156,11 @@ pub(super) struct PreparedGeometry {
 	/// Shadow-casting parts indexed for Soft local-light visibility (`lightgrid::LocalFillers`), built lazily
 	/// on the first Soft view with shadowed local lights and shared across views and LOD variants.
 	pub local_fillers: Arc<std::sync::OnceLock<super::lightgrid::LocalFillers>>,
+	/// Its see-through parts as the order of what blends lists them (`blend_order::Listed`), built by the first view with two at one
+	/// distance and shared as `local_fillers` is.
+	pub listed: Arc<std::sync::OnceLock<parking_lot::Mutex<super::blend_order::Listed>>>,
+	/// Process-unique monotonic identifier for clip-frame `blend_order::ClipListed` delta tracking (0 when unclipped or live).
+	pub clip_geom_id: u64,
 	/// Cached `[organic_noise, surface_albedo, surface_normal]` views (all loaded whole) so
 	/// `frame_bind_group` avoids per-call texture mutex locks.
 	pub frame_views: Arc<std::sync::OnceLock<[wgpu::TextureView; 3]>>,
@@ -170,29 +181,15 @@ impl PreparedGeometry {
 	/// detail, render::levels); never kept, so nothing made for it (shadow maps) outlives the view.
 	pub fn with_draws(&self, draws: Vec<DrawItem>) -> Self {
 		debug_assert_eq!(draws.len(), self.draws.len());
-		self.with(draws, self.light_grid.clone(), self.light_grid_texture.clone())
-	}
-
-	/// Where the light grid of its `scene` lies in a view's box, one that carries the sun or not.
-	pub fn placed_in(&self, scene: &Scene, light_box: Option<super::light_box::LightBox>, sun: bool) -> Option<super::lightgrid::Place> {
-		if self.grid_for? == (light_box, sun) { self.grid_place } else { super::lightgrid::place_in(scene, light_box, sun) }
-	}
-
-	/// Whether its own grid lies there.
-	pub fn grid_lies_in(&self, scene: &Scene, light_box: Option<super::light_box::LightBox>, sun: bool) -> bool {
-		light_box.is_none() || self.grid_place == self.placed_in(scene, light_box, sun)
-	}
-
-	fn with(&self, draws: Vec<DrawItem>, light_grid: Option<(wgpu::TextureView, Vec3, Vec3, Option<Vec3>)>, light_grid_texture: Option<wgpu::Texture>) -> Self {
 		Self {
 			draws,
 			instances: self.instances.clone(),
 			no_lights: self.no_lights.clone(),
-			light_grid,
-			light_grid_texture,
+			light_grid: self.light_grid.clone(),
+			light_grid_texture: self.light_grid_texture.clone(),
 			grid_for: self.grid_for,
 			grid_place: self.grid_place,
-			bounds: self.bounds,
+			framing: self.framing,
 			organic_noise: self.organic_noise.clone(),
 			surface_maps: self.surface_maps.clone(),
 			detail_maps: self.detail_maps.clone(),
@@ -205,8 +202,15 @@ impl PreparedGeometry {
 			missing: self.missing.clone(),
 			families: std::sync::OnceLock::new(),
 			local_fillers: self.local_fillers.clone(),
+			listed: self.listed.clone(),
+			clip_geom_id: self.clip_geom_id,
 			frame_views: self.frame_views.clone(),
 		}
+	}
+
+	/// Where the light grid of its `scene` lies in a view's box, one that carries the `sun` or none.
+	pub fn placed_in(&self, scene: &Scene, light_box: Option<super::light_box::LightBox>, sun: Option<Vec3>) -> Option<super::lightgrid::Place> {
+		if self.grid_for? == super::lightgrid::MadeFor::new(scene, light_box, sun) { self.grid_place } else { super::lightgrid::place_in(scene, light_box, sun) }
 	}
 }
 
@@ -214,13 +218,14 @@ impl PreparedGeometry {
 /// (`Renderer::failures`): when the first failure they remember is retried, and how many they have let
 /// go of before their time (each retried by its next request).
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Failures {
+#[doc(hidden)]
+pub struct Failures {
 	pub retried: Option<Instant>,
 	pub dropped: u64,
 }
 
 impl Failures {
-	/// These and one more cache's ([`super::resources::Cache::failures`]).
+	/// These and one more cache's ([`super::resources::Cache::failures_for`]).
 	pub fn and(self, (retried, dropped): (Option<Instant>, u64)) -> Self {
 		let retried = match (self.retried, retried) {
 			(Some(a), Some(b)) => Some(a.min(b)),
@@ -234,8 +239,10 @@ impl Failures {
 /// same failures while the caches remember them, so until the first of those is retried, as long as
 /// the caches let go of none.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Retry {
-	until: Instant,
+#[doc(hidden)]
+pub struct Retry {
+	#[doc(hidden)]
+	pub until: Instant,
 	dropped: u64,
 }
 
@@ -256,12 +263,14 @@ impl Retry {
 	}
 }
 
-struct Kept {
+#[doc(hidden)]
+pub struct Kept {
 	key: Arc<SceneKey>,
 	geometry: Arc<PreparedGeometry>,
 	used: Instant,
 	/// Until when it stands for a fresh preparation, when some of its loads failed
-	retry: Option<Retry>,
+	#[doc(hidden)]
+	pub retry: Option<Retry>,
 	/// True when prepared by an offline view on an online service with missing assets: reusable by
 	/// offline views (e.g. multi-frame clips), skipped by online views so offline misses never
 	/// shadow online fetches.
@@ -270,13 +279,15 @@ struct Kept {
 
 impl Kept {
 	/// Whether it is still kept at `now` (with `dropped` failures let go of, when known).
-	fn live(&self, now: Instant, dropped: Option<u64>) -> bool {
-		now.duration_since(self.used) < KEPT_FOR && self.retry.is_none_or(|retry| dropped.map_or(now < retry.until, |dropped| retry.holds(now, dropped)))
+	fn live(&self, now: Instant, dropped: Option<u64>, kept_for: Duration) -> bool {
+		now.duration_since(self.used) < kept_for && self.retry.is_none_or(|retry| dropped.map_or(now < retry.until, |dropped| retry.holds(now, dropped)))
 	}
 }
 
-pub(super) struct Preparations {
-	kept: Mutex<Vec<Kept>>,
+#[doc(hidden)]
+pub struct Preparations {
+	#[doc(hidden)]
+	pub kept: Mutex<Vec<Kept>>,
 	/// The keys' hashes of scenes prepared lately and not kept whole, some of their parts prepared anew
 	/// ([`Preparations::repeated`])
 	seen: Mutex<Vec<(u64, Instant)>>,
@@ -285,11 +296,13 @@ pub(super) struct Preparations {
 	/// Grids kept to be updated for a scene whose parts moved (`lightgrid::build_from`)
 	states: Mutex<Vec<KeptState>>,
 	budget: u64,
+	/// [`KEPT_FOR`]
+	kept_for: Duration,
 }
 
 impl Preparations {
 	pub fn new(budget: u64) -> Self {
-		Self { kept: Mutex::default(), seen: Mutex::default(), parts: Mutex::default(), grids: Mutex::default(), states: Mutex::default(), budget }
+		Self { kept: Mutex::default(), seen: Mutex::default(), parts: Mutex::default(), grids: Mutex::default(), states: Mutex::default(), budget, kept_for: crate::testing::kept_for(KEPT_FOR) }
 	}
 
 	/// Whether a scene with this key was prepared lately and not kept whole, as some of its parts were
@@ -299,7 +312,7 @@ impl Preparations {
 	/// on every frame from then on. A clip's frames, each a scene of its own, are not kept.
 	pub fn repeated(&self, key: &SceneKey) -> bool {
 		let mut seen = self.seen.lock();
-		seen.retain(|(_, at)| at.elapsed() < KEPT_FOR);
+		seen.retain(|(_, at)| at.elapsed() < self.kept_for);
 		if let Some(index) = seen.iter().position(|(hash, _)| *hash == key.hash) {
 			seen.swap_remove(index);
 			return true;
@@ -315,7 +328,7 @@ impl Preparations {
 	/// from it.
 	pub fn take_grid_state(&self, fillers: usize) -> Option<(super::lightgrid::GridState, Option<Arc<PreparedGrid>>)> {
 		let mut states = self.states.lock();
-		states.retain(|entry| entry.used.elapsed() < KEPT_FOR);
+		states.retain(|entry| entry.used.elapsed() < self.kept_for);
 		let index = states.iter().enumerate().filter(|(_, entry)| entry.state.fillers() == fillers).max_by_key(|(_, entry)| entry.used).map(|(index, _)| index)?;
 		let entry = states.swap_remove(index);
 		Some((entry.state, entry.drawn))
@@ -335,7 +348,7 @@ impl Preparations {
 			return;
 		}
 		let mut states = self.states.lock();
-		states.retain(|entry| entry.used.elapsed() < KEPT_FOR);
+		states.retain(|entry| entry.used.elapsed() < self.kept_for);
 		states.push(KeptState { state, drawn, used: Instant::now() });
 		let mut total: u64 = states.iter().map(KeptState::bytes).sum();
 		while total > self.budget || states.len() > KEPT_SCENES {
@@ -389,7 +402,7 @@ impl Preparations {
 				table.bytes -= old.bytes;
 			}
 		}
-		Self::expire_parts(&mut tables, now);
+		Self::expire_parts(&mut tables, now, self.kept_for);
 		let mut total: u64 = tables.iter().map(|table| table.bytes + table.context.len() as u64).sum();
 		if total > self.budget {
 			let mut ages: Vec<(Instant, usize, Box<[u8]>)> = tables.iter().enumerate().flat_map(|(index, table)| table.parts.iter().map(move |(key, kept)| (kept.used, index, key.clone()))).collect();
@@ -408,11 +421,11 @@ impl Preparations {
 		}
 	}
 
-	fn expire_parts(tables: &mut Vec<PartTable>, now: Instant) {
+	fn expire_parts(tables: &mut Vec<PartTable>, now: Instant, kept_for: Duration) {
 		for table in tables.iter_mut() {
 			let mut freed = 0;
 			table.parts.retain(|_, kept| {
-				let keep = now.duration_since(kept.used) < KEPT_FOR;
+				let keep = now.duration_since(kept.used) < kept_for;
 				if !keep {
 					freed += kept.bytes;
 				}
@@ -420,13 +433,13 @@ impl Preparations {
 			});
 			table.bytes -= freed;
 		}
-		tables.retain(|table| !table.parts.is_empty() && now.duration_since(table.used) < KEPT_FOR);
+		tables.retain(|table| !table.parts.is_empty() && now.duration_since(table.used) < kept_for);
 	}
 
 	/// The light grid kept for `key`.
 	pub fn grid(&self, key: &[u8]) -> Option<Arc<PreparedGrid>> {
 		let mut grids = self.grids.lock();
-		grids.retain(|entry| entry.used.elapsed() < KEPT_FOR);
+		grids.retain(|entry| entry.used.elapsed() < self.kept_for);
 		let entry = grids.iter_mut().find(|entry| entry.key == key)?;
 		entry.used = Instant::now();
 		Some(entry.grid.clone())
@@ -439,7 +452,7 @@ impl Preparations {
 			return false;
 		}
 		let mut grids = self.grids.lock();
-		grids.retain(|entry| entry.used.elapsed() < KEPT_FOR && entry.key != key);
+		grids.retain(|entry| entry.used.elapsed() < self.kept_for && entry.key != key);
 		grids.push(KeptGrid { key, grid, used: Instant::now() });
 		let mut total: u64 = grids.iter().map(|entry| entry.grid.bytes + entry.key.len() as u64).sum();
 		while total > self.budget || grids.len() > KEPT_SCENES {
@@ -456,7 +469,7 @@ impl Preparations {
 	pub fn get(&self, key: &SceneKey, dropped: u64, offline_view: bool) -> Option<Arc<PreparedGeometry>> {
 		let mut kept = self.kept.lock();
 		let now = Instant::now();
-		kept.retain(|entry| entry.live(now, (entry.offline_only == offline_view).then_some(dropped)));
+		kept.retain(|entry| entry.live(now, (entry.offline_only == offline_view).then_some(dropped), self.kept_for));
 		let entry = kept.iter_mut().find(|entry| entry.key.same(key) && (!entry.offline_only || offline_view))?;
 		entry.used = now;
 		Some(entry.geometry.clone())
@@ -474,7 +487,7 @@ impl Preparations {
 		let cost = |entry: &Kept| entry.geometry.kept_bytes() + entry.key.bytes();
 		let mut kept = self.kept.lock();
 		let now = Instant::now();
-		kept.retain(|entry| entry.live(now, None));
+		kept.retain(|entry| entry.live(now, None, self.kept_for));
 		if offline_only && kept.iter().any(|entry| entry.key.same(&key) && !entry.offline_only) {
 			return false;
 		}
@@ -492,11 +505,11 @@ impl Preparations {
 
 	pub fn trim(&self) {
 		let now = Instant::now();
-		self.kept.lock().retain(|entry| entry.live(now, None));
-		self.seen.lock().retain(|(_, at)| at.elapsed() < KEPT_FOR);
-		Self::expire_parts(&mut self.parts.lock(), Instant::now());
-		self.grids.lock().retain(|entry| entry.used.elapsed() < KEPT_FOR);
-		self.states.lock().retain(|entry| entry.used.elapsed() < KEPT_FOR);
+		self.kept.lock().retain(|entry| entry.live(now, None, self.kept_for));
+		self.seen.lock().retain(|(_, at)| at.elapsed() < self.kept_for);
+		Self::expire_parts(&mut self.parts.lock(), Instant::now(), self.kept_for);
+		self.grids.lock().retain(|entry| entry.used.elapsed() < self.kept_for);
+		self.states.lock().retain(|entry| entry.used.elapsed() < self.kept_for);
 	}
 
 	/// Lets go of every kept preparation, part, grid and grid state; returns their bytes.
@@ -637,6 +650,7 @@ impl Key {
 			geometry,
 			color,
 			material,
+			own_material,
 			material_variant,
 			transparency,
 			reflectance,
@@ -652,6 +666,8 @@ impl Key {
 			body_part,
 			composite,
 			in_character,
+			blends_opaque,
+			ripples,
 			seed,
 			// read by the collisions-only view, which makes parts of its own: no pixel of this part
 			collision: _,
@@ -666,6 +682,7 @@ impl Key {
 		self.geometry(geometry);
 		self.vector(*color);
 		self.number(*material as u64);
+		self.optional(*own_material, |key, material| key.number(material as u64));
 		self.text(material_variant);
 		self.floats(&[*transparency, *reflectance]);
 		self.number(*cast_shadow as u64);
@@ -712,12 +729,17 @@ impl Key {
 		});
 		self.optional(*body_part, |key, part| key.number(part as u64));
 		self.number(*in_character as u64);
+		self.number(*blends_opaque as u64);
+		// (which two maps they are between: how far is the frame's, and a clip whose water ran on prepared all of it again every frame)
+		self.optional(*ripples, |key, at| key.floats(&[at.floor()]));
 		self.optional(adorned.as_ref(), |key, adorned| {
-			let crate::scene::Adorned { lit, on_top, pixels, outline, facing } = adorned;
+			let crate::scene::Adorned { lit, on_top, finished, steady, pixels, outline, facing } = adorned;
 			key.number(*lit as u64);
-			key.number(*outline as u64);
+			key.number(*finished as u64);
+			key.number(*steady as u64);
 			key.number(*facing as u64);
 			key.floats(&[*pixels]);
+			key.optional(*outline, |key, radius| key.floats(&[radius]));
 			key.optional(*on_top, |key, order| key.number(order as i64 as u64));
 		});
 		self.optional(composite.as_ref(), |key, composite| {
@@ -778,7 +800,8 @@ impl Key {
 }
 
 /// A scene's key, and where each part's own key lies in it.
-pub(super) struct SceneKey {
+#[doc(hidden)]
+pub struct SceneKey {
 	/// Each part's encoding (one a scene before held shared, [`key`])
 	pub parts: Vec<Arc<[u8]>>,
 	/// What the parts' preparation reads from the scene beyond them: its materials, Neon share, light
@@ -806,7 +829,7 @@ impl SceneKey {
 	}
 
 	/// All of it in one (the part count, each part's bytes, the tail), for comparisons in tests.
-	#[cfg(test)]
+	#[doc(hidden)]
 	pub fn flat(&self) -> Vec<u8> {
 		let mut out = (self.parts.len() as u64).to_le_bytes().to_vec();
 		for part in &self.parts {
@@ -824,11 +847,13 @@ impl SceneKey {
 /// the parts that changed draw as many instances and draws as before, the frame's draws and
 /// instances are the last frame's with theirs written over, laid out exactly as anew.
 #[derive(Default)]
-pub(super) struct ClipGeometry {
+#[doc(hidden)]
+pub struct ClipGeometry {
 	pub last: Mutex<Option<LastFrame>>,
 }
 
-pub(super) struct LastFrame {
+#[doc(hidden)]
+pub struct LastFrame {
 	pub key: Arc<SceneKey>,
 	pub context: Vec<u8>,
 	pub flags: Vec<u8>,
@@ -850,7 +875,8 @@ pub(super) struct LastFrame {
 }
 
 /// What a frame's preparation leaves for its clip's next frame besides its geometry ([`LastFrame`]).
-pub(super) struct FramePieces {
+#[doc(hidden)]
+pub struct FramePieces {
 	pub context: Vec<u8>,
 	pub flags: Vec<u8>,
 	pub reusable: Vec<bool>,
@@ -870,13 +896,15 @@ impl FramePieces {
 /// `R_OBJECT_CLIP_GEOMETRY`: `off` prepares every clip frame as a scene of its own, `check` also lays each
 /// patched frame out anew and panics where they differ.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum ClipGeometryMode {
+#[doc(hidden)]
+pub enum ClipGeometryMode {
 	On,
 	Off,
 	Check,
 }
 
-pub(super) fn clip_geometry() -> ClipGeometryMode {
+#[doc(hidden)]
+pub fn clip_geometry() -> ClipGeometryMode {
 	static MODE: std::sync::OnceLock<ClipGeometryMode> = std::sync::OnceLock::new();
 	*MODE.get_or_init(|| match std::env::var("R_OBJECT_CLIP_GEOMETRY").ok().as_deref().map(str::trim) {
 		Some("off" | "0") => ClipGeometryMode::Off,
@@ -888,7 +916,8 @@ pub(super) fn clip_geometry() -> ClipGeometryMode {
 /// A frame's parts laid out one after another: their instances, draws (each draw's instance and a
 /// decal's order moved by where its part starts), each part's main draw, each draw's part, each
 /// part's drawn box, and where each part's instances and draws start.
-pub(super) struct Layout {
+#[doc(hidden)]
+pub struct Layout {
 	pub instances: Vec<InstanceData>,
 	pub draws: Vec<DrawItem>,
 	pub part_draws: Vec<Option<(u32, usize)>>,
@@ -932,24 +961,66 @@ impl Layout {
 	}
 }
 
+fn draw_cell(part: &PreparedPart) -> i64 {
+	part.draws.first().map(|draw| draw.center.x / super::culling::CLUSTER_CELL.x).filter(|x| x.is_finite()).map_or(i64::MIN, |x| x.floor() as i64)
+}
+
 /// The order parts' draws go down in, and so which of two opaque faces in one plane shows where they overlap: the later
-/// draw, as the depth test keeps the later of equal depths. A Roblox client draws the parts of one world cell
-/// ([`super::culling::CLUSTER_CELL`] along X: 128 studs from 0) in the order they were made and the cells along +X after
-/// those before them (the scene board's coplanar group, two sessions each: panels at X -1 and +1, either side of the cell
-/// edge at 0, show the +X panel whichever was made first, at 6 to 1,600 studs; panels at +5 and +7, and at -21 and -19,
-/// each pair inside one cell, show the one made last; two parts in one place the one made last; notes/render.md
-/// "Coplanar faces"). Which order cells apart along Y or Z take is not known, so only X's cell decides.
+/// draw, as the depth test keeps the later of equal depths. Opaque parts of SmoothPlastic and Plastic go down before all others,
+/// wherever they stand and whichever was made first: Studio 0.752.400 showed the other material over them in every
+/// pair tried in four sessions (22 materials over each in three of them), made first and last, and in one of the sessions from
+/// either side of the cell edge at X 0 too (the scene board's coplanar/twin-neon-plastic, Neon made first and SmoothPlastic after it, shows the
+/// Neon in 0.751). The other materials' order among themselves, and that of SmoothPlastic and Plastic, held through a
+/// session and changed in the next, so they are not told apart: a Roblox client draws the parts of
+/// one world cell ([`super::culling::CLUSTER_CELL`] along X: 128 studs from 0) in the order they were made and the cells
+/// along +X after those before them (the scene board's coplanar group, two sessions each: panels at X -1 and +1, either side
+/// of the cell edge at 0, show the +X panel whichever was made first, at 6 to 1,600 studs; panels at +5 and +7, and at -21
+/// and -19, each pair inside one cell, show the one made last; two parts in one place the one made last; notes/render.md
+/// "Coplanar faces"). Which order cells apart along Y or Z take is not known, so only X's cell decides. See-through parts keep their
+/// places among each other whatever their material: what blends is sorted by distance, and ties go by these places.
 pub(super) fn draw_order(parts: &[Arc<PreparedPart>]) -> Vec<usize> {
-	let cell = |part: &PreparedPart| {
-		part.draws.first().map(|draw| draw.center.x / super::culling::CLUSTER_CELL.x).filter(|x| x.is_finite()).map_or(i64::MIN, |x| x.floor() as i64)
-	};
-	let mut order: Vec<(i64, usize)> = parts.iter().enumerate().map(|(index, part)| (cell(part), index)).collect();
+	let mut order: Vec<((bool, i64), usize)> = parts.iter().enumerate().map(|(index, part)| (draw_group(part), index)).collect();
 	order.sort_unstable();
 	order.into_iter().map(|(_, index)| index).collect()
 }
 
+/// Whether a part goes down before all others in [`draw_order`]: an opaque one of SmoothPlastic or Plastic.
+#[doc(hidden)]
+pub fn lies_under(part: &PreparedPart) -> bool {
+	part.plain && part.main.and_then(|(_, main)| part.draws.get(main)).is_some_and(|draw| !draw.transparent)
+}
+
+/// What decides a part's place in [`draw_order`] before the order the parts were made in: whether it lies under the others, then its
+/// cell along X.
+#[doc(hidden)]
+pub fn draw_group(part: &PreparedPart) -> (bool, i64) {
+	(!lies_under(part), draw_cell(part))
+}
+
+/// With unchanged counts, a move preserves the layout if the new key still fits between
+/// the two adjacent owners. Check each changed key against the final positions of its neighbors.
+/// Empty parts have no slots to check, so rebuild on entering or leaving their sentinel cell.
+#[doc(hidden)]
+pub fn fits_draw_slot(parts: &[Arc<PreparedPart>], owners: &[u32], pos: usize, first: u32, old: (bool, i64)) -> bool {
+	let group = draw_group(&parts[pos]);
+	if group == old {
+		return true;
+	}
+	if group.1 == i64::MIN || old.1 == i64::MIN {
+		return false;
+	}
+	let start = first as usize;
+	let end = start + parts[pos].draws.len();
+	let key = |slot: usize| {
+		let index = owners[slot] as usize;
+		(draw_group(&parts[index]), index)
+	};
+	(start == 0 || key(start - 1) < (group, pos)) && (end == owners.len() || (group, pos) < key(end))
+}
+
 /// A part's draw placed after the instances and draws before its part.
-fn placed(item: &DrawItem, instance: u32, draw: usize) -> DrawItem {
+#[doc(hidden)]
+pub fn placed(item: &DrawItem, instance: u32, draw: usize) -> DrawItem {
 	let mut item = item.clone();
 	item.instance += instance;
 	if item.decal {
@@ -960,14 +1031,20 @@ fn placed(item: &DrawItem, instance: u32, draw: usize) -> DrawItem {
 
 impl LastFrame {
 	/// This frame's layout, the last frame's with the parts not `reused` written over: `None` when
-	/// one of those draws a number of instances or draws other than the last frame's part there.
+	/// one of those draws a number of instances or draws other than the last frame's part there, or takes
+	/// another place in [`draw_order`].
 	pub fn patched(&self, parts: &[Arc<PreparedPart>], reused: &[bool]) -> Option<Layout> {
 		let last = &self.geometry.parts;
 		if last.len() != parts.len() || self.offsets.len() != parts.len() {
 			return None;
 		}
 		let changed: Vec<usize> = (0..parts.len()).filter(|&position| !reused[position]).collect();
-		if changed.iter().any(|&position| parts[position].instances.len() != last[position].instances.len() || parts[position].draws.len() != last[position].draws.len()) {
+		// Offsets also encode the order of equal-depth draws. Crossing a cell edge or taking another
+		// material can change that order even when both parts still draw the same number of faces.
+		if changed.iter().any(|&position| {
+			let (part, old) = (&parts[position], &last[position]);
+			part.instances.len() != old.instances.len() || part.draws.len() != old.draws.len() || draw_group(part) != draw_group(old)
+		}) {
 			return None;
 		}
 		let mut instances = self.instances.clone();
@@ -1020,7 +1097,8 @@ impl LastFrame {
 
 /// What a part's preparation reads beyond the part itself (the rest of its key is the part's own
 /// encoding and its flags in the scene).
-pub(super) fn part_context(materials: &Materials, neon_share: f32, viewport: bool, surface_maps: bool, play: bool) -> Vec<u8> {
+#[doc(hidden)]
+pub fn part_context(materials: &Materials, neon_share: f32, viewport: bool, surface_maps: bool, play: bool) -> Vec<u8> {
 	let mut key = Key::default();
 	key.materials(materials);
 	key.floats(&[neon_share]);
@@ -1038,7 +1116,8 @@ thread_local! {
 	/// as [`keyed`] writes it, read once a key rather than once for every part naming the file (a scene
 	/// of 3,000 parts, 800 of them naming 20 files, read the stamps 2,000 times a frame: 26 ms of its
 	/// key's 27)
-	static STAMPED: std::cell::RefCell<Option<HashMap<String, (String, bool)>>> = const { std::cell::RefCell::new(None) };
+	#[doc(hidden)]
+	pub static STAMPED: std::cell::RefCell<Option<HashMap<String, (String, bool)>>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A content URI as [`Key::content`] writes it, noting a local file's.
@@ -1109,12 +1188,22 @@ type PartKey = (std::sync::Weak<Part>, Arc<[u8]>, u64);
 
 static PART_KEYS: parking_lot::Mutex<Option<PartKeys>> = parking_lot::Mutex::new(None);
 
+/// The fewest entries [`PartKeys`] keeps before the dead ones go. A dead entry's `Weak` keeps its part's whole allocation:
+/// with 65,536 a cost report of a moving scene of 770 parts held 85 frames' parts, 42 MB. Going through twice the living
+/// ones costs each part added the same small share at any count. `R_OBJECT_PART_KEYS_KEPT` sets it (65536: as before).
+fn part_keys_kept() -> usize {
+	static KEPT: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("R_OBJECT_PART_KEYS_KEPT").ok().and_then(|text| text.parse().ok()).unwrap_or(1024));
+	*KEPT
+}
+
 /// Lets go of the parts' keys kept for later scenes (a quiet service's); returns their bytes.
-pub(super) fn release_part_keys() -> u64 {
+#[doc(hidden)]
+pub fn release_part_keys() -> u64 {
 	PART_KEYS.lock().take().map_or(0, |keys| keys.interned.values().flatten().map(|bytes| bytes.len() as u64).sum::<u64>() + (keys.at.len() * std::mem::size_of::<Part>()) as u64)
 }
 
-pub(super) fn key(scene: &Scene, neon_share: f32, light_grid: bool) -> Arc<SceneKey> {
+#[doc(hidden)]
+pub fn key(scene: &Scene, neon_share: f32, light_grid: bool) -> Arc<SceneKey> {
 	let kept = scene.parts.len() >= KEYS_KEPT_FROM;
 	// the parts encoded lately (the same `Arc`s) have the bytes they had then
 	let found: Vec<Option<(Arc<[u8]>, u64)>> = match kept {
@@ -1169,7 +1258,7 @@ pub(super) fn key(scene: &Scene, neon_share: f32, light_grid: bool) -> Arc<Scene
 				same.retain(|bytes| Arc::strong_count(bytes) > 1);
 				!same.is_empty()
 			});
-			cache.sweep_at = (cache.at.len() * 2).max(65_536);
+			cache.sweep_at = (cache.at.len() * 2).max(part_keys_kept());
 		}
 	}
 	if clip_geometry() == ClipGeometryMode::Check {
@@ -1221,357 +1310,5 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
 	hasher.finish()
 }
 
-#[cfg(test)]
-mod tests {
-	use super::*;
-	use crate::scene::{Decal, Highlight, Skeleton};
-	use std::time::Duration;
 
-	fn key(scene: &Scene, neon_share: f32, light_grid: bool) -> Vec<u8> {
-		super::key(scene, neon_share, light_grid).flat()
-	}
 
-	fn scene() -> Scene {
-		let document =
-			crate::scene::load::read_bytes(br#"<roblox version="4"><Item class="Part" referent="RBX0"><Properties><string name="Name">Box</string></Properties></Item></roblox>"#)
-				.unwrap();
-		crate::scene::extract::extract(&document)
-	}
-
-	fn changed(base: &Scene, change: impl FnOnce(&mut Scene)) {
-		let mut other = base.clone();
-		change(&mut other);
-		assert_ne!(key(base, 1.0, true), key(&other, 1.0, true));
-	}
-
-	#[test]
-	fn edits_to_parts_and_materials_invalidate_preparation() {
-		let base = scene();
-		assert_eq!(base.parts.len(), 1);
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).cframe.translation.x += 1.0);
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).size.y += 1.0);
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).transparency = 0.6);
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).cast_shadow = false);
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).geometry = Geometry::Ball);
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).color.x = 0.2);
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).texture = Some("texture".into()));
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).surfaces[0] = 3);
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).seed ^= 1);
-		let decal = Decal { surface: Default::default(), face: 0, texture: "decal".into(), color: Vec3::ONE, transparency: 0.5, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).decals.push(decal.clone()));
-		let mut with_decal = base.clone();
-		Arc::make_mut(&mut with_decal.parts[0]).decals.push(decal);
-		changed(&with_decal, |scene| Arc::make_mut(&mut scene.parts[0]).decals[0].uv_offset[1] = 0.5);
-		changed(&with_decal, |scene| Arc::make_mut(&mut scene.parts[0]).decals[0].uv_scale[1] = 0.75);
-		changed(&base, |scene| scene.materials.use_2022 = false);
-		changed(&base, |scene| scene.materials.overrides.push((256, "Variant".into())));
-		changed(&base, |scene| scene.kept_glass.push(0));
-		// a ViewportFrame's MeshParts draw their vertex alpha
-		changed(&base, |scene| scene.in_viewport_frame(crate::scene::environment::ViewportLighting { ambient: Vec3::ONE, light_color: Vec3::ZERO, light_direction: Vec3::NEG_Y, sky: None }));
-		changed(&base, |scene| {
-			scene.highlights.push(Highlight { parts: vec![0], fill_color: Vec3::ONE, fill_transparency: 0.0, outline_color: Vec3::ONE, outline_transparency: 0.0, depth_mode: 0 })
-		});
-		assert_ne!(key(&base, 1.0, true), key(&base, 0.5, true));
-		assert_ne!(key(&base, 1.0, true), key(&base, 1.0, false));
-	}
-
-	#[test]
-	fn key_preserves_float_bits_and_skeleton_content() {
-		let mut base = scene();
-		Arc::make_mut(&mut base.parts[0]).reflectance = 0.0;
-		changed(&base, |scene| Arc::make_mut(&mut scene.parts[0]).reflectance = -0.0);
-		Arc::make_mut(&mut base.parts[0]).skeleton = Some(Arc::new(Skeleton { bones: [(Arc::from("Bone"), Affine3A::IDENTITY)].into_iter().collect(), face: None }));
-		changed(&base, |scene| Arc::make_mut(Arc::make_mut(&mut scene.parts[0]).skeleton.as_mut().unwrap()).bones.get_mut("Bone").unwrap().translation.x += 1.0);
-		changed(&base, |scene| Arc::make_mut(Arc::make_mut(&mut scene.parts[0]).skeleton.as_mut().unwrap()).face = Some([0.5; crate::scene::bones::FACE_CONTROLS.len()]));
-		assert_eq!(key(&base, 1.0, true), key(&base.clone(), 1.0, true));
-	}
-
-	/// A preparation made under failures stands for a fresh one until the first of them is retried
-	/// (the earlier of before and after it), while the caches let go of none; none when they remember
-	/// none after it, let go of one during it, or the first is due already.
-	#[test]
-	fn a_retry_holds_until_the_first_failure_is_retried() {
-		let now = Instant::now();
-		let at = |seconds: u64| Some(now + Duration::from_secs(seconds));
-		let retry = Retry::of(Failures { retried: None, dropped: 3 }, Failures { retried: at(20), dropped: 3 }).unwrap();
-		assert!(retry.holds(now, 3));
-		assert!(!retry.holds(now, 4), "a failure let go of");
-		assert!(!retry.holds(now + Duration::from_secs(21), 3), "the first failure retried");
-		let earlier = Retry::of(Failures { retried: at(5), dropped: 0 }, Failures { retried: at(20), dropped: 0 }).unwrap();
-		assert!(earlier.holds(now + Duration::from_secs(4), 0) && !earlier.holds(now + Duration::from_secs(6), 0), "a failure met before the preparation");
-		assert!(Retry::of(Failures { retried: at(5), dropped: 0 }, Failures { retried: None, dropped: 0 }).is_none(), "no failure remembered after it");
-		assert!(Retry::of(Failures { retried: None, dropped: 0 }, Failures { retried: at(20), dropped: 1 }).is_none(), "one let go of during it");
-		assert!(Retry::of(Failures { retried: Some(now), dropped: 0 }, Failures { retried: at(20), dropped: 0 }).is_none(), "due already");
-		let both = Failures::default().and((at(9), 1)).and((None, 2)).and((at(4), 0));
-		assert_eq!((both.retried, both.dropped), (at(4), 3));
-	}
-
-	/// A scene prepared twice in a row without being kept is repeated the second time; a third is noted
-	/// anew.
-	#[test]
-	fn a_scene_prepared_again_is_repeated() {
-		let preparations = Preparations::new(1 << 20);
-		let first = super::key(&scene(), 1.0, true);
-		let mut other = scene();
-		Arc::make_mut(&mut other.parts[0]).size.x += 1.0;
-		let other = super::key(&other, 1.0, true);
-		assert!(!preparations.repeated(&first));
-		assert!(!preparations.repeated(&other));
-		assert!(preparations.repeated(&first));
-		assert!(!preparations.repeated(&first), "noted again after it repeated");
-		assert!(preparations.repeated(&other));
-	}
-
-	/// A key reads each local file's stamp once for all the parts naming it, and the next key reads it
-	/// again: a file rewritten between them changes the key.
-	#[test]
-	fn a_keys_local_files_are_stamped_for_that_key_alone() {
-		let state = std::env::temp_dir().join(format!("r-object-key-stamps-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let path = state.join("sign.png");
-		std::fs::write(&path, [1u8; 16]).unwrap();
-		let uri = format!("file:///{}", path.display().to_string().replace('\\', "/"));
-		let mut base = scene();
-		let decal = Decal { surface: Default::default(), face: 5, texture: uri.clone(), color: Vec3::ONE, transparency: 0.0, z_index: 1, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
-		Arc::make_mut(&mut base.parts[0]).decals.push(decal);
-		base.parts.push(base.parts[0].clone());
-		let before = super::key(&base, 1.0, true);
-		assert!(before.parts[0][..] == before.parts[1][..], "both parts stamped alike");
-		assert!(STAMPED.with_borrow(Option::is_none), "no stamps kept past the key");
-		std::fs::write(&path, [2u8; 32]).unwrap();
-		let after = super::key(&base, 1.0, true);
-		assert!(before.parts[0][..] != after.parts[0][..], "the rewritten file's new stamp");
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	#[test]
-	fn lighting_and_highlight_style_are_prepared_per_frame() {
-		let mut base = scene();
-		base.highlights.push(Highlight { parts: vec![0], fill_color: Vec3::ONE, fill_transparency: 0.0, outline_color: Vec3::ONE, outline_transparency: 0.0, depth_mode: 0 });
-		let mut other = base.clone();
-		other.environment.clock_time = 18.0;
-		other.highlights[0].fill_color = Vec3::ZERO;
-		assert_eq!(key(&base, 1.0, true), key(&other, 1.0, true));
-	}
-}
-
-#[cfg(test)]
-mod clip_tests {
-	use glam::{Affine3A, Vec3};
-
-	use super::super::camera::CameraSpec;
-	use super::super::{ClipKept, Renderer, ViewRequest};
-
-	/// A clip's frames each prepared while the frame before records its commands (Renderer::prepare_frame on a thread
-	/// of its own, from finish_frame's `before_draw`) draw what the frames drawn one after another do, pixel for pixel:
-	/// parts moving, one turning see-through, one more part, and back.
-	#[test]
-	fn a_clip_frame_prepared_beside_the_last_ones_draw_is_the_frame_drawn_after_it() {
-		let state = std::env::temp_dir().join(format!("r-object-clip-ahead-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let gpu = crate::render::test_gpu();
-		let renderer = |gpu| Renderer::new(gpu, r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) })).expect("a renderer");
-		let (one_by_one, ahead) = (renderer(gpu.clone()), renderer(gpu));
-		let scene_at = |x: f32, see_through: bool, extra: bool| {
-			let mut model = crate::scene::build::ModelBuilder::new("Row");
-			let part = |name: &str, at: Vec3, size: Vec3| crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, ..Default::default() };
-			model.part(&part("Floor", Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 1.0, 40.0)));
-			for index in 0..12 {
-				model.part(&part(&format!("Post{index}"), Vec3::new(index as f32 * 3.0 - 16.0, 2.0, 6.0), Vec3::new(1.0, 4.0, 1.0)));
-			}
-			model.part(&crate::scene::build::PartSpec { transparency: if see_through { 0.5 } else { 0.0 }, ..part("Block", Vec3::new(x, 1.0, 2.0), Vec3::new(2.0, 2.0, 2.0)) });
-			model.part(&part("Ball", Vec3::new(-x, 3.0, 0.0), Vec3::new(1.5, 1.5, 1.5)));
-			if extra {
-				model.part(&part("Extra", Vec3::new(3.0, 1.0, -2.0), Vec3::new(1.0, 1.0, 1.0)));
-			}
-			crate::scene::extract::extract(&model.into_document())
-		};
-		let scenes: Vec<crate::scene::Scene> = [(-6.0, false, false), (-4.0, false, false), (-2.0, true, false), (0.0, true, false), (1.0, false, true), (2.0, false, true), (3.0, false, false), (3.0, false, false)].into_iter().map(|(x, see_through, extra)| scene_at(x, see_through, extra)).collect();
-		let request = ViewRequest { width: 256, height: 144, camera: CameraSpec::LookAt { eye: [0.0, 8.0, -16.0], target: [0.0, 1.0, 2.0], fov: 70.0 }, ..Default::default() };
-		let views = std::slice::from_ref(&request);
-		let kept = ClipKept::new();
-		let expected: Vec<Vec<u8>> = scenes
-			.iter()
-			.map(|scene| {
-				let sky = one_by_one.prepare_environment(scene);
-				let (mut pending, mut stats) = one_by_one.submit_frame(scene, views, sky, None, Default::default(), None, Some((&kept, false))).unwrap();
-				pending.pop().unwrap().finish(&mut stats).unwrap().rgba
-			})
-			.collect();
-		let kept = ClipKept::new();
-		let mut prepared = Some(ahead.prepare_frame(&scenes[0], views, ahead.prepare_environment(&scenes[0]), &kept).unwrap());
-		for (index, scene) in scenes.iter().enumerate() {
-			std::thread::scope(|scope| {
-				let mut next = None;
-				let (mut pending, mut stats) = ahead
-					.finish_frame(prepared.take().unwrap(), scene, views, None, Default::default(), (&kept, false), &mut || {
-						if let Some(scene) = scenes.get(index + 1) {
-							let (ahead, kept) = (&ahead, &kept);
-							next = Some(scope.spawn(move || ahead.prepare_frame(scene, views, ahead.prepare_environment(scene), kept).unwrap()));
-						}
-					})
-					.unwrap();
-				let rgba = pending.pop().unwrap().finish(&mut stats).unwrap().rgba;
-				assert!(rgba == expected[index], "frame {index} prepared beside the last one's draw differs from the frame drawn after it");
-				prepared = next.map(|next| next.join().unwrap());
-			});
-		}
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// A clip's frames prepared from its last frame (its unchanged parts taken by their bytes, the
-	/// layout patched) draw what each frame drawn alone does: parts moving, one turning see-through,
-	/// one more part (laid out anew), and back.
-	#[test]
-	fn a_clip_frame_from_the_last_one_draws_as_it_alone() {
-		let state = std::env::temp_dir().join(format!("r-object-clip-geometry-test-{}", std::process::id()));
-		std::fs::create_dir_all(&state).unwrap();
-		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let renderer = Renderer::new(gpu, assets).expect("a renderer");
-		let scene_at = |x: f32, see_through: bool, extra: bool| {
-			let mut model = crate::scene::build::ModelBuilder::new("Row");
-			let part = |name: &str, at: Vec3, size: Vec3| crate::scene::build::PartSpec { name: name.into(), cframe: Affine3A::from_translation(at), size, ..Default::default() };
-			model.part(&part("Floor", Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 1.0, 40.0)));
-			for index in 0..12 {
-				model.part(&part(&format!("Post{index}"), Vec3::new(index as f32 * 3.0 - 16.0, 2.0, 6.0), Vec3::new(1.0, 4.0, 1.0)));
-			}
-			model.part(&crate::scene::build::PartSpec { transparency: if see_through { 0.5 } else { 0.0 }, ..part("Block", Vec3::new(x, 1.0, 2.0), Vec3::new(2.0, 2.0, 2.0)) });
-			model.part(&part("Ball", Vec3::new(-x, 3.0, 0.0), Vec3::new(1.5, 1.5, 1.5)));
-			if extra {
-				model.part(&part("Extra", Vec3::new(3.0, 1.0, -2.0), Vec3::new(1.0, 1.0, 1.0)));
-			}
-			crate::scene::extract::extract(&model.into_document())
-		};
-		let request = ViewRequest { width: 256, height: 144, camera: CameraSpec::LookAt { eye: [0.0, 8.0, -16.0], target: [0.0, 1.0, 2.0], fov: 70.0 }, ..Default::default() };
-		let kept = ClipKept::new();
-		let frame = |scene: &crate::scene::Scene, kept: Option<&ClipKept>| {
-			let sky = renderer.prepare_environment(scene);
-			let (mut views, mut stats) = renderer.submit_frame(scene, std::slice::from_ref(&request), sky, None, Default::default(), None, kept.map(|kept| (kept, false))).unwrap();
-			views.pop().unwrap().finish(&mut stats).unwrap().rgba
-		};
-		let mut patched = 0;
-		for (x, see_through, extra) in [(-6.0, false, false), (-4.0, false, false), (-2.0, false, false), (-2.0, true, false), (0.0, true, false), (1.0, false, true), (2.0, false, true), (3.0, false, false)] {
-			let scene = scene_at(x, see_through, extra);
-			let from_last = frame(&scene, Some(&kept));
-			assert!(from_last == frame(&scene, None), "the frame at {x} (see-through {see_through}, extra {extra}) from the last frame is the one drawn alone");
-			patched += usize::from(kept.geometry.last.lock().as_ref().is_some_and(|last| last.moving));
-		}
-		assert!(patched >= 4, "frames were made from the last frame ({patched})");
-		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-}
-
-#[cfg(test)]
-mod retry_tests {
-	use std::sync::Arc;
-	use std::time::Instant;
-
-	use glam::{Affine3A, Vec3};
-	use rbx_dom_weak::types::{Content, Vector3};
-
-	use super::super::camera::CameraSpec;
-	use super::super::{Renderer, ViewRequest};
-
-	/// A scene kept with failed loads is prepared again once the first failure it met is due to be
-	/// retried, or once the caches let go of a failure, and drawn as before (its loads failing again
-	/// offline).
-	#[test]
-	fn a_scene_kept_with_failed_loads_is_prepared_again_when_they_are_retried() {
-		let state = std::env::temp_dir().join(format!("r-object-retry-test-{}", std::process::id()));
-		let gpu = crate::render::test_gpu();
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let renderer = Renderer::new(gpu, assets).expect("a renderer");
-		let mut model = crate::scene::build::ModelBuilder::new("Yard");
-		model.part(&crate::scene::build::PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(20.0, 1.0, 20.0), ..Default::default() });
-		let broken = model.part(&crate::scene::build::PartSpec { class: "MeshPart", name: "Broken".into(), size: Vec3::splat(2.0), ..Default::default() });
-		model.set(broken, "MeshContent", Content::from_uri("rbxassetid://6060606"));
-		model.set(broken, "InitialSize", Vector3::new(2.0, 2.0, 2.0));
-		let scene = crate::scene::extract::extract(&model.into_document());
-		let request = ViewRequest { width: 96, height: 64, camera: CameraSpec::LookAt { eye: [8.0, 6.0, -10.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
-		let (first, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
-		assert!(!stats.geometry_reused && !stats.missing.is_empty());
-		assert!(renderer.preparations.kept.lock().iter().all(|kept| kept.retry.is_some()), "kept until its failure is retried");
-		assert!(renderer.render(&scene, std::slice::from_ref(&request)).unwrap().1.geometry_reused);
-		// the failure due now
-		for kept in renderer.preparations.kept.lock().iter_mut() {
-			if let Some(retry) = &mut kept.retry {
-				retry.until = Instant::now();
-			}
-		}
-		let (again, stats) = renderer.render(&scene, std::slice::from_ref(&request)).unwrap();
-		assert!(!stats.geometry_reused, "prepared again once its failure is due");
-		assert!(first[0].rgba == again[0].rgba);
-		// (its failed part prepared anew beside the kept floor: kept from its second preparation on,
-		// Preparations::repeated)
-		assert!(!renderer.render(&scene, std::slice::from_ref(&request)).unwrap().1.geometry_reused);
-		assert!(renderer.render(&scene, std::slice::from_ref(&request)).unwrap().1.geometry_reused, "kept again");
-		// a failure the caches let go of meanwhile (Cache::shrink_to): the next request retries it
-		let key = super::super::scene_key(&scene).unwrap();
-		assert!(renderer.preparations.get(&key, renderer.dropped_failures(false), false).is_some());
-		assert!(renderer.preparations.get(&key, renderer.dropped_failures(false) + 1, false).is_none(), "not kept past a failure let go of");
-		assert!(!renderer.render(&scene, std::slice::from_ref(&request)).unwrap().1.geometry_reused);
-		drop(renderer);
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	#[test]
-	fn offline_view_reuses_preparation_with_missing_assets_without_poisoning_online() {
-		let state = std::env::temp_dir().join(format!("r-object-prepared-offline-isolation-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&state);
-		std::fs::create_dir_all(&state).unwrap();
-		let gpu = crate::render::test_gpu();
-		let online_assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: false, ..r_object_assets::AssetConfig::new(&state) });
-		let online = Renderer::new(gpu, online_assets.clone()).expect("a renderer");
-		let offline = online.with_assets(online_assets.with_offline(true));
-		let mut model = crate::scene::build::ModelBuilder::new("Yard");
-		model.part(&crate::scene::build::PartSpec { name: "Floor".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, -0.5, 0.0)), size: Vec3::new(20.0, 1.0, 20.0), ..Default::default() });
-		let broken = model.part(&crate::scene::build::PartSpec { class: "MeshPart", name: "Broken".into(), size: Vec3::splat(2.0), ..Default::default() });
-		model.set(broken, "MeshContent", Content::from_uri("rbxassetid://6060607"));
-		model.set(broken, "InitialSize", Vector3::new(2.0, 2.0, 2.0));
-		let scene = crate::scene::extract::extract(&model.into_document());
-		let request = ViewRequest { width: 96, height: 64, camera: CameraSpec::LookAt { eye: [8.0, 6.0, -10.0], target: [0.0; 3], fov: 70.0 }, ..Default::default() };
-		let (_, first) = offline.render(&scene, std::slice::from_ref(&request)).unwrap();
-		assert!(!first.geometry_reused && !first.missing.is_empty());
-		let (_, second) = offline.render(&scene, std::slice::from_ref(&request)).unwrap();
-		assert!(second.geometry_reused, "offline view must reuse kept preparation across repeated frames");
-		let key = super::super::scene_key(&scene).unwrap();
-		assert!(online.preparations.get(&key, online.dropped_failures(false), false).is_none(), "online view must not receive offline-only preparation");
-		assert!(online.preparations.get(&key, online.dropped_failures(true), true).is_some(), "offline view still hits its kept preparation");
-		drop((offline, online));
-		let _ = std::fs::remove_dir_all(&state);
-	}
-
-	/// Guards `key.content(image)` for character composite clothing layers in `Key::part`: rewriting a
-	/// local clothing image must invalidate the prepared `SceneKey` even when the URI string is unchanged.
-	#[test]
-	fn rewriting_local_composite_layer_changes_prepared_scene_key() {
-		use crate::scene::character::{Composite, Layer, Layout};
-
-		let dir = std::env::temp_dir().join(format!("r-object-prepared-composite-key-{}", std::process::id()));
-		let _ = std::fs::remove_dir_all(&dir);
-		std::fs::create_dir_all(&dir).unwrap();
-		let shirt = dir.join("shirt.png");
-		std::fs::write(&shirt, b"SHIRT_TEMPLATE_V1").unwrap();
-		let uri = format!("file:///{}", shirt.display().to_string().replace('\\', "/").replace(' ', "%20"));
-
-		let mut model = crate::scene::build::ModelBuilder::new("Rig");
-		model.part(&crate::scene::build::PartSpec { name: "Torso".into(), ..Default::default() });
-		let mut scene = crate::scene::extract::extract(&model.into_document());
-		Arc::make_mut(&mut scene.parts[0]).composite = Some(Composite {
-			layout: Layout::R6,
-			colors: vec![[1.0, 0.8, 0.7]; 6],
-			pants: None,
-			shirt: Some(Layer { image: uri, tint: [1.0, 1.0, 1.0] }),
-			graphic: None,
-			overlay: None,
-		});
-
-		let key_a = super::key(&scene, 0.0, false);
-		std::fs::write(&shirt, b"SHIRT_TEMPLATE_V2").unwrap();
-		let key_b = super::key(&scene, 0.0, false);
-		assert!(!key_a.same(&key_b), "rewriting a local composite layer image must change the prepared SceneKey");
-		let _ = std::fs::remove_dir_all(&dir);
-	}
-}

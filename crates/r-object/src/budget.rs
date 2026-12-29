@@ -27,7 +27,7 @@ use parking_lot::{Condvar, Mutex};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// A load's reservation per byte of input: the measured parse-and-extract peak (~80x) with room.
 pub const LOAD_FACTOR: u64 = 100;
@@ -54,11 +54,11 @@ thread_local! {
 /// [`crate::DEFAULT_MEMORY_FLOOR`] = 4 GB by default). One mode-independent rule so a large foreground
 /// application never raises the bar or forces extra give-ups.
 pub fn floor() -> u64 {
-	let Some(total) = crate::total_memory() else {
+	if crate::total_memory().is_none() {
 		return 0;
-	};
+	}
 	let setting = crate::setting("R_OBJECT_MEMORY_FLOOR_GB");
-	crate::memory_floor(total, setting.as_deref()).unwrap_or(0)
+	crate::memory_floor(setting.as_deref()).unwrap_or(0)
 }
 
 /// A reservation, given back when dropped, on the thread that took it.
@@ -217,8 +217,7 @@ const SAMPLE: Duration = Duration::from_millis(100);
 /// Measured alone through a service (2026-11-02, the commit its GPU memory included): a 1440p bundle
 /// clip 178-319 MB resident and 411-1069 MB committed, a sim's 1440p clip 230-258 and 692-874; a
 /// cutscene (1572 x 862) commits 2.5-4.5 GB, a 4K one 4.2-8.5. The guess, 1440p, a small file: 0.6
-/// and 2.1 GB. It was 1.5 GB and 800 bytes a pixel of commit, asked of the machine's free memory: 4.2
-/// GB for every 1440p clip.
+/// and 2.1 GB.
 pub fn clip_need(pixels: u64, input_bytes: u64) -> Need {
 	Need {
 		resident: (384u64 << 20).saturating_add(pixels.saturating_mul(64)).saturating_add(input_bytes.saturating_mul(SCENE_RESIDENT_FACTOR)),
@@ -228,7 +227,8 @@ pub fn clip_need(pixels: u64, input_bytes: u64) -> Need {
 
 /// [`clip_need`] with decoded sound sources added: PCM f32 stays in system RAM (both resident and
 /// committed).
-pub(crate) fn clip_need_with_audio(pixels: u64, input_bytes: u64, audio_bytes: u64) -> Need {
+#[doc(hidden)]
+pub fn clip_need_with_audio(pixels: u64, input_bytes: u64, audio_bytes: u64) -> Need {
 	clip_need(pixels, input_bytes).add(Need { resident: audio_bytes, commit: audio_bytes })
 }
 
@@ -417,8 +417,10 @@ fn admit_in(budget: &'static Budget, what: &str, key: Option<String>, heuristic:
 			)
 		};
 		let waited = started.elapsed();
-		if waited >= limit || crate::caller_gone() {
-			let gave_up = if waited >= limit {
+		// (a job held up on its way here still says why it waits before it gives up)
+		let over = waited >= limit && (told || limit.is_zero());
+		if over || crate::caller_gone() {
+			let gave_up = if over {
 				format!("{what} gave up after waiting {:.0} s for memory: {}. {}", waited.as_secs_f64(), why(), crate::MEMORY_ADVICE)
 			} else {
 				format!("{what}: its caller went away while it waited for memory ({})", why())
@@ -487,9 +489,6 @@ const GPU_RECHECK: Duration = Duration::from_millis(50);
 /// A draw reserves from its start until its commands are submitted: what it allocated shows in the GPU's
 /// use from then on, and its readbacks (system memory) wait outside.
 ///
-/// It replaces a fixed four draws at once (`r-object serve --gpu-slots`): a fifth render waited for a slot with
-/// the GPU half empty, its scene's loading and its views' recording (CPU work) held up too.
-///
 /// An adapter that gains nothing from draws side by side, or whose memory cannot be read, also takes
 /// only so many at once ([`GpuGate::for_adapter`]): on those every draw started together, a crowd's
 /// two dozen on a software adapter that draws one at a time. Where the count holds whatever the memory
@@ -501,11 +500,18 @@ pub struct GpuGate {
 	inner: Arc<GateInner>,
 }
 
-#[derive(Default)]
 struct GateInner {
 	state: Mutex<Drawing>,
 	ended: Condvar,
 	limits: DrawLimits,
+	/// [`GPU_RECHECK`] (hours in a test that has a draw's end alone wake the ones waiting)
+	recheck: Duration,
+}
+
+impl Default for GateInner {
+	fn default() -> Self {
+		Self { state: Mutex::default(), ended: Condvar::new(), limits: DrawLimits::default(), recheck: GPU_RECHECK }
+	}
 }
 
 /// The most draws a gate starts at once, whatever memory they take (0: no limit).
@@ -651,7 +657,8 @@ impl GpuGate {
 			}
 			// memory frees without a draw ending (other programs'): looked at again; a count only falls
 			// as a draw ends, which wakes this
-			self.inner.ended.wait_for(&mut state, if full { GPU_RECHECK * 20 } else { GPU_RECHECK });
+			let recheck = self.inner.recheck;
+			self.inner.ended.wait_for(&mut state, if full { recheck * 20 } else { recheck });
 		}
 		let waited = started.elapsed();
 		if waiting {
@@ -772,10 +779,9 @@ mod tests {
 		let budget = own();
 		let first = admit_in(budget, "first", None, bytes(MIN_JOB), &|_| 0).unwrap();
 		let relieved = std::sync::atomic::AtomicUsize::new(0);
-		let (started, admitted) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false));
+		let admitted = std::sync::atomic::AtomicBool::new(false);
 		std::thread::scope(|scope| {
 			scope.spawn(|| {
-				started.store(true, std::sync::atomic::Ordering::SeqCst);
 				// more than any machine has: it fits only once it is the budget's first job
 				let _second = admit_in(
 					budget,
@@ -790,10 +796,10 @@ mod tests {
 				.unwrap();
 				admitted.store(true, std::sync::atomic::Ordering::SeqCst);
 			});
-			while !started.load(std::sync::atomic::Ordering::SeqCst) {
-				std::thread::yield_now();
+			while status(budget)["queued"] == 0 {
+				std::thread::sleep(Duration::from_millis(1));
 			}
-			std::thread::sleep(Duration::from_millis(400));
+			std::thread::sleep(Duration::from_millis(200));
 			assert!(!admitted.load(std::sync::atomic::Ordering::SeqCst), "admitted beside a running job it does not fit beside");
 			assert_eq!(status(budget)["queued"], 1);
 			assert!(relieved.load(std::sync::atomic::Ordering::SeqCst) >= 1, "queued without relieving the caches first");
@@ -851,7 +857,8 @@ mod tests {
 		let error = crate::for_caller(caller.clone(), || admit_in(budget, "the second", None, bytes(u64::MAX / 4), &|_| 0)).err().expect("admitted");
 		let waited = started.elapsed();
 		drop(first);
-		assert!(waited >= Duration::from_millis(600) && waited < Duration::from_secs(10), "{waited:?}");
+		// (its own 0.6 s, not the default's minute)
+		assert!(waited >= Duration::from_millis(600) && waited < Duration::from_secs(60), "{waited:?}");
 		let heard = caller.heard.lock().clone();
 		assert_eq!(heard.len(), 1, "said once: {heard:?}");
 		// what it needs, what is free, the floor and how to lower it, to the caller and in the failure
@@ -861,7 +868,10 @@ mod tests {
 			}
 		}
 		assert!(heard[0].starts_with("the second waits for memory: ") && heard[0].contains("gives up after 1 s"), "{}", heard[0]);
-		assert!(format!("{error:#}").starts_with("the second gave up after waiting 1 s for memory: "), "{error:#}");
+		let error = format!("{error:#}");
+		let said = error.strip_prefix("the second gave up after waiting ").and_then(|rest| rest.split_once(" s for memory: ")).and_then(|(seconds, _)| seconds.parse::<u64>().ok());
+		// (0.6 s is said as 1; on a busy machine it may have been longer)
+		assert!(said.is_some_and(|said| (1..=waited.as_secs() + 1).contains(&said)), "{waited:?}: {error}");
 		assert_eq!(status(budget)["queued"], 0);
 	}
 
@@ -870,10 +880,9 @@ mod tests {
 		let budget = own();
 		let first = admit_in(budget, "first", None, bytes(MIN_JOB), &|_| 0).unwrap();
 		let caller = std::rc::Rc::new(Listening { heard: Mutex::new(Vec::new()), wait: "60", gone: true });
-		let started = Instant::now();
 		let error = crate::for_caller(caller, || admit_in(budget, "the second", None, bytes(u64::MAX / 4), &|_| 0)).err().expect("admitted");
 		drop(first);
-		assert!(started.elapsed() < Duration::from_secs(5));
+		// (one that waited its 60 s says that it gave up after them)
 		assert!(format!("{error:#}").contains("its caller went away while it waited for memory"), "{error:#}");
 		assert_eq!(status(budget)["queued"], 0);
 	}
@@ -894,7 +903,7 @@ mod tests {
 		let gate = GpuGate::default();
 		let free = || Some(GpuFree { free: 8 * GB, total: 16 * GB });
 		let admissions: Vec<GpuAdmission> = (0..12).map(|index| draw(&gate, &[set(1000 + index, 300 << 20, false)], &free, &|_| 0)).collect();
-		assert!(admissions.iter().all(|admission| admission.waited < Duration::from_millis(40)));
+		assert_eq!(gate.status()["waited"], 0);
 		assert_eq!(gate.status()["drawing"], 12);
 		assert_eq!(gate.status()["reservedBytes"], 12 * (300u64 << 20));
 		drop(admissions);
@@ -912,7 +921,7 @@ mod tests {
 		let same = draw(&gate, &[set(3840, 2 * GB, false)], &free, &|_| 0);
 		let kept = draw(&gate, &[set(1920, GB, true)], &free, &|_| 0);
 		assert_eq!(gate.status()["reservedBytes"], 2 * GB);
-		assert!(same.waited < Duration::from_millis(40) && kept.waited < Duration::from_millis(40));
+		assert_eq!(gate.status()["waited"], 0);
 		drop((first, same, kept));
 	}
 
@@ -927,6 +936,7 @@ mod tests {
 			0
 		};
 		let first = draw(&gate, &[set(1024, GB, false)], &free, &relieve);
+		let began = Instant::now();
 		let admitted = std::sync::atomic::AtomicBool::new(false);
 		std::thread::scope(|scope| {
 			scope.spawn(|| {
@@ -941,7 +951,11 @@ mod tests {
 			std::thread::sleep(Duration::from_millis(250));
 			assert!(!admitted.load(std::sync::atomic::Ordering::SeqCst), "started beside a draw it does not fit beside");
 			assert_eq!(gate.status()["waiting"], 1);
-			assert_eq!(relieved.load(std::sync::atomic::Ordering::SeqCst), 1, "waited without relieving first");
+			// (once, and once more for each RELIEVE_AGAIN it has waited, not at every look)
+			let times = relieved.load(std::sync::atomic::Ordering::SeqCst);
+			let most = 1 + (began.elapsed().as_secs() / RELIEVE_AGAIN.as_secs()) as usize;
+			assert!(times >= 1, "waited without relieving first");
+			assert!(times <= most, "relieved {times} times, of {most} at most");
 			drop(first);
 		});
 		assert!(admitted.load(std::sync::atomic::Ordering::SeqCst));
@@ -976,35 +990,32 @@ mod tests {
 		assert!(!GpuGate::for_adapter(wgpu::DeviceType::DiscreteGpu).holds_through_readback() && !GpuGate::default().holds_through_readback());
 
 		// one at a time, the second into the very targets the first draws into, memory to spare
-		let gate = GpuGate::limited(DrawLimits { always: 1, unseen: 0 });
+		// (it looks again by itself after hours alone, so what starts the second is the first's end)
+		let limits = DrawLimits { always: 1, unseen: 0 };
+		let gate = GpuGate { inner: Arc::new(GateInner { limits, recheck: Duration::from_secs(3600), ..Default::default() }) };
 		let free = || Some(GpuFree { free: 8 * GB, total: 16 * GB });
 		let first = draw(&gate, &[set(1024, GB, false)], &free, &|_| 0);
-		let relieved = std::sync::atomic::AtomicUsize::new(0);
-		let admitted = std::sync::atomic::AtomicBool::new(false);
-		std::thread::scope(|scope| {
-			scope.spawn(|| {
-				let relieve = |_| {
-					relieved.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-					0
-				};
-				let second = draw(&gate, &[set(1024, GB, false)], &free, &relieve);
-				admitted.store(true, std::sync::atomic::Ordering::SeqCst);
-				assert!(second.waited >= Duration::from_millis(150), "{:?}", second.waited);
-			});
-			while gate.status()["waiting"] == 0 {
-				std::thread::sleep(Duration::from_millis(10));
-			}
-			std::thread::sleep(Duration::from_millis(200));
-			assert!(!admitted.load(std::sync::atomic::Ordering::SeqCst), "started beside the one draw the adapter takes");
-			assert_eq!(gate.status()["drawing"], 1);
-			let ended = Instant::now();
-			drop(first);
-			while !admitted.load(std::sync::atomic::Ordering::SeqCst) {
-				std::thread::sleep(Duration::from_millis(1));
-			}
-			assert!(ended.elapsed() < Duration::from_millis(500), "a draw's end starts the one waiting for it: {:?}", ended.elapsed());
+		let (admitted, admissions) = std::sync::mpsc::channel();
+		// (a thread of its own: one never woken fails the test rather than holding it)
+		let beside = gate.clone();
+		std::thread::spawn(move || {
+			let relieved = std::sync::atomic::AtomicUsize::new(0);
+			let relieve = |_| {
+				relieved.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+				0
+			};
+			let waited = draw(&beside, &[set(1024, GB, false)], &free, &relieve).waited;
+			let _ = admitted.send((waited, relieved.into_inner()));
 		});
-		assert_eq!(relieved.load(std::sync::atomic::Ordering::SeqCst), 0, "a count is not memory: nothing to let go of");
+		while gate.status()["waiting"] == 0 {
+			std::thread::sleep(Duration::from_millis(10));
+		}
+		assert!(admissions.recv_timeout(Duration::from_millis(200)).is_err(), "started beside the one draw the adapter takes");
+		assert_eq!(gate.status()["drawing"], 1);
+		drop(first);
+		let (waited, relieved) = admissions.recv_timeout(Duration::from_secs(60)).expect("a draw's end did not start the one waiting for it");
+		assert!(waited >= Duration::from_millis(150), "{waited:?}");
+		assert_eq!(relieved, 0, "a count is not memory: nothing to let go of");
 		assert_eq!(gate.status()["waited"], 1);
 		assert_eq!(gate.status()["drawing"], 0);
 
@@ -1013,7 +1024,7 @@ mod tests {
 		let gate = GpuGate::limited(DrawLimits { always: 0, unseen: 2 });
 		let unseen = || None;
 		let held = [draw(&gate, &[set(1024, GB, false)], &unseen, &|_| 0), draw(&gate, &[set(2048, GB, false)], &unseen, &|_| 0), draw(&gate, &[set(2048, GB, false)], &unseen, &|_| 0)];
-		assert!(held.iter().all(|admission| admission.waited < Duration::from_millis(40)));
+		assert_eq!(gate.status()["waited"], 0);
 		std::thread::scope(|scope| {
 			let waiter = scope.spawn(|| draw(&gate, &[set(4096, GB, false)], &unseen, &|_| 0).waited);
 			while gate.status()["waiting"] == 0 {
@@ -1026,7 +1037,8 @@ mod tests {
 		});
 		// the same gate with its memory read is held by the memory alone: twelve at once
 		let admissions: Vec<GpuAdmission> = (0..12).map(|index| draw(&gate, &[set(1000 + index, 300 << 20, false)], &free, &|_| 0)).collect();
-		assert!(admissions.iter().all(|admission| admission.waited < Duration::from_millis(40)));
+		assert_eq!(admissions.len(), 12);
+		assert_eq!(gate.status()["waited"], 1, "one waited for memory there is");
 	}
 
 	#[test]
@@ -1045,14 +1057,13 @@ mod tests {
 			)
 		})
 		.expect("solo draw must always start");
-		assert!(admission.waited < Duration::from_millis(40));
 		assert_eq!(relieved.load(std::sync::atomic::Ordering::SeqCst), 0, "solo draw must not relieve or stall");
 		assert!(caller.heard.lock().is_empty(), "solo draw must not warn about waiting");
 		assert_eq!(gate.status()["waited"], 0);
 		drop(admission);
 		// and with no memory known (no Vulkan budget, no adapter counter), every draw starts
-		let unknown = draw(&gate, &[set(4096, 12 * GB, false)], &|| None, &|_| 0);
-		assert!(unknown.waited < Duration::from_millis(40));
+		let _unknown = draw(&gate, &[set(4096, 12 * GB, false)], &|| None, &|_| 0);
+		assert_eq!(gate.status()["waited"], 0);
 	}
 
 	#[test]
