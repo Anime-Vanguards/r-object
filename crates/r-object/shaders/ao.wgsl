@@ -16,15 +16,12 @@ struct AoParams {
 	// x how much lower a sample counts than it is over the pixel's plane (studs a stud of view depth), y the reach (studs),
 	// z the cosine up to which one counts nothing, w the ways each place is seen: 4 quarter turns, 2 opposite ones or 1
 	params: vec4<f32>,
-	// x the power on a sample's cosine over the one up to which it counts nothing; y the difference in depth that counts as none, z the fade's
-	// view depth and w its width (studs)
+	// y the difference in depth that counts as none, z the fade's view depth and w its width (studs); x unused
 	extra: vec4<f32>,
 	// x the weight no occlusion has in the last pass (1 / stud); y and z how alike two steps in 1 / depth are over which the blur goes
-	// on (`runs_on`), y in 1 / stud^2; w how much less a sample counts the less of the normal lies in its
-	// slice, 0 for a view of one frame (`one_frame`)
+	// on (`runs_on`), y in 1 / stud^2; w unused
 	across: vec4<f32>,
-	// x the camera's near plane over its far one, 0 without one; y the frames of a Roblox client a result stands for, 1 or 24; z the power
-	// of a sample's place along the spiral in its distance; w how much more one straight up or down counts than one to the side
+	// x the camera's near plane over its far one, 0 without one; y the frames of a Roblox client a result stands for, 1 or 24; z and w unused
 	planes: vec4<f32>,
 }
 
@@ -56,6 +53,11 @@ fn point(at: vec2<f32>, size: vec2<f32>, depth: f32) -> vec3<f32> {
 	return (ao.forward.xyz + ao.right.xyz * (at.x / size.x * 2.0 - 1.0) + ao.up.xyz * (1.0 - at.y / size.y * 2.0)) * depth;
 }
 
+// A number from 0 to 1 as a 16-bit float holds it: its first 11 bits, the rest cut off
+fn sixteen(a: f32) -> f32 {
+	return bitcast<f32>(bitcast<u32>(a) & 0xffffe000u);
+}
+
 // The planes of the depth the occlusion works on (studs): the documented Camera.NearPlaneZ, and the far one
 const NEAR_PLANE: f32 = 0.1;
 const FAR_PLANE: f32 = 100000.0;
@@ -64,7 +66,7 @@ const FAR_PLANE: f32 = 100000.0;
 // bits, 0.05 studs apart at 50 studs and 0.35 at 540 (the stripes on the far floor of the scene board's camera/fov-1).
 fn held(inverse: f32) -> f32 {
 	let reversed = NEAR_PLANE * inverse - NEAR_PLANE / FAR_PLANE;
-	return (bitcast<f32>(bitcast<u32>(reversed) & 0xffffe000u) + NEAR_PLANE / FAR_PLANE) / NEAR_PLANE;
+	return (sixteen(reversed) + NEAR_PLANE / FAR_PLANE) / NEAR_PLANE;
 }
 
 // A view depth as the blur and the last pass hold it, in units of 1000 studs cut to a 16-bit float as well: 0.008 studs apart at 12
@@ -72,7 +74,7 @@ fn held(inverse: f32) -> f32 {
 // faces the camera the two are the same at about half of all distances and a step apart at the others, which costs it some shade there:
 // by calculation 2 % at 12 studs, 6 % at 36, a third at 401, none at 400.
 fn stored(depth: f32) -> f32 {
-	return bitcast<f32>(bitcast<u32>(depth / 1000.0) & 0xffffe000u) * 1000.0;
+	return sixteen(depth / 1000.0) * 1000.0;
 }
 
 // The half-resolution depth and normal: the farthest of a half-resolution pixel's 2 x 2 pixels, with its normal
@@ -138,32 +140,26 @@ fn fs_ao_half(input: FullscreenOutput) -> AoHalf {
 	return output;
 }
 
-// Results are held in 8-bit steps: a pixel's own is rounded to the nearest, so the last traces of a halo go.
 fn nearest_step(a: f32) -> f32 {
 	return floor(a * 255.0 + 0.5) / 255.0;
 }
-// Whether a result stands for a client's settled frames: then every pass rounds to the nearest (on a floor, rows between two half-resolution
-// ones show it). One frame's results are cut instead, which makes up for some of what the settling darkens.
+// Whether a result stands for a client's settled frames: then it and what each way of the blur makes of it are held as 16-bit floats, and only
+// what is shown lies on 8-bit steps, the nearest. In a view of one frame all of them do: a pixel's own on the nearest, so the last traces of a halo go,
+// the others cut, which makes up for some of what the settling darkens.
 fn is_settled() -> bool {
 	return ao.planes.y > 1.0;
 }
+// A result as it is shown
 fn cut(a: f32) -> f32 {
 	return select(floor(a * 255.0 + 0.001) / 255.0, nearest_step(a), is_settled());
 }
-// The same for an average of results: one frame's, of equal results below 1, comes out a step lower too (grey walls behind bars and plates).
+// An average of results: one frame's, of equal results below 1, comes out a step lower too (grey walls behind bars and plates).
 fn cut_average(a: f32) -> f32 {
-	return select(select(floor(a * 255.0 - 0.002) / 255.0, 1.0, a > 0.99999), nearest_step(a), is_settled());
+	return select(select(floor(a * 255.0 - 0.002) / 255.0, 1.0, a > 0.99999), sixteen(a), is_settled());
 }
-// The disk's result as the blur takes it: a settled one as the 16-bit floats hold it
+// A half-resolution result into its 16-bit float and out of it: a settled one as the float holds it, one frame's the nearest 8-bit step
 fn unblurred(a: f32) -> f32 {
-	return select(nearest_step(a), a, is_settled());
-}
-// a^power, a at least 0 (1: a itself, not a rounding off it)
-fn raised(a: f32, power: f32) -> f32 {
-	if (power == 1.0 || a <= 0.0) {
-		return a;
-	}
-	return pow(a, power);
+	return select(nearest_step(a), sixteen(a), is_settled());
 }
 
 const SAMPLES: i32 = 16;
@@ -178,9 +174,10 @@ const START: f32 = 0.7058;
 
 // The occlusion of a half-resolution pixel C with normal n: each sample's point P counts as if t studs lower than it
 // is over the pixel's plane, t growing with the view depth, v = P - n t - C, c the cosine of v with n:
-// A = max(0, 1 - strength mean(max(0, c - bias)^bend max(0, 1 - (|v| / reach)^2))), faded out with the view depth. The samples lie at 16
-// places along a spiral, as far out as the share of the 16 to a power near 1, each seen in `turns` ways, the places shifted per pixel; a
-// sample's depth is read between
+// A = max(0, 1 - strength mean(w max(0, 1 - (|v| / reach)^2))), faded out with the view depth. In a client's settled frames w is c, and nothing where
+// c isn't over the bias; in a view of one frame it is max(0, c - bias). The samples lie at 16 places along a spiral, evenly further out, each seen in
+// `turns` ways, the places shifted per pixel. One shifted to before the spiral's start lies past the pixel, as far out on the other side; in a view of
+// one frame it stays at the start. A sample's depth is read between
 // the four half-resolution pixels round it, bilinearly in 1 over the depth (as a depth buffer's values lie). One past the right
 // or bottom edge lies at the last place inside, which is two half-resolution pixels before the picture ends (measured to a quarter of a
 // pixel on the right; why isn't known). One past the left or top edge stays where it is, at the depth of the outermost pixel beside it: a
@@ -189,28 +186,14 @@ const START: f32 = 0.7058;
 fn one_frame(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f32>, phase: f32, start: f32) -> f32 {
 	let turns = i32(ao.params.w);
 	let reach = 1.0 / (ao.params.y * ao.params.y);
-	// the eye's ray and what stands square to it and the normal, across and down the picture
-	let eye = normalize(origin);
-	let square = cross(eye, n);
-	let wide = normalize(ao.right.xyz);
-	let tall = -normalize(ao.up.xyz);
-	let eye_over = vec2<f32>(dot(eye, wide), dot(eye, tall));
-	let square_over = vec2<f32>(dot(square, wide), dot(square, tall));
+	let bias = ao.params.z;
+	let alone = !is_settled();
 	var sum = 0.0;
 	for (var i = 0; i < SAMPLES; i++) {
 		let place = f32(i) + phase;
-		let radius = raised(max(place, 0.0) / f32(SAMPLES), ao.planes.z) * ao.right.w + CLOSEST;
+		let radius = select(abs(place), max(place, 0.0), alone) / f32(SAMPLES) * ao.right.w + CLOSEST;
 		let angle = TURN * place + start;
-		let way = vec2<f32>(cos(angle), sin(angle));
-		var share = 1.0;
-		if (ao.across.w > 0.0) {
-			// how much of the normal lies in the slice, the plane through the eye's ray and the sample's way over the picture
-			let along = dot(way, eye_over);
-			let out = dot(way, square_over);
-			let within = sqrt(max(0.0, 1.0 - out * out / max(1.0 - along * along, 1e-6)));
-			share = 1.0 - ao.across.w * (1.0 - within) + ao.planes.w * (way.y * way.y - 0.5);
-		}
-		var offset = way * radius;
+		var offset = vec2<f32>(cos(angle), sin(angle)) * radius;
 		for (var turn = 0; turn < turns; turn++) {
 			let at = min(middle + offset, max(extent - 2.0, vec2<f32>(0.0)));
 			let read = clamp(at, vec2<f32>(0.5), extent - 0.5);
@@ -221,7 +204,9 @@ fn one_frame(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f3
 			let there = 1.0 / max(mix(mix(four.w, four.z, part.x), mix(four.x, four.y, part.x), part.y), 1.0 / FARTHEST);
 			let v = point(at, extent, there) - origin;
 			let d2 = max(dot(v, v), 1e-12);
-			sum += share * raised(max(0.0, dot(v, n) * inverseSqrt(d2) - ao.params.z), ao.extra.x) * max(0.0, 1.0 - d2 * reach);
+			let c = dot(v, n) * inverseSqrt(d2);
+			let counts = select(select(0.0, c, c > bias), max(0.0, c - bias), alone);
+			sum += counts * max(0.0, 1.0 - d2 * reach);
 			offset = select(vec2<f32>(-offset.y, offset.x), -offset, turns == 2);
 		}
 	}
@@ -234,9 +219,10 @@ fn one_frame(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f3
 // frames in the cycle isn't known and changes nothing here. (`phase` holds the shifts' mean already.) A client keeps the results as 16-bit
 // floats, moves them 1/32 of the way to each new frame's and cuts what is past the last bit: 1/2048 from a half up, 1/4096 below. So a kept
 // result rises no more once a frame's is less than KEPT over it, and any frame's under it takes it down. It settles where the frames' whole KEPTs
-// over and under it even out: where one frame in many is darker, up to KEPT below the others. KEPT is 1.13 times those 32 bits, measured: the least that
-// takes 5 of 255 off beside a recorded part that one frame in 24 sees, and the hanging blocks' shade (render::ao `SETTLED`) asks for no less.
-const KEPT: f32 = 1.13 * 32.0 / 2048.0;
+// over and under it even out: where one frame in many is darker, up to KEPT below the others. KEPT is 1.17 times those 32 bits, measured
+// (render::ao `SETTLED`; why it is more than the 32 isn't known): with 1.13 and with 1 the recorded shades are further off, and a part that one frame in
+// 24 sees must take 5 of 255 off beside it, which asks for 1.13 at least.
+const KEPT: f32 = 1.17 * 32.0 / 2048.0;
 const FRAMES: i32 = 24;
 fn settled(middle: vec2<f32>, extent: vec2<f32>, origin: vec3<f32>, n: vec3<f32>, phase: f32) -> f32 {
 	var frames: array<f32, FRAMES>;
@@ -289,7 +275,7 @@ fn fs_ao(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let noise = fract(52.9829189 * fract(dot(0.5 * middle / extent, vec2<f32>(0.06711056, 0.00583715))));
 	let phase = (ORDER[(pixel.y & 3) * 4 + (pixel.x & 3)] + 0.5) / 16.0 - 0.5 + noise;
 	var a = 1.0;
-	if (ao.planes.y > 1.0) {
+	if (is_settled()) {
 		a = settled(middle, extent, origin, n, phase);
 	} else {
 		a = one_frame(middle, extent, origin, n, phase, START);
@@ -369,7 +355,7 @@ fn fs_ao_up(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		}
 		let near = vec2<f32>(0.75) - 0.5 * vec2<f32>(step);
 		let w = near.x * near.y / (abs(stored(1.0 / there) - depth) + ao.extra.y);
-		sum += w * textureLoad(occlusion, q, 0).x;
+		sum += w * unblurred(textureLoad(occlusion, q, 0).x);
 		weights += w;
 	}
 	return vec4<f32>(cut(sum / weights), 0.0, 0.0, 1.0);

@@ -134,9 +134,6 @@ fn faint_edge_off(name: &str) -> [f64; 2] {
 
 /// The faint outer edge of the shade on the same wall and floor, 3 to 9 of 255 deep. Roblox sees each place of the samples' spiral two opposite
 /// ways in a frame and settles over 24 of them. A recording of 2026-12-24.
-///
-/// On this floor the edge is about a quarter of a level too dark, 0.24 under the light 255. Before a sample's share went by its slice of the normal, those rows were
-/// 0.30, 0.43, 0.20, 0.28, 0.22, 0.25, 0.27 and 0.26 darker than Roblox's under the eight lights recorded, from 255 down to the weakest (notes/render.md).
 #[test]
 fn the_faint_edge_of_the_shade_settles_on_two_samples_a_place() {
 	for (off, (rows, roblox)) in faint_edge_off("edge").into_iter().zip(FAINT_EDGE) {
@@ -207,10 +204,10 @@ fn a_wall_far_behind_a_plate_settles_on_the_darker_frames() {
 }
 
 /// A grey block 4 studs wide hanging 0.5 or 1.5 studs over a grey floor, turned 25 degrees and seen from 35 degrees above: the picture's rows 202 to 215
-/// at its near lower edge, and two further down. What shades the floor there lies up the picture from it. With every sample's slice counting alike, however
-/// little of the floor's normal lies in it, the rows are 1.1 and 1.0 of 255 off (rms), up to 1.9 and 1.7 too dark. A recording of 2026-12-27.
+/// at its near lower edge, and two further down. A sample counts by the whole of its cosine once that is over a small one: where each counts by how far it is over it,
+/// bent by a power, the rows are 1.1 and 1.0 of 255 off (rms), up to 1.9 and 1.7 too dark. A recording of 2026-12-27.
 #[test]
-fn a_block_hanging_over_a_floor_shades_it_less_from_across_its_slice() {
+fn a_block_hanging_over_a_floor_shades_it_by_whole_cosines() {
 	let near = [158.1, 154.6, 149.4, 136.0, 132.7, 117.7, 114.8, 101.1, 100.8, 100.6, 110.5, 109.7, 117.0, 115.9, 133.3, 148.8];
 	let high = [159.4, 158.4, 155.0, 147.1, 144.6, 136.5, 133.5, 125.9, 124.5, 124.3, 130.7, 129.9, 134.1, 133.2, 142.4, 151.4];
 	for (gap, eye, roblox) in [(0.5, 4.515, near), (1.5, 5.515, high)] {

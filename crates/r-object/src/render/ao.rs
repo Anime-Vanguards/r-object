@@ -3,7 +3,7 @@
 //! front of it, held a little below the pixel's plane and faded with the view depth, a blur among neighbours near its depth, then
 //! each pixel's of the four results round it by their distance and depth; the forward pass multiplies the flat ambient and the
 //! sky's diffuse light by its square. The passes are the open literature's, the figures measured on Roblox's pictures under flat
-//! white light: floors, walls, boxes and stairs that meet (17 views at 40, 50 and 70 degrees), plates turned by 1 in 40 before a wall, and
+//! white light: floors, walls, boxes and stairs that meet, a block hanging over a floor, plates turned by 1 in 40 before a wall, and
 //! boxes 0.1 to 1 studs before one. The spiral's and the weight's were fitted to those together, and to no scene of the scene board.
 
 use bytemuck::{Pod, Zeroable};
@@ -20,18 +20,20 @@ const WORKING_HEIGHT: f32 = 1116.0;
 /// The same on the mobile path (render::mobile_fast_from_env): a quarter of the pixels of a 720p view, its contact
 /// shading still soft (a Galaxy A30's 1280 x 720 turntable, SSIM 0.999 against the full path's)
 pub const MOBILE_HEIGHT: f32 = 360.0;
-/// A = max(0, 1 - strength mean(max(0, c - bias)^bend max(0, 1 - (|v| / reach)^2))): v = P - n t - C from the pixel's point C to a
-/// sample's P held t lower along the normal n, c the cosine of v with n. The light kept is A^2.
+/// A = max(0, 1 - strength mean(w max(0, 1 - (|v| / reach)^2))): v = P - n t - C from the pixel's point C to a
+/// sample's P held t lower along the normal n, c the cosine of v with n, w what it counts for (`Weight::bias`). The light kept is A^2.
 ///
 /// The weight of a picture that stands for a client's settled frames ([`FRAMES`]), solved through all 24, the blur and the last pass on our own
-/// recordings (studio-automation): the rows of a floor and a wall in 4 views, 8 x 8 pixels at a time on a slope, a corner, a box and stairs, and
-/// white walls 0.5 to 9 studs behind a plate, and the floor under a block hanging 0.5 or 1.5 studs over it in 6. It is 0.28 of 255 off on those (rms)
-/// and as much on the hanging block, 0.34 on another 19 views left out, and 0.24 and 0.32 on two views of a hanging block opened only once it stood. With
-/// `slice` and `upright` at 0 it was 0.31, 0.50, 0.35, 0.44 and 0.62; with `upright` alone at 0 and the rest solved again 0.28, 0.31 and 0.34.
-const SETTLED: Weight = Weight { radius: 36.71, strength: 1.3445, reach: 3.983, bias: 0.0877, lift: 2.241, none: 2.173, bend: 0.8056, spacing: 1.0762, slice: 0.1743, upright: -0.027, turns: 2.0 };
+/// recordings (studio-automation), each recorded under eight strengths of light, which together tell the client's shade to the 8-bit step at each pixel:
+/// 26 views of floors, walls, a corner, a box, slopes and stairs and of a block hanging over a floor, at fields of view of 40, 50 and 70 degrees. Solved freely
+/// it comes to strength 1.209, bias 0.162, lift 2.11, radius 36.1, none 2.13, KEPT 1.18 and own 0.0005; the round figures here draw the 26 views
+/// as well: 0.51 of 255 off (rms, where there is shade), and 0.48 on six views left out. The weight before
+/// (a cosine bent by a power, a sample's share by its slice of the normal and by its way over the picture, results rounded in the blur) was fitted to
+/// levels read back through a tone curve up to 2 steps of the shade off in the middle greys, and needed those three terms for that.
+const SETTLED: Weight = Weight { radius: 36.0, strength: 1.21, reach: 4.0, bias: 0.165, lift: 2.1, none: 2.1, own: 5e-4, turns: 2.0 };
 /// The same of a view that stands for one frame, solved through one with 4 turns (a client's one frame has 2: ours is the calmer picture). There
 /// the faint shade of the samples about 4 studs away is lost in the mean; settled, a few such frames in 24 take up to 5 of 255 off.
-const ONE_FRAME: Weight = Weight { radius: 36.5, strength: 1.266, reach: 4.04, bias: 0.035, lift: 2.0, none: 2.2, bend: 1.0, spacing: 1.0, slice: 0.0, upright: 0.0, turns: 4.0 };
+const ONE_FRAME: Weight = Weight { radius: 36.5, strength: 1.266, reach: 4.04, bias: 0.035, lift: 2.0, none: 2.2, own: 1e-4, turns: 4.0 };
 
 /// What a view's samples count.
 #[derive(Clone, Copy)]
@@ -41,22 +43,17 @@ struct Weight {
 	strength: f32,
 	/// (studs)
 	reach: f32,
-	/// The cosine up to which a sample counts nothing: 2 degrees over the pixel's plane for one frame, 5 for settled ones.
+	/// The cosine up to which a sample counts nothing: 2 degrees over the pixel's plane for one frame, whose samples count by how far theirs is over it;
+	/// 9.5 for settled ones, whose samples count by the whole of theirs once it is over.
 	bias: f32,
 	/// How much lower a sample counts than it is over the pixel's plane, in heights of a half-resolution pixel at its depth: a
 	/// crease's occlusion goes with distance and comes back in a narrow field of view.
 	lift: f32,
 	/// No occlusion counts beside the four results round a pixel with this weight (1 / stud), their distances adding up to 1.
 	none: f32,
-	/// The power on how far a sample's cosine is over `bias`: under 1, one just over it counts more than evenly.
-	bend: f32,
-	/// The power of a sample's place along the spiral, as a share of the 16, in its distance: over 1, they lie closer together near the pixel.
-	spacing: f32,
-	/// How much less a sample counts the less of the normal lies in its slice, the plane through the eye's ray and the sample: 1 - slice (1 - |the
-	/// normal's part in it|). A ground-truth occlusion weighs its slices by that part whole (Jimenez and others 2016). 0 of one frame: not measured.
-	slice: f32,
-	/// How much more a sample straight up or down the picture counts than one to the side (measured only, no reason known).
-	upright: f32,
+	/// A pixel takes the four results round it by their distance over the difference in depth, this many studs more: it keeps the weights finite. One
+	/// frame's views are drawn as well with 0.00003 to 0.001; settled ones fit worse with 0.0002 (0.556 of 255 for 0.538) and 0.0001 (0.573).
+	own: f32,
 	/// The ways each of the 16 places along the spiral is seen in one frame: 4 quarter turns, 2 opposite ones, or 1 (the mobile path).
 	turns: f32,
 }
@@ -72,9 +69,6 @@ const FADE_WIDTH: f32 = 4.1;
 /// before a wall 12 studs away, come out as recorded.
 const SMALL: f32 = 8e-6;
 const ALIKE: f32 = 0.64;
-/// A pixel takes the four results round it by their distance over the difference in depth, OWN studs more: that only keeps the weights
-/// finite (0.00003 to 0.001 draws the recorded views as well).
-const OWN: f32 = 1e-4;
 /// The frames of a Roblox client a picture's occlusion stands for (ao.wgsl `settled`): it repeats every 24 and settles on them, up to 5 of
 /// 255 darker than their mean where one in many is dark. A recording of a part that appears shows it frame by frame: after 4 frames
 /// the shade stands, then sinks 2 of 255 over a hundred more, and once settled it goes through the same 24. A view drawn anew all the time
@@ -89,7 +83,7 @@ const HISTORY_TILE: u32 = 16;
 const DISK_LIST: u64 = 64;
 
 /// The model's parameters: `R_OBJECT_TUNE_AO="radius=36,strength=1.26,..."` (keys radius, bias, strength, reach, lift,
-/// small, alike, own, none, bend, spacing, slice, upright, turns, frames, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
+/// small, alike, own, none, turns, frames, fade, fade_width, samples) overrides them; tools/analysis/ao_fit.py fits through it.
 #[derive(Clone, Copy)]
 struct Tune {
 	radius: Option<f32>,
@@ -99,12 +93,8 @@ struct Tune {
 	lift: Option<f32>,
 	small: f32,
 	alike: f32,
-	own: f32,
+	own: Option<f32>,
 	none: Option<f32>,
-	bend: Option<f32>,
-	spacing: Option<f32>,
-	slice: Option<f32>,
-	upright: Option<f32>,
 	turns: Option<f32>,
 	/// 1 or [`FRAMES`]
 	frames: Option<f32>,
@@ -137,10 +127,7 @@ impl Tune {
 			bias: self.bias.unwrap_or(weight.bias),
 			lift: self.lift.unwrap_or(weight.lift),
 			none: self.none.unwrap_or(weight.none),
-			bend: self.bend.unwrap_or(weight.bend),
-			spacing: self.spacing.unwrap_or(weight.spacing),
-			slice: self.slice.unwrap_or(weight.slice),
-			upright: self.upright.unwrap_or(weight.upright),
+			own: self.own.unwrap_or(weight.own),
 			turns: self.turns.unwrap_or(if mobile { 1.0 } else { weight.turns }),
 		};
 		(frames, weight)
@@ -158,12 +145,8 @@ fn tune() -> Tune {
 			lift: None,
 			small: SMALL,
 			alike: ALIKE,
-			own: OWN,
+			own: None,
 			none: None,
-			bend: None,
-			spacing: None,
-			slice: None,
-			upright: None,
 			turns: None,
 			frames: None,
 			fade_depth: FADE_DEPTH,
@@ -179,12 +162,8 @@ fn tune() -> Tune {
 				"lift" => tune.lift = Some(value),
 				"small" => tune.small = value,
 				"alike" => tune.alike = value,
-				"own" => tune.own = value,
+				"own" => tune.own = Some(value),
 				"none" => tune.none = Some(value),
-				"bend" => tune.bend = Some(value),
-				"spacing" => tune.spacing = Some(value),
-				"slice" => tune.slice = Some(value),
-				"upright" => tune.upright = Some(value),
 				"turns" => tune.turns = Some(value.max(1.0)),
 				"frames" => tune.frames = Some(if value > 1.0 { FRAMES } else { 1.0 }),
 				"fade" => tune.fade_depth = value,
@@ -212,10 +191,9 @@ pub struct AoUniform {
 	params: [f32; 4],
 	/// y the difference in depth that counts as none, z the fade's depth, w its width (studs); x unused
 	extra: [f32; 4],
-	/// x [`Weight::none`], y SMALL, z ALIKE, w [`Weight::slice`]
+	/// x [`Weight::none`], y SMALL, z ALIKE; w unused
 	across: [f32; 4],
-	/// x the camera's near plane over its far one ([`Camera::far_share`]), y the frames a result stands for ([`FRAMES`]), z [`Weight::spacing`],
-	/// w [`Weight::upright`]
+	/// x the camera's near plane over its far one ([`Camera::far_share`]), y the frames a result stands for ([`FRAMES`]); z and w unused
 	planes: [f32; 4],
 }
 
@@ -233,9 +211,9 @@ impl AoUniform {
 			right: axis(matrix.x_axis * (tan * aspect), radius),
 			up: axis(matrix.y_axis * tan, weight.strength),
 			params: [weight.lift * 2.0 * tan / height as f32, weight.reach, weight.bias, weight.turns],
-			extra: [weight.bend, tune.own, tune.fade_depth, tune.fade_width],
-			across: [weight.none, tune.small, tune.alike, weight.slice],
-			planes: [camera.far_share(), frames, weight.spacing, weight.upright],
+			extra: [0.0, weight.own, tune.fade_depth, tune.fade_width],
+			across: [weight.none, tune.small, tune.alike, 0.0],
+			planes: [camera.far_share(), frames, 0.0, 0.0],
 		}
 	}
 }
@@ -438,7 +416,7 @@ impl<'a> AoTargets<'a> {
 		let half_depths = target(lease, &mut textures, "ao half depths", half_width, half_height, AO_SURFACE_FORMAT, 1);
 		let half_normals = target(lease, &mut textures, "ao half normals", half_width, half_height, AO_NORMAL_FORMAT, 1);
 		let settled = target(lease, &mut textures, "ao settled", half_width, half_height, AO_KEPT_FORMAT, 1);
-		let blurred = target(lease, &mut textures, "ao blurred", half_width, half_height, AO_FORMAT, 1);
+		let blurred = target(lease, &mut textures, "ao blurred", half_width, half_height, AO_KEPT_FORMAT, 1);
 		let radius = tune.weight(mobile, live).1.radius * 0.5 / factor;
 		// read by the main pass: not released; a clip's kept one when it keeps its occlusion
 		let history = history.filter(|_| keeps && AoHistory::enabled());
