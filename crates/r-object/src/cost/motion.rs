@@ -24,7 +24,7 @@ use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::Ref;
 
 use super::prices::GuiContent;
-use super::{Analysis, Count, Kind};
+use super::{Analysis, Count, Kind, MapTriangles};
 use crate::render::camera::Camera;
 use crate::render::environment::{moon_direction, sun_direction};
 use crate::scene::extract::blank_decals;
@@ -38,8 +38,8 @@ mod sun;
 
 type Bounds = (Vec3, Vec3);
 
-/// How coarse a shadow map takes a mesh: at its finest level of detail, one coarser or two, no further than its RenderFidelity goes.
-pub(super) const STEPS: usize = 3;
+/// The sun's four maps each take the next level of detail, up to what RenderFidelity allows.
+pub(super) const STEPS: usize = 4;
 
 /// What a frame changed.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -330,7 +330,7 @@ impl Moment {
 			lamp_batch: u64,
 			lamp_side: Option<f32>,
 			look: u64,
-			triangles: [u64; STEPS],
+			triangles: MapTriangles,
 		}
 		let excluded = |id: &Ref| analysis.is_some_and(|a| !a.excluded_parts.is_empty() && a.excluded_parts.contains(id));
 		let mut casters: HashMap<Ref, Vec<Cast>> = HashMap::new();
@@ -349,7 +349,7 @@ impl Moment {
 				} else {
 					batch
 				};
-				of_part.push(Cast { batch, lamp_batch, lamp_side: None, look, triangles: super::in_maps(item) });
+				of_part.push(Cast { batch, lamp_batch, lamp_side: None, look, triangles: super::in_maps(item, part, &analysis.meshes) });
 			}
 		}
 		// of a part that is seen through or not at all, the Decals cast by themselves, one without an image too (client 0.751: an unseen torso with one
@@ -367,7 +367,7 @@ impl Moment {
 					let look = hashed(&(image, tiled));
 					let triangles = super::decal_triangles(part, face, &analysis.meshes);
 					let batch = hashed(&(super::geometry_label(part), face, look));
-					casters.entry(referent).or_default().push(Cast { batch, lamp_batch: batch, lamp_side, look, triangles: [triangles.into(); STEPS] });
+					casters.entry(referent).or_default().push(Cast { batch, lamp_batch: batch, lamp_side, look, triangles: MapTriangles::fixed(triangles) });
 				}
 			}
 		}

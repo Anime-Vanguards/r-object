@@ -10,7 +10,7 @@
 //! - All of a map is drawn again when its window moves: the first map's with the camera, the farther ones' in steps, all of them with the field
 //!   of view and as the light turns ([`Window`]). After a turn of the light nothing is at rest: every group is recent for 300 frames.
 //! - The first map is blurred and copied as one piece, a farther one by those of its tiles that changed and may show ([`Ball::tiles`]).
-//! - The first draws a mesh at its finest level of detail, the second a level coarser, the others two ([`super::STEPS`]), however far it is.
+//! - Each successive map draws a mesh one level coarser if available ([`super::STEPS`]), however far it is.
 
 use std::collections::{HashMap, HashSet};
 
@@ -341,7 +341,7 @@ impl Held {
 				for caster in group.casters.iter().filter(|caster| map.takes(&ball, &axes, group, caster, (side, end))) {
 					layer.batches.insert(caster.batch);
 					if charge {
-						layer.triangles += caster.triangles[detail];
+						layer.triangles += u64::from(caster.triangles.sun[detail]);
 					}
 				}
 			}
@@ -525,7 +525,7 @@ mod tests {
 	/// A cube `size` studs wide, a ball where it has a ball's triangles; `state` tells a change of it.
 	fn cube(sky: &mut Sky, referent: Ref, place: Vec3, size: f32, triangles: u64, state: u64) {
 		let bounds = (place - size * 0.5, place + size * 0.5);
-		let caster = Caster { bounds, diagonal: size * 3f32.sqrt(), longest: size, batch: triangles, lamp_batch: triangles, triangles: [triangles; super::super::STEPS] };
+		let caster = Caster { bounds, diagonal: size * 3f32.sqrt(), longest: size, batch: triangles, lamp_batch: triangles, triangles: super::super::MapTriangles::fixed(triangles as u32) };
 		sky.groups.take(Part { referent, rig: None, cell: crate::lod::group_cell(place).unwrap(), bounds, state, shown: true, look: Some(triangles), casters: vec![caster] });
 	}
 
@@ -543,14 +543,14 @@ mod tests {
 	/// the first in a narrow view.
 	#[test]
 	fn a_farther_map_draws_a_mesh_coarser() {
-		let by_owner = |triangles: [u64; 3], size: Vec3, fov: f32, ahead: &[f32], rig: Option<Ref>| -> Vec<(u64, u64)> {
+		let by_owner = |triangles: [u32; super::super::STEPS], size: Vec3, fov: f32, ahead: &[f32], rig: Option<Ref>| -> Vec<(u64, u64)> {
 			let (spot, referent) = (Vec3::new(64.0, 47032.0, 64.0), Ref::new());
 			let view = view(spot, 0.0, 0.0, fov);
 			let sky = |ahead: f32, state: u64| {
 				let place = spot - Vec3::Z * ahead;
 				let bounds = (place - size * 0.5, place + size * 0.5);
 				let mut sky = lit(Vec3::NEG_Y);
-				let casters = vec![Caster { bounds, diagonal: size.length(), longest: size.max_element(), batch: 0, lamp_batch: 0, triangles }];
+				let casters = vec![Caster { bounds, diagonal: size.length(), longest: size.max_element(), batch: 0, lamp_batch: 0, triangles: super::super::MapTriangles::same(triangles) }];
 				sky.groups.take(Part { referent, rig, cell: crate::lod::group_cell(place).unwrap(), bounds, state, shown: true, look: Some(0), casters });
 				sky
 			};
@@ -559,10 +559,12 @@ mod tests {
 		let (torso, hair) = (Vec3::new(3.657, 3.976, 2.7), Vec3::new(1.446, 1.93, 1.963));
 		let drawn = |triangles, size, fov, ahead: &[f32]| by_owner(triangles, size, fov, ahead, None);
 		let distances = [24.0, 60.0, 130.0, 510.0];
-		assert_eq!(by_owner([3560, 1780, 898], torso, 70.0, &distances, Some(Ref::new())), drawn([3560; 3], torso, 70.0, &distances));
-		assert_eq!(drawn([3560, 1780, 898], torso, 70.0, &[24.0, 60.0, 130.0, 510.0]), [(12, 7156), (9, 3592), (6, 1804), (3, 902)]);
-		assert_eq!(drawn([2072, 1035, 1035], hair, 70.0, &[24.0, 60.0, 130.0, 510.0]), [(12, 5197), (9, 3121), (6, 2078), (3, 1039)]);
-		assert_eq!(drawn([3560, 1780, 898], torso, 20.0, &[12.0, 24.0, 60.0, 300.0]), [(3, 3564), (6, 5360), (6, 2690), (3, 902)]);
+		let body = [3560, 1780, 898, 898];
+		assert_eq!(by_owner(body, torso, 70.0, &distances, Some(Ref::new())), drawn([3560; 4], torso, 70.0, &distances));
+		assert_eq!(drawn(body, torso, 70.0, &distances), [(12, 7156), (9, 3592), (6, 1804), (3, 902)]);
+		assert_eq!(drawn([2072, 1035, 1035, 1035], hair, 70.0, &distances), [(12, 5197), (9, 3121), (6, 2078), (3, 1039)]);
+		assert_eq!(drawn(body, torso, 20.0, &[12.0, 24.0, 60.0, 300.0]), [(3, 3564), (6, 5360), (6, 2690), (3, 902)]);
+		assert_eq!(drawn([1046, 522, 260, 104], torso, 70.0, &distances), [(12, 1952), (9, 902), (6, 372), (3, 108)]);
 	}
 
 	/// Frames of a field of balls, `counts` to a cell from -`across` to `across` and from -`far` cells ahead, with a block in one of them.
@@ -907,7 +909,7 @@ mod tests {
 		let ball = Ball { middle: Vec3::ZERO, radius: 1000.0, reach: 1000.0 * map.reach };
 		let axes = Axes([Vec3::X, Vec3::Y, Vec3::Z]);
 		let takes = |near: Vec3, side| {
-			let caster = Caster { bounds: (near, near + Vec3::splat(2.0)), diagonal: 2.0 * 3f32.sqrt(), longest: 2.0, batch: 0, lamp_batch: 0, triangles: [397; super::super::STEPS] };
+			let caster = Caster { bounds: (near, near + Vec3::splat(2.0)), diagonal: 2.0 * 3f32.sqrt(), longest: 2.0, batch: 0, lamp_batch: 0, triangles: super::super::MapTriangles::fixed(397) };
 			map.takes(&ball, &axes, &Group::default(), &caster, (side, map.window))
 		};
 		// Distances of the inside faces across the light in radii.
@@ -938,7 +940,7 @@ mod tests {
 			assert_eq!(sky.groups.0.len(), 1);
 			let group = sky.groups.0.values_mut().next().unwrap();
 			group.character = character;
-			group.casters[1].triangles = [397, 201, 101];
+			group.casters[1].triangles = super::super::MapTriangles::same([397, 201, 101, 101]);
 			sky
 		};
 		for (character, cost) in [(false, 101), (true, 397)] {
@@ -1020,7 +1022,7 @@ mod tests {
 		let sheet = |x: f32, z: f32, state: u64| {
 			let bounds = (eye + Vec3::new(-1000.0, -12.0, -1000.0), eye + Vec3::new(x, -11.0, z));
 			let size = bounds.1 - bounds.0;
-			let caster = Caster { bounds, diagonal: size.length(), longest: size.max_element(), batch: 0, lamp_batch: 0, triangles: [12; super::super::STEPS] };
+			let caster = Caster { bounds, diagonal: size.length(), longest: size.max_element(), batch: 0, lamp_batch: 0, triangles: super::super::MapTriangles::fixed(12) };
 			let mut sky = lit(light);
 			sky.groups.take(Part { referent, rig: None, cell: glam::IVec3::ZERO, bounds, state, shown: true, look: Some(0), casters: vec![caster] });
 			sky

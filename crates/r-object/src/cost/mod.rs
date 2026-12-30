@@ -89,9 +89,35 @@ fn at_level(item: &Item, rule: ItemLod, level: usize) -> (usize, u64) {
 	(level, u64::from(item.triangles[level]))
 }
 
-/// The triangles of an item in the shadow maps that take it at its finest, a level coarser and two.
-fn in_maps(item: &Item) -> [u64; motion::STEPS] {
-	std::array::from_fn(|level| item.lod.map_or(u64::from(item.triangles[0]), |rule| at_level(item, rule, level).1))
+/// Counts for one mesh. A layer sums them in u64.
+struct MapTriangles {
+	sun: [u32; motion::STEPS],
+	lamps: [u32; 3],
+}
+
+impl MapTriangles {
+	fn same(sun: [u32; motion::STEPS]) -> Self {
+		Self { sun, lamps: [sun[0], sun[1], sun[2]] }
+	}
+
+	fn fixed(count: u32) -> Self {
+		Self::same([count; motion::STEPS])
+	}
+}
+
+/// Performance uses its own levels in the camera but casts the Automatic mesh in the sun's maps
+/// (same asset in all three fidelities, Studio 0.751). Keep local lights on their own steps.
+fn in_maps(item: &Item, part: &Part, meshes: &Meshes) -> MapTriangles {
+	let Some(rule) = item.lod else { return MapTriangles::fixed(item.triangles[0]) };
+	let mut maps = MapTriangles::same(std::array::from_fn(|level| at_level(item, rule, level).1 as u32));
+	if rule.fidelity == crate::lod::PERFORMANCE {
+		maps.sun = if let Some(stats) = meshes.of(&part.geometry).filter(|stats| !stats.lods.is_empty()) {
+			std::array::from_fn(|step| stats.lods[crate::lod::fidelity_level(crate::lod::AUTOMATIC, step, stats.lods.len(), stats.high_quality)])
+		} else {
+			[item.triangles[0]; motion::STEPS]
+		};
+	}
+	maps
 }
 
 /// What a MeshPart's RenderFidelity takes of its chain (crate::lod).
@@ -6572,7 +6598,13 @@ mod tests {
 				model.child(model.model, tree);
 			}
 			let camera = crate::render::camera::CameraSpec::LookAt { eye: [20.0, 10.0, 180.0], target: [20.0, 10.0, 0.0], fov: 70.0 }.place(None, 1920, 1080);
-			opaque(&analyze(model).0.view("trees", &camera, 1920.0 / 1080.0, &CostOptions::default())).triangles
+			let (analysis, scene) = analyze(model);
+			// A Performance copy's generated levels change the camera and local light counts. The file has only one level for the sun.
+			let tree = analysis.items.iter().find(|item| item.lod.is_some_and(|rule| rule.fidelity == crate::lod::PERFORMANCE)).unwrap();
+			let maps = in_maps(tree, &scene.parts[tree.part.unwrap()], &analysis.meshes);
+			assert_eq!(maps.lamps, [100, 49, 24]);
+			assert_eq!(maps.sun, [100; 4]);
+			opaque(&analysis.view("trees", &camera, 1920.0 / 1080.0, &CostOptions::default())).triangles
 		};
 		assert_eq!([crate::lod::PERFORMANCE, crate::lod::AUTOMATIC].map(drawn), [200, 149]);
 		let _ = std::fs::remove_dir_all(&temp);

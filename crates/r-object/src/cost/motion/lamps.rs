@@ -52,7 +52,7 @@ const MIDDLE: i32 = 3;
 /// How many steps larger than at its smallest a light has to look before its maps grow again.
 const GROWS: i32 = 2;
 /// The longest side a caster needs in a PointLight's maps of each size, for each stud it is away: some texels of theirs.
-const LEAST: [f32; super::STEPS] = [0.0060, 0.0088, 0.0186];
+const LEAST: [f32; 3] = [0.0060, 0.0088, 0.0186];
 
 /// A light with Shadows.
 pub(super) struct Lamp {
@@ -471,7 +471,7 @@ impl Held {
 					layer.groups.insert(key);
 					for caster in group.casters.iter().filter(|caster| large(caster) && lamp.holds(way, caster.bounds)) {
 						layer.batches.insert(if group.character { key } else { caster.lamp_batch });
-						layer.triangles += caster.triangles[size];
+						layer.triangles += u64::from(caster.triangles.lamps[size]);
 					}
 				}
 			}
@@ -742,7 +742,7 @@ mod tests {
 		fn groups(&self, frame: u64) -> Groups {
 			let mut groups = Groups::default();
 			let mut take = |referent: Ref, bounds: Bounds, state: u64, triangles: Option<u64>| {
-				let caster = triangles.map(|triangles| Caster { bounds, diagonal: 1.0, longest: 1.0, batch: triangles, lamp_batch: triangles, triangles: [triangles; super::super::STEPS] });
+				let caster = triangles.map(|triangles| Caster { bounds, diagonal: 1.0, longest: 1.0, batch: triangles, lamp_batch: triangles, triangles: super::super::MapTriangles::fixed(triangles as u32) });
 				let cell = crate::lod::group_cell((bounds.0 + bounds.1) * 0.5).unwrap();
 				groups.take(Part { referent, rig: None, cell, bounds, state, shown: caster.is_some(), look: Some(triangles.unwrap_or(0)), casters: caster.into_iter().collect() });
 			};

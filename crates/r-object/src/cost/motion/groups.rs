@@ -56,7 +56,7 @@ pub(super) struct Caster {
 	pub batch: u64,
 	pub lamp_batch: u64,
 	/// By how coarse the map takes it.
-	pub triangles: [u64; super::STEPS],
+	pub triangles: super::MapTriangles,
 }
 
 /// A part, as the maps know it.
