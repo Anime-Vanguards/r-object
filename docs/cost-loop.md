@@ -73,6 +73,68 @@ Only `--preset desktop` applies desktop pricing: its CPU ms is the time a deskto
 
 Desktop `gpuMs` estimates `Stats.RenderGPUFrameTime` at full clock on one fast card. The window costs 0.035 ms plus 0.090 ms per million pixels. `gpuSolidPass` adds 0.007 ms when solids draw and `gpuShadingPass` adds 0.0035 ms once per active kind of shading, shared across the view. The original map fit averaged 4.7 % error over 78 views at 1280 x 720, 5.3 % with one map left out and 6.9 % over 48 views at 1920 x 1080. With the current prices, median error over ten recorded scenes was 7.7 % per frame (8,341 of 23,700 within 5 %) and 6.3 % per half second pooled across takes (139 of 335). A card with little to do can slow its clock and take several times as long. It stands beside `ms`, which holds CPU time alone (how much of the GPU a desktop frame waits for is not known: `gpuToFrame` `value: null`), and is `null` with `--no-pixels`. The preset also reports shader and overdraw work in `gpuUnits`, and ranks findings by combined CPU + `gpuUnits` share so GPU findings are not hidden behind smaller CPU savings. `analysis.json` includes `fidelity` and `unmodeled` sections on every preset so callers know which costs are calibrated versus unmodeled and what measurement settles each gap.
 
+### Desktop estimates with earlier measurements
+
+`python -I tools/cost_forecast.py request.json control.json` reports both the original
+estimate (`rawMs`) and an optional estimate under measured conditions (`forecastMs`).
+Use milliseconds for all costs. The two arrays follow the input order.
+The control must have been available **before** the requested start. Use the same
+clock or frame sequence for both markers and leave time for processing. The caller
+supplies those markers and identifies the session, machine and settings. Give each
+launch a unique session ID and change the profile when the desktop setup changes.
+JSON `null` in the control file leaves the estimate unchanged, with a reason.
+
+For **render CPU**, use only incremental UI costs, such as a stationary panel minus
+an empty screen, or a rebuilt panel minus the stationary one. Group related screens
+under one family. An example request for two estimates
+
+```json
+{"metric":"uiCpu","profile":"desktop-1","session":"b","start":20,
+ "family":"inventory","rawMs":[0.2,0.7]}
+```
+
+Use the latest completed session of the same benchmark, even if its viewport
+size differed. Keep the hardware, graphics quality and benchmark protocol fixed.
+Give one empty-frame reading per screen and round with the family that was
+measured beside it. Some screens in the historical check also informed the
+original prices. Test on independent screens before relying on the adjustment.
+
+```json
+{"profile":"desktop-1","session":"a","available":19,
+ "blanks":[{"family":"hud","ms":1.90},{"family":"dialog","ms":1.92}]}
+```
+
+The earlier empty-screen median, excluding the target family, is 1.91 ms.
+This is twice the 0.955 ms desktop reference used to price screens, so the
+forecast is 0.4 and 1.4 ms. This assumes similar load across sessions.
+Keep whole-frame costs, GPU estimates and waits out of this calculation.
+
+For **GPU time with a fixed overlay**, supply the desktop game-only frame
+estimates and the simulated cost of the overlay above a blank frame.
+
+```json
+{"metric":"overlayGpu","profile":"desktop-1","session":"b","start":80,
+ "overlay":"sheet","gameMs":[0.25,1.0],"overlayMs":3.0}
+```
+
+Collect a separate opening control in this launch. Keep the camera still and
+the overlay, resolution and quality identical. Use the same overlay ID only
+when the drawn content and layout match. An abbreviated control
+
+```json
+{"profile":"desktop-1","session":"b","available":75,"overlay":"sheet",
+ "onMs":[6,8,24],"offMs":[0.5,1.5]}
+```
+
+The measured premium is the difference of the two medians, 7 ms. The resulting
+estimates are 7.25 and 8 ms. The game component stays unchanged. In the desktop
+test the overlay covered the viewport 2,000 times. It ran for 30 sampled frames,
+followed by five settling frames and 25 frames without the overlay. GPU clock
+changes and interactions with the scene can still cause large errors. A zero
+in either overlay window or in the selected CPU blanks keeps the raw estimate.
+The historical tests establish the order of the measurements. They do not
+establish that a running game could receive them in time.
+
 ## Cost attribution
 
 Every unit of work in each view is billed back to the instance responsible (`attribute.rs`):
