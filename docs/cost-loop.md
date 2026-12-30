@@ -135,6 +135,38 @@ in either overlay window or in the selected CPU blanks keeps the raw estimate.
 The historical tests establish the order of the measurements. They do not
 establish that a running game could receive them in time.
 
+For **GPU time at a measured graphics clock**, use the desktop full-clock
+estimate of a whole frame. The following two estimates are alternatives for
+the same instant on the reference card.
+
+```json
+{"metric":"clockGpu","profile":"desktop-1","session":"b","start":1000,
+ "rawMs":[0.1,0.2]}
+```
+
+```json
+{"profile":"desktop-1","session":"b","sampled":900,"available":910,
+ "graphicsMHz":1890}
+```
+
+Use milliseconds on a common time axis for all three markers. Choose the most
+recent positive graphics clock reading sampled more than 20 ms before the
+start, in this session and profile. It must be at most 200 ms old and already
+available when making the forecast. A missing, zero, late or stale reading
+leaves the raw estimates in place. The interval covers a typical poll plus a
+margin for aligning the host clock with the frame. It cannot guarantee that
+the card keeps that frequency.
+
+The estimates here become 0.15 and 0.30 ms. The factor is 2,835 MHz divided
+by the measured clock with a minimum factor of one. Use the same hardware
+as the desktop calibration. Do not combine this scaling with the measured
+overlay correction or apply it directly to a difference. Predict each frame
+before taking differences or medians. In two earlier blur tests this raised
+the number of whole-frame medians within 5% from 62 to 69 of 93 and from
+25 to 45 of 50. The second test still matched only 24 of 48 blur increments.
+The host clock alignment was reconstructed after capture. Performance on
+another card, changing loads or delayed readings can differ.
+
 ## Cost attribution
 
 Every unit of work in each view is billed back to the instance responsible (`attribute.rs`):

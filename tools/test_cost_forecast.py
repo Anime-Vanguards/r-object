@@ -17,6 +17,30 @@ class ForecastTests(unittest.TestCase):
 						gameMs=[.25, 1, 2], overlayMs=3)
 		self.opening = dict(session="b", profile="pc", available=19, overlay="test",
 							onMs=[6, 8, 24], offMs=[.5, 1.5])
+		self.frame = dict(metric="clockGpu", session="b", start=1000, profile="pc", rawMs=[0, .1, .2])
+		self.clock = dict(session="b", profile="pc", sampled=900, available=910, graphicsMHz=1890)
+
+	def test_clock_uses_only_the_prior_sample_for_the_same_session(self):
+		cost = predict(self.frame, self.clock)
+		self.assertEqual(cost["rawMs"], [0, .1, .2])
+		self.assertEqual(cost["factor"], 1.5)
+		self.assertEqual(cost["ageMs"], 100)
+		self.assertAlmostEqual(cost["forecastMs"][1], .15)
+		self.assertAlmostEqual(cost["forecastMs"][2], .30)
+		for mhz in [2835, 2850]:
+			self.assertEqual(predict(self.frame, dict(self.clock, graphicsMHz=mhz))["factor"], 1)
+
+	def test_clock_rejects_malformed_readings_and_post_hoc_data(self):
+		for change in [dict(graphicsMHz=-1), dict(graphicsMHz=True), dict(graphicsMHz=math.inf),
+					   dict(graphicsMHz=math.nan), dict(sampled=911), dict(measuredMs=.2)]:
+			with self.subTest(change=change), self.assertRaises(ValueError):
+				predict(self.frame, dict(self.clock, **change))
+		with self.assertRaises(ValueError):
+			predict(dict(self.frame, measuredMs=.3), self.clock)
+
+	def test_clock_requires_a_recent_completed_poll_with_time_to_spare(self):
+		for sampled in [800, 979.99]:
+			self.assertIsNone(predict(self.frame, dict(self.clock, sampled=sampled, available=990))["fallback"])
 
 	def test_blank_excludes_family_and_scales_only_increments(self):
 		cost = predict(self.cpu, self.blank)
@@ -38,8 +62,11 @@ class ForecastTests(unittest.TestCase):
 			(self.cpu, self.blank, [dict(session="b"), dict(blanks=[self.blank["blanks"][1]]),
 									dict(blanks=[dict(family="hud", ms=0)])]),
 			(self.gpu, self.opening, [dict(session="a"), dict(overlay="other"), dict(onMs=[.8])]),
+			(self.frame, self.clock, [dict(session="a"), dict(graphicsMHz=0), dict(sampled=799),
+									  dict(sampled=980, available=980)]),
 		]:
-			for change in [None, dict(profile="other"), dict(available=20), dict(available=21), *extra]:
+			start = request["start"]
+			for change in [None, dict(profile="other"), dict(available=start), dict(available=start+1), *extra]:
 				with self.subTest(metric=request["metric"], change=change):
 					cost = predict(request, None if change is None else dict(control, **change))
 					self.assertTrue(cost["fallback"])

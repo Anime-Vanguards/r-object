@@ -1,4 +1,4 @@
-"""Estimate desktop UI times from completed control measurements. See docs/cost-loop.md."""
+"""Estimate desktop times from completed control measurements. See docs/cost-loop.md."""
 
 import argparse
 import json
@@ -9,6 +9,13 @@ from statistics import median
 
 # The reference used to normalize desktop UI timings in notes/cost.md.
 EMPTY_MS = 0.955
+# Full graphics clock on the desktop used to price frames in notes/cost.md.
+FULL_MHZ = 2835
+INPUTS = {
+	"uiCpu": {"family", "rawMs"},
+	"overlayGpu": {"overlay", "gameMs", "overlayMs"},
+	"clockGpu": {"rawMs"},
+}
 
 
 def number(value):
@@ -31,23 +38,23 @@ def label(value):
 
 def predict(request, control):
 	"""Use the chosen control only if it was available before this estimate was needed."""
-	if not isinstance(request, dict) or request["metric"] not in ("uiCpu", "overlayGpu"):
-		raise ValueError("expected uiCpu or overlayGpu")
-	cpu = request["metric"] == "uiCpu"
-	fields = {"family", "rawMs"} if cpu else {"overlay", "gameMs", "overlayMs"}
-	if set(request) != fields | {"metric", "profile", "session", "start"}:
+	if not isinstance(request, dict) or not isinstance(request.get("metric"), str) or request["metric"] not in INPUTS:
+		raise ValueError("expected uiCpu, overlayGpu or clockGpu")
+	metric = request["metric"]
+	if set(request) != INPUTS[metric] | {"metric", "profile", "session", "start"}:
 		raise ValueError("supply only the simulated times and their context")
 	profile = label(request["profile"])
 	session = label(request["session"])
 	start = number(request["start"])
-	if cpu:
-		family = label(request["family"])
-		raw = times(request["rawMs"])
-	else:
+	if metric == "overlayGpu":
 		overlay = label(request["overlay"])
 		game = times(request["gameMs"])
 		sheet = number(request["overlayMs"])
 		raw = [number(x + sheet) for x in game]
+	else:
+		raw = times(request["rawMs"])
+		if metric == "uiCpu":
+			family = label(request["family"])
 
 	def result(reason, forecast=None, **details):
 		return dict(metric=request["metric"], session=session, profile=profile, rawMs=raw,
@@ -59,10 +66,26 @@ def predict(request, control):
 		raise ValueError("expected a control object or null")
 	if label(control["profile"]) != profile:
 		return result("different desktop profile")
-	if number(control["available"]) >= start:
+	available = number(control["available"])
+	if available >= start:
 		return result("control was not ready before the start")
 	same = label(control["session"]) == session
-	if cpu:
+	if metric == "clockGpu":
+		if set(control) != {"profile", "session", "sampled", "available", "graphicsMHz"}:
+			raise ValueError("expected only the graphics clock reading and its context")
+		if not same:
+			return result("need the clock from this session")
+		sampled = number(control["sampled"])
+		if sampled > available:
+			raise ValueError("reading predates its sample")
+		mhz = number(control["graphicsMHz"])
+		age = start - sampled
+		if not 20 < age <= 200 or not mhz:
+			return result("need a positive graphics clock sampled over 20 and at most 200 ms earlier")
+		factor = number(max(1, FULL_MHZ / mhz))
+		return result(None, [number(x * factor) for x in raw], graphicsMHz=mhz, ageMs=age, factor=factor)
+
+	if metric == "uiCpu":
 		if same:
 			return result("need an earlier session")
 		# Each blank brackets a particular screen. Leave that screen's whole family out.
