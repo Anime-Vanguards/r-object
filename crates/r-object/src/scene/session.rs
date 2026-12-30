@@ -17,6 +17,8 @@ use crate::render::{Background, Renderer, gpu::Gpu};
 use crate::{job, output};
 
 mod property;
+#[cfg(test)]
+mod tests;
 
 #[doc(hidden)]
 pub const MAX_LINE: usize = 64 * 1024;

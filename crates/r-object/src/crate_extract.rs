@@ -21,6 +21,10 @@ pub use r_object_base::output;
 pub use r_object_base::par;
 pub use r_object_scene::quality;
 pub mod render {
+    #[cfg(test)]
+    pub(crate) use r_object_effects::render::beams;
+    #[cfg(test)]
+    pub(crate) use r_object_scene::render::materials;
     pub use r_object_scene::render::camera;
     pub mod environment {
         pub use r_object_scene::render::environment::in_scene;
@@ -38,6 +42,8 @@ pub mod render {
         pub(crate) use r_object_scene::render::live_gpu::in_scene::{PartDiff, classify_part_diff, part_lightgrid_same, part_local_filler_same};
     }
     pub mod particles {
+        #[cfg(test)]
+        pub(crate) use r_object_effects::render::particles::{CachedEmitterSlot, quads, simulate};
         pub use r_object_scene::render::particles::in_scene;
         #[allow(unused_imports)]
         pub(crate) use r_object_scene::render::particles::in_scene::PARTICLE_RADIANCE;
@@ -60,6 +66,10 @@ pub mod scene {
     pub mod made;
     pub mod playback {
         pub use r_object_playback::scene::playback::*;
+        #[cfg(test)]
+        mod in_tests_scene;
+        #[cfg(test)]
+        pub(crate) use in_tests_scene::drawn_scene;
         #[allow(unused_imports)]
         pub(crate) use r_object_playback::scene::playback::live::{Changes, FileOverlay, LiveState};
         #[allow(unused_imports)]
@@ -69,6 +79,8 @@ pub mod scene {
         pub use r_object_scene::scene::terrain::*;
         pub use r_object_playback::scene::terrain::live;
         pub(crate) use r_object_playback::scene::terrain::live::LiveTerrain;
+        #[cfg(test)]
+        pub(super) mod tests;
     }
     pub mod typed_delta;
     pub use r_object_playback::scene::playback::Playback;
@@ -79,6 +91,15 @@ pub mod service {
     pub use r_object_base::service::in_base;
     pub use r_object_base::service::token;
 }
+// The terrain tests use the capture client's encoder to write playback actions.
+#[cfg(test)]
+mod studio {
+    pub(crate) mod mcp {
+        mod base64;
+        pub(crate) use base64::base64_encode;
+    }
+}
+
 pub use r_object_base::testing;
 pub mod video {
     pub use r_object_playback::video::in_playback;

@@ -1187,4 +1187,7 @@ fn differs(a: &Document, b: &Document) -> Option<String> {
 	None
 }
 
-
+#[cfg(test)]
+mod terrain_tests;
+#[cfg(test)]
+mod tests;

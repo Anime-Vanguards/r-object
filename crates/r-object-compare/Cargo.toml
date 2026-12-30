@@ -43,3 +43,7 @@ rbx_xml = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true }
+
+[dev-dependencies]
+# The session pixel test renders the same model with an ordinary file job.
+r-object-video = { path = "../r-object-video", default-features = false }

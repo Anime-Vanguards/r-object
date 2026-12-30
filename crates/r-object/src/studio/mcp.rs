@@ -13,6 +13,9 @@ use serde_json::{Value, json};
 
 use crate::scene::terrain::unbase64;
 
+mod base64;
+pub use base64::base64_encode;
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct StudioEntry {
 	pub id: String,
@@ -247,20 +250,6 @@ const BASE64_DECODE: &str = r#"local function __r_object_unbase64(s)
 	end
 	return out
 end"#;
-
-const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-pub fn base64_encode(bytes: &[u8]) -> String {
-	let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-	for chunk in bytes.chunks(3) {
-		let n = (chunk[0] as u32) << 16 | (*chunk.get(1).unwrap_or(&0) as u32) << 8 | *chunk.get(2).unwrap_or(&0) as u32;
-		out.push(ALPHABET[(n >> 18) as usize & 63] as char);
-		out.push(ALPHABET[(n >> 12) as usize & 63] as char);
-		out.push(if chunk.len() > 1 { ALPHABET[(n >> 6) as usize & 63] as char } else { '=' });
-		out.push(if chunk.len() > 2 { ALPHABET[n as usize & 63] as char } else { '=' });
-	}
-	out
-}
 
 #[cfg(test)]
 mod tests {

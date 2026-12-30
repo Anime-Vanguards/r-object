@@ -32,3 +32,8 @@ rayon = { workspace = true }
 png = { workspace = true }
 rbx_binary = { workspace = true }
 rbx_dom_weak = { workspace = true }
+
+[dev-dependencies]
+# Live tests replay a model archive and compare the particles and beams it draws.
+r-object-archive = { workspace = true }
+r-object-effects = { path = "../r-object-effects", default-features = false }

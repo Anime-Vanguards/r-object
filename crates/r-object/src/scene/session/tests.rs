@@ -1,5 +1,11 @@
-use super::*;
+use rbx_dom_weak::{InstanceBuilder, WeakDom};
+use serde_json::{Value, json};
+
+use super::{MAX_DEPTH, MAX_LINE, Session};
+use crate::render::{Background, Renderer};
 use crate::scene::build::{ModelBuilder, PartSpec};
+use crate::scene::{extract, load};
+use crate::output;
 
 fn session(test: &str) -> Session {
 	let directory = std::env::temp_dir().join(format!("r-object-scene-{test}-{}", std::process::id()));
@@ -165,6 +171,8 @@ fn depth_limit_rejects_only_the_new_child() {
 // offline file job, independently authored, with no ids and no session save.
 #[test]
 fn pixels_match_offline_jobs_before_and_after_edit() {
+	use r_object_video::job;
+
 	let mut session = session("pixels");
 	let dir = session.directory.clone();
 	let renderer = |cache: &str| {

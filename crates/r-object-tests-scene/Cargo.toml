@@ -36,9 +36,6 @@ r-object-base = { path = "../r-object-base" }
 r-object-scene = { path = "../r-object-scene" }
 r-object-playback = { path = "../r-object-playback" }
 r-object-extract = { path = "../r-object-extract" }
-r-object-draw = { path = "../r-object-draw" }
-r-object-light = { path = "../r-object-light" }
 r-object-effects = { path = "../r-object-effects" }
 r-object-render = { path = "../r-object-render" }
-r-object-compare = { path = "../r-object-compare" }
 r-object-video = { path = "../r-object-video" }

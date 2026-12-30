@@ -1,6 +1,7 @@
-//! What the crate `tests-scene` has of `scene::playback`, which itself is in `playback`
+//! Playback helpers shared by the live and clip tests.
 
-use super::*;
+use super::Resolved;
+use crate::scene::{Scene, load::Document};
 
 /// The scene `resolved` draws at its moment; `document` is left as it was.
 #[cfg(test)]

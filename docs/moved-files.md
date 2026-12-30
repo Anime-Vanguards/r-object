@@ -60,16 +60,16 @@ A patch from before the change mostly still applies to the files in the second t
 | `scene/chrome.rs` | `-scene` | `scene/chrome/in_playback.rs` (`-playback`), `scene/chrome/tests.rs` (`-tests-scene`) |
 | `scene/collision.rs` | `-scene` | `scene/collision/tests.rs` (`-tests-scene`) |
 | `scene/constraints.rs` | `-scene` | `scene/constraints/tests.rs` (`-tests-scene`) |
-| `scene/extract.rs` | `-extract` | `scene/extract/in_scene.rs` (`-scene`), `scene/extract/mesh_type.rs` (`-scene`) |
+| `scene/extract.rs` | `-extract` | `scene/extract/in_scene.rs` (`-scene`), `scene/extract/mesh_type.rs` (`-scene`), `scene/extract/reuse_tests.rs` (`-tests-scene`) |
 | `scene/guis.rs` | `-extract` | `scene/guis/in_scene.rs` (`-scene`) |
 | `scene/legacy.rs` | `-extract` | `scene/legacy/in_scene.rs` (`-scene`) |
-| `scene/live.rs` | `-extract` | `scene/live/tests.rs` (`-tests-scene`) |
-| `scene/live_terrain_tests.rs` | `scene/live/terrain_tests.rs`, `-tests-scene` |  |
+| `scene/live.rs` | `-extract` | `scene/live/tests.rs` (`-extract`) |
+| `scene/live_terrain_tests.rs` | `scene/live/terrain_tests.rs`, `-extract` |  |
 | `scene/load.rs` | `-scene` | `scene/load/tests.rs` (`-tests-scene`) |
-| `scene/playback.rs` | `-playback` | `scene/playback/in_scene.rs` (`-scene`), `scene/playback/in_tests_scene.rs` (`-tests-scene`), `scene/playback/moments.rs` (`-tests-scene`), `scene/playback/tests.rs` (`-tests-scene`) |
+| `scene/playback.rs` | `-playback` | `scene/playback/in_scene.rs` (`-scene`), `scene/playback/in_tests_scene.rs` (`-tests-scene` and `-extract` tests), `scene/playback/moments.rs` (`-tests-scene`), `scene/playback/tests.rs` (`-tests-scene`) |
 | `scene/playback/live.rs` | `-playback` | `scene/playback/live/zoom_tests.rs` (`-tests-scene`) |
-| `scene/terrain_own_tests.rs` | `scene/terrain/tests/own.rs`, `-tests-scene` |  |
-| `scene/terrain_tests.rs` | `scene/terrain/tests.rs`, `-tests-scene` |  |
+| `scene/terrain_own_tests.rs` | `scene/terrain/tests/own.rs`, `-extract` |  |
+| `scene/terrain_tests.rs` | `scene/terrain/tests.rs`, `-extract` |  |
 | `script.rs` | `r-object` | `script/in_base.rs` (`-base`) |
 | `service/mod.rs` | `-service` | `service/in_base.rs` (`-base`), `service/in_draw.rs` (`-draw`) |
 | `studio/calibrate.rs` | `-calibrate` | `studio/calibrate/in_calibrate_scenes.rs` (`-calibrate-scenes`), `studio/calibrate/in_compare.rs` (`-compare`) |
@@ -79,6 +79,7 @@ A patch from before the change mostly still applies to the files in the second t
 | `studio/calibrate/particles.rs` | `-calibrate-scenes` | `studio/calibrate/particles/in_compare.rs` (`-compare`) |
 | `studio/calibrate/timeline.rs` | `-calibrate-scenes` | `studio/calibrate/timeline/in_compare.rs` (`-compare`) |
 | `studio/compare.rs` | `-compare` | `studio/compare/in_calibrate_scenes.rs` (`-calibrate-scenes`) |
+| `studio/mcp.rs` | `-compare` | `studio/mcp/base64.rs` (`-compare` and `-extract` tests) |
 | `video.rs` | `-video` | `video/in_playback.rs` (`-playback`), `video/in_render.rs` (`-render`), `video/tests.rs` (`-tests-parts`) |
 
 ## Files as they were
@@ -89,7 +90,7 @@ A patch from before the change mostly still applies to the files in the second t
 | `r-object-base` | `apng.rs`, `budget.rs`, `clean.rs`, `mixer_rules.rs`, `nvenc.rs`, `par.rs`, `x264.rs`; `service/`: `http.rs`, `token.rs` |
 | `r-object-calibrate` | `studio/calibrate/`: `bloom.rs`, `legacy.rs`, `lightgrid.rs`, `post.rs`, `scroll.rs`, `shadows.rs`, `trails.rs` |
 | `r-object-calibrate-scenes` | `studio/calibrate/`: `characters.rs`, `environment.rs`, `lights.rs` |
-| `r-object-compare` | `scene/`: `session.rs`; `scene/session/`: `property.rs`; `studio/calibrate/`: `exposure.rs`, `sweep.rs`; `studio/`: `capture.rs`, `control.rs`, `evidence.rs`, `export.rs`, `mcp.rs`, `mod.rs`, `place.rs`; `studio/compare/`: `camera_readback_tests.rs`, `quality_tests.rs`; `studio/control/`: `tests.rs`; `studio/evidence/`: `tests.rs` |
+| `r-object-compare` | `scene/`: `session.rs`; `scene/session/`: `property.rs`, `tests.rs`; `studio/calibrate/`: `exposure.rs`, `sweep.rs`; `studio/`: `capture.rs`, `control.rs`, `evidence.rs`, `export.rs`, `mod.rs`, `place.rs`; `studio/compare/`: `camera_readback_tests.rs`, `quality_tests.rs`; `studio/control/`: `tests.rs`; `studio/evidence/`: `tests.rs` |
 | `r-object-cost` | `cost/`: `agent.rs`, `attribute.rs`, `canvas.rs`, `edits.rs`, `findings.rs`, `grid.rs`, `ids.rs`, `images.rs`, `pixels.rs`, `prices.rs`, `report.rs`, `timeline.rs`; `inspect.rs` |
 | `r-object-draw` | `cost/`: `cull.rs`, `meshes.rs`; `render/`: `clouds.rs`, `culling.rs`, `gpu_lost.rs`, `light_clusters.rs`, `materials.rs`, `organic_noise.rs`, `own_art.rs`, `own_sky.rs`, `plastic_grain.rs`, `profile.rs`, `renderdoc.rs`, `resources.rs`, `runs.rs`, `surface_atlas.rs`, `texture_pack.rs`, `wang_index.rs`; `render/clouds/`: `generic.rs`, `own.rs` |
 | `r-object-effects` | `render/skinning/`: `facs.rs` |
@@ -104,5 +105,5 @@ A patch from before the change mostly still applies to the files in the second t
 | `r-object-tests-docs` | `render/`: `camera_docs_tests.rs`, `docs_light_source_tests.rs`, `docs_lighting_tests.rs`, `docs_material_tests.rs`, `docs_post_tests.rs`, `docs_sky_tests.rs`, `docs_surfaces_tests.rs`, `gaps_tests.rs`, `particle_docs_tests.rs`, `recorded_cells.rs`, `recorded_cells_tests.rs`, `recorded_effect_cells_tests.rs`, `surface_rule_tests.rs`, `terrain_docs_tests.rs`, `world_docs_tests.rs`; `render/docs_material_tests/`: `base_materials.rs`, `mapped_reflections.rs`, `mirror_scope.rs`, `newer_materials.rs`; `render/docs_surfaces_tests/`: `mapped_reflections.rs`; `render/terrain_docs_tests/`: `mapped_reflections.rs`, `projection.rs` |
 | `r-object-tests-recorded` | `render/`: `recorded_adornments_tests.rs`, `recorded_beams_tests.rs`, `recorded_blur_tests.rs`, `recorded_camera_tests.rs`, `recorded_clothing_tests.rs`, `recorded_decals_tests.rs`, `recorded_effects_tests.rs`, `recorded_faces.rs`, `recorded_far_tile_tests.rs`, `recorded_finish_tests.rs`, `recorded_forcefield_depth_tests.rs`, `recorded_gui_tests.rs`, `recorded_light_sources_tests.rs`, `recorded_light_tests.rs`, `recorded_lighting_tests.rs`, `recorded_materials_tests.rs`, `recorded_mesh_cull_tests.rs`, `recorded_mesh_uv_tests.rs`, `recorded_meshes_tests.rs`, `recorded_mirror_tests.rs`, `recorded_mixed_lights_tests.rs`, `recorded_name_tag_tests.rs`, `recorded_parts_tests.rs`, `recorded_post_tests.rs`, `recorded_sky_tests.rs`, `recorded_statement_tests.rs`, `recorded_sun_tests.rs`, `recorded_terrain_tests.rs`, `recorded_tricks_faces_tests.rs`, `recorded_tricks_tests.rs`, `recorded_truss_tests.rs`, `recorded_water_tests.rs`, `recorded_world_tests.rs` |
 | `r-object-tests-render` | `render/`: `cutout_depth_tests.rs`, `direct_light_tests.rs`, `glass_highlight_tests.rs`, `glass_tests.rs`, `internal_tests.rs`, `local_light_tests.rs`, `mobile_tests.rs`, `neon_mesh_tests.rs`, `post_tests.rs`, `quality_tests.rs`, `recorded_decal_material_tests.rs`, `recorded_decal_order_tests.rs`, `recorded_emitter_order_tests.rs`, `recorded_forcefield_decal_tests.rs`, `scene_step_tests.rs`, `sky_image_tests.rs`, `sun_shadow_tests.rs`, `texture_alpha_tests.rs`, `tone_tests.rs` |
-| `r-object-tests-scene` | `scene/`: `docs_light_tests.rs`, `documented_tests.rs`; `scene/session/`: `tests.rs` |
+| `r-object-tests-scene` | `scene/`: `docs_light_tests.rs`, `documented_tests.rs` |
 | `r-object-video` | `audio.rs`, `lint.rs`, `viewport.rs` |

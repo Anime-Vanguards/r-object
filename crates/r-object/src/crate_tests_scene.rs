@@ -4,59 +4,20 @@
 #![cfg(test)]
 #![allow(unexpected_cfgs)]
 
-#[cfg(test)]
-pub use r_object_base::apng;
-#[cfg(test)]
-pub use r_object_video::audio;
-#[cfg(test)]
-pub use r_object_base::budget;
-#[cfg(test)]
-pub use r_object_base::clean;
-pub mod cost {
-    #[cfg(test)]
-    pub use r_object_draw::cost::cull;
-    #[cfg(test)]
-    pub use r_object_draw::cost::in_draw;
-    #[cfg(test)]
-    pub use r_object_scene::cost::in_scene;
-    #[cfg(test)]
-    pub use r_object_draw::cost::meshes;
-}
-#[cfg(test)]
-pub use r_object_base::in_base;
-pub mod job {
-    #[cfg(test)]
-    pub use r_object_video::job::*;
-}
-#[cfg(test)]
-pub use r_object_video::lint;
-#[cfg(test)]
-pub use r_object_scene::lod;
-#[cfg(test)]
-pub use r_object_base::mixer_rules;
+pub use r_object_base::output;
+pub use r_object_video::{audio, job, video};
+
 pub mod mp4 {
-    #[cfg(test)]
     pub use r_object_base::mp4::*;
-    #[cfg(test)]
+
     mod tests;
 }
-#[cfg(test)]
-pub use r_object_base::nvenc;
-#[cfg(test)]
-pub use r_object_base::output;
-#[cfg(test)]
-pub use r_object_base::par;
-#[cfg(test)]
-pub use r_object_scene::quality;
+
 pub mod render {
-    #[cfg(test)]
-    pub use r_object_render::render::*;
-    pub mod beams {
-        #[cfg(test)]
-        pub use r_object_effects::render::beams::*;
-        #[cfg(test)]
-        pub use r_object_render::render::beams::in_render;
-    }
+    pub use r_object_render::render::{Background, Renderer, ViewRequest, test_gpu};
+    pub use r_object_effects::render::{beams, guis, particles};
+    pub use r_object_scene::render::{camera, materials};
+
     pub mod chrome {
         #[cfg(test)]
         pub use r_object_effects::render::chrome::*;
@@ -75,63 +36,6 @@ pub mod render {
         #[cfg(test)]
         #[allow(unused_imports)]
         pub(crate) use r_object_scene::scene::chrome::Timing;
-    }
-    pub mod composite {
-        #[cfg(test)]
-        pub use r_object_effects::render::composite::*;
-        #[cfg(test)]
-        pub use r_object_render::render::composite::in_render;
-    }
-    pub mod environment {
-        #[cfg(test)]
-        pub use r_object_draw::render::environment::*;
-    }
-    pub mod guis {
-        #[cfg(test)]
-        pub use r_object_effects::render::guis::*;
-        #[cfg(test)]
-        pub use r_object_render::render::guis::in_render;
-        pub use r_object_render::render::guis::in_render::FrameGuis;
-    }
-    pub mod kept_shadows {
-        #[cfg(test)]
-        pub use r_object_effects::render::kept_shadows::*;
-        #[cfg(test)]
-        pub use r_object_render::render::kept_shadows::in_render;
-    }
-    pub mod lightgrid {
-        #[cfg(test)]
-        pub use r_object_light::render::lightgrid::*;
-    }
-    pub mod particles {
-        #[cfg(test)]
-        pub use r_object_effects::render::particles::*;
-        #[cfg(test)]
-        pub use r_object_render::render::particles::in_render;
-    }
-    pub mod skinning {
-        #[cfg(test)]
-        pub use r_object_effects::render::skinning::*;
-        #[cfg(test)]
-        pub use r_object_render::render::skinning::in_render;
-    }
-    pub mod texels {
-        #[cfg(test)]
-        pub use r_object_draw::render::texels::*;
-        #[cfg(test)]
-        pub use r_object_render::render::texels::in_render;
-    }
-    pub mod texture_files {
-        #[cfg(test)]
-        pub use r_object_effects::render::texture_files::*;
-        #[cfg(test)]
-        pub use r_object_render::render::texture_files::in_render;
-    }
-    pub mod trails {
-        #[cfg(test)]
-        pub use r_object_effects::render::trails::*;
-        #[cfg(test)]
-        pub use r_object_render::render::trails::in_render;
     }
 }
 pub mod scene {
@@ -208,14 +112,7 @@ pub mod scene {
         #[cfg(test)]
         pub use r_object_extract::scene::legacy::*;
     }
-    pub mod live {
-        #[cfg(test)]
-        pub use r_object_extract::scene::live::*;
-        #[cfg(test)]
-        mod terrain_tests;
-        #[cfg(test)]
-        mod tests;
-    }
+    pub use r_object_extract::scene::live;
     pub mod load {
         #[cfg(test)]
         pub use r_object_scene::scene::load::*;
@@ -269,63 +166,18 @@ pub mod scene {
         #[allow(unused_imports)]
         pub(crate) use crate::scene::props;
     }
-    pub mod session {
-        #[cfg(test)]
-        pub use r_object_compare::scene::session::*;
-        #[cfg(test)]
-        mod tests;
-        #[cfg(test)]
-        #[allow(unused_imports)]
-        pub(crate) use r_object_scene::render::in_scene::Background;
-        #[allow(unused_imports)]
-        pub(crate) use rbx_dom_weak::{InstanceBuilder, WeakDom};
-        #[cfg(test)]
-        #[allow(unused_imports)]
-        pub(crate) use r_object_render::render::Renderer;
-        #[allow(unused_imports)]
-        pub(crate) use serde_json::{Value, json};
-        #[allow(unused_imports)]
-        pub(crate) use crate::scene::{extract, load};
-        #[allow(unused_imports)]
-        pub(crate) use crate::{job, output};
-    }
     pub mod terrain {
         #[cfg(test)]
         pub use r_object_scene::scene::terrain::*;
         #[cfg(test)]
         pub use r_object_playback::scene::terrain::live;
-        #[cfg(test)]
-        pub(super) mod tests;
     }
     #[cfg(test)]
     pub use r_object_extract::scene::typed_delta;
     pub use r_object_playback::scene::playback::Playback;
 }
-#[cfg(test)]
-pub use r_object_base::script;
-pub mod service {
-    #[cfg(test)]
-    pub use r_object_base::service::http;
-    #[cfg(test)]
-    pub use r_object_base::service::in_base;
-    #[cfg(test)]
-    pub use r_object_draw::service::in_draw;
-    #[cfg(test)]
-    pub use r_object_base::service::token;
-}
-#[cfg(test)]
-pub use r_object_compare::studio;
-#[cfg(test)]
+
 pub use r_object_base::testing;
-pub mod video {
-    #[cfg(test)]
-    pub use r_object_video::video::*;
-}
-#[cfg(test)]
-pub use r_object_video::viewport;
-#[cfg(r_object_x264)]
-#[cfg(test)]
-pub use r_object_base::x264;
 
 /// Marks a unit-test process before `main` (testing.rs)
 #[cfg(test)]
