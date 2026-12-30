@@ -15,6 +15,7 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::{BVec2, Vec2, Vec3, Vec3Swizzles};
+use rbx_dom_weak::types::Ref;
 
 use super::groups::{Caster, FRAME, Group, Groups, rested};
 use super::{Bounds, Skylit, View};
@@ -167,7 +168,7 @@ impl Map {
 	fn ball(&self, view: &View, axes: &Axes) -> Ball {
 		let radius = self.radius(view);
 		let ahead = if self.near == 0.0 { radius } else { self.far };
-		let mut middle = axes.along(view.eye + view.look * ahead);
+		let mut middle = axes.along(view.ahead(ahead));
 		if self.near > 0.0 {
 			let step = radius / STEPS;
 			middle = (middle / step).round() * step;
@@ -201,7 +202,7 @@ struct Window {
 impl Window {
 	fn of(map: &Map, view: &View, axes: &Axes) -> Self {
 		let radius = map.radius(view);
-		let end = view.eye + view.look * map.far;
+		let end = view.ahead(map.far);
 		let (right, up) = (view.right * (map.far * view.wide), view.up * (map.far * view.tall));
 		let (mut low, mut high) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
 		for corner in [view.eye, end + right + up, end + right - up, end - right + up, end - right - up] {
@@ -225,6 +226,9 @@ impl Window {
 #[derive(Default)]
 pub(super) struct Held {
 	groups: HashMap<u64, Kept>,
+	hops: HashMap<Ref, (u64, u64)>,
+	apart: HashMap<Ref, Arrival>,
+	visitors: HashMap<u64, Visitors>,
 	windows: [Option<Window>; 4],
 	/// The last direction drawn, even through consecutive frames without light.
 	light: Option<Vec3>,
@@ -236,9 +240,28 @@ pub(super) struct Held {
 	pub lit: Skylit,
 }
 
+struct Arrival {
+	cell: u64,
+	state: u64,
+	changed: f32,
+}
+
+/// What to take out of the cell's rest clock, but not out of the tile updates.
+#[derive(Default)]
+struct Visitors {
+	state: u64,
+	parts: u64,
+	count: u64,
+	recent: HashSet<usize>,
+}
+
 struct Kept {
 	state: u64,
 	parts: u64,
+	/// Full group, including recent arrivals, for the dirty tiles.
+	raw: (u64, u64),
+	raw_came: f32,
+	cell: u64,
 	/// When any of it changed last, and when a part came or left.
 	changed: f32,
 	came: f32,
@@ -261,21 +284,83 @@ struct Layer {
 }
 
 impl Held {
-	/// The maps drawn again in the frame at `at` seconds, which shows `now` in `view`; `before` and `was` are the world and the view a frame
-	/// earlier.
-	pub(super) fn drawn(&mut self, now: &Sky, before: &Sky, view: &View, was: &View, at: f32) -> Count {
-		if !self.at.is_some_and(|last| at > last && at - last < 1.5 * FRAME) {
-			// (frames were left out: the maps are taken to stand as the one before drew them)
-			self.turn(before.light, at - 2.0 * FRAME);
-			self.light = before.light;
-			self.windows = [None; 4];
-			if let Some(light) = before.light {
-				let axes = Axes::of(light);
-				self.windows = MAPS.each_ref().map(|map| Some(Window::of(map, was, &axes)));
-			}
-			// (what changed in between was drawn then, and the maps took in what they show)
-			self.note(before, was, at - 2.0 * FRAME);
+	pub(super) fn advance(&mut self, now: &super::Moment, before: &super::Moment, view: &View, was: &View, moved: &[Ref], at: f32) -> Count {
+		if self.continuous(at) {
+			self.relocate(&now.bodies, &before.bodies, moved, at);
+		} else {
+			self.hops.clear();
+			self.gather(&before.bodies, at - 2.0 * FRAME);
+			self.resume(&before.sky, was, at);
 		}
+		self.gather(&now.bodies, at);
+		self.draw(&now.sky, &before.sky, view, was, at)
+	}
+
+	fn continuous(&self, at: f32) -> bool {
+		self.at.is_some_and(|last| at > last && at - last < 1.5 * FRAME)
+	}
+
+	/// Moving through three distinct cells on consecutive updates leaves the arrival out
+	/// of its neighbours' rest clock. A pause or a missing update interrupts the route.
+	fn relocate(&mut self, now: &HashMap<Ref, super::Body>, before: &HashMap<Ref, super::Body>, moved: &[Ref], at: f32) {
+		let mut hops = HashMap::new();
+		for id in moved {
+			let Some(current) = now.get(id).and_then(|b| b.member.as_ref()) else { continue };
+			let Some(prior) = before.get(id).and_then(|b| b.member.as_ref()) else { continue };
+			if current.cell == prior.cell {
+				continue;
+			}
+			if let Some(&(from, to)) = self.hops.get(id)
+				&& to == prior.cell && from != current.cell
+			{
+				self.apart.insert(*id, Arrival { cell: current.cell, state: current.state, changed: at + FRAME });
+			}
+			hops.insert(*id, (prior.cell, current.cell));
+		}
+		self.hops = hops;
+	}
+
+	fn gather(&mut self, now: &HashMap<Ref, super::Body>, at: f32) {
+		self.visitors.clear();
+		self.apart.retain(|id, Arrival { cell, state, changed }| {
+			let Some(part) = now.get(id).and_then(|b| b.member.as_ref()) else { return false };
+			if part.cell != *cell { return false; }
+			if *state != part.state {
+				*state = part.state;
+				*changed = at.max(*changed);
+			}
+			let visitors = self.visitors.entry(*cell).or_default();
+			visitors.state = visitors.state.wrapping_add(part.state);
+			visitors.parts = visitors.parts.wrapping_add(super::hashed(id));
+			visitors.count += 1;
+			if !rested(at, *changed) {
+				visitors.recent.extend(part.casters.clone());
+			}
+			true
+		});
+	}
+
+	/// Frames were left out. Take the maps as the last frame before this one drew them.
+	fn resume(&mut self, before: &Sky, was: &View, at: f32) {
+		self.turn(before.light, at - 2.0 * FRAME);
+		self.light = before.light;
+		self.windows = [None; 4];
+		if let Some(light) = before.light {
+			let axes = Axes::of(light);
+			self.windows = MAPS.each_ref().map(|map| Some(Window::of(map, was, &axes)));
+		}
+		self.note(before, was, at - 2.0 * FRAME);
+	}
+
+	#[cfg(test)]
+	fn drawn(&mut self, now: &Sky, before: &Sky, view: &View, was: &View, at: f32) -> Count {
+		if !self.continuous(at) {
+			self.resume(before, was, at);
+		}
+		self.draw(now, before, view, was, at)
+	}
+
+	fn draw(&mut self, now: &Sky, before: &Sky, view: &View, was: &View, at: f32) -> Count {
 		self.at = Some(at);
 		self.lit = Skylit { casts: now.light.is_some(), ..Skylit::default() };
 		let redraw = self.turn(now.light, at) || before.light.is_none();
@@ -336,9 +421,10 @@ impl Held {
 			for (group, laid, kept) in &inside {
 				// The batch still takes its draw. Only the triangles placed in it depend on which tiles may show.
 				let charge = ball.charges(laid, &showing);
-				let layer = if kept.recent { &mut recent } else { &mut others };
+				let visitors = self.visitors.get(&kept.cell);
 				let detail = if group.character { 0 } else { step.min(super::STEPS - 1) };
-				for caster in group.casters.iter().filter(|caster| map.takes(&ball, &axes, group, caster, (side, end))) {
+				for (i, caster) in group.casters.iter().enumerate().filter(|(_, caster)| map.takes(&ball, &axes, group, caster, (side, end))) {
+					let layer = if kept.recent || visitors.is_some_and(|v| v.recent.contains(&i)) { &mut recent } else { &mut others };
 					layer.batches.insert(caster.batch);
 					if charge {
 						layer.triangles += u64::from(caster.triangles.sun[detail]);
@@ -397,12 +483,20 @@ impl Held {
 		let axes = sky.light.map(Axes::of);
 		let taken = axes.as_ref().map(|axes| (axes, Sight::of(view, axes), MAPS.each_ref().map(|map| map.ball(view, axes))));
 		for (&key, group) in &sky.groups.0 {
-			let kept = self.groups.entry(key).or_insert(Kept { state: group.state, parts: group.parts, changed: first, came: first, met: None, due: false, recent: false, casting: false, turned: false });
-			if kept.state != group.state {
-				(kept.state, kept.changed) = (group.state, at);
+			let raw = (group.state, group.parts);
+			let (state, parts) = match self.visitors.get(&key) {
+				Some(v) if v.count < group.all => (group.state.wrapping_sub(v.state), group.parts.wrapping_sub(v.parts)),
+				_ => raw,
+			};
+			let kept = self.groups.entry(key).or_insert(Kept { state, parts, raw, raw_came: first, cell: key, changed: first, came: first, met: None, due: false, recent: false, casting: false, turned: false });
+			if kept.state != state {
+				(kept.state, kept.changed) = (state, at);
 			}
-			if kept.parts != group.parts {
-				(kept.parts, kept.came) = (group.parts, at);
+			if kept.parts != parts {
+				(kept.parts, kept.came) = (parts, at);
+			}
+			if kept.raw.1 != raw.1 {
+				kept.raw_came = at;
 			}
 			if kept.met.is_none()
 				&& let (Some((axes, sight, balls)), Some(bounds)) = (&taken, group.bounds)
@@ -412,7 +506,8 @@ impl Held {
 					kept.met = Some(first);
 				}
 			}
-			kept.due = kept.changed == at || at - kept.came < 1.5 * FRAME;
+			kept.due = kept.raw.0 != raw.0 || at - kept.raw_came < 1.5 * FRAME;
+			kept.raw = raw;
 			let changed = kept.changed.max(kept.came + FRAME);
 			let recent = fresh || !rested(at, kept.met.unwrap_or(at).max(changed));
 			// A noncasting cell still dirties tiles. Keep the old look for a frame so losing the last caster clears its shadow.
@@ -520,6 +615,53 @@ mod tests {
 		let tall = (fov.to_radians() * 0.5).tan();
 		let wide = tall * 16.0 / 9.0;
 		View { eye, look, planes: [look * wide - right, look * wide + right, look * tall - up, look * tall + up, look].map(Vec3::normalize), right, up, tall, wide }
+	}
+
+	#[test]
+	fn the_length_of_the_camera_axis_does_not_move_a_map_across_a_tile() {
+		let axes = Axes::of(Vec3::NEG_Y);
+		let map = MAPS.last().unwrap();
+		let mut camera = view(SPOT, 0.0, 0.0, 70.0);
+		camera.eye.z = map.far + 0.500001 * map.radius(&camera) / STEPS;
+		let mut recorded = camera;
+		recorded.look *= 1.00001;
+		assert_eq!(map.ball(&recorded, &axes).middle, map.ball(&camera, &axes).middle);
+		assert_eq!(Window::of(map, &recorded, &axes).step, Window::of(map, &camera, &axes).step);
+	}
+
+	#[test]
+	fn passing_through_a_cell_leaves_the_arrival_out_of_its_neighbours_clock() {
+		use super::super::Moment;
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use glam::Affine3A;
+
+		let level = view(SPOT, 0.0, 0.0, 70.0);
+		let mut model = ModelBuilder::new("World");
+		let place = |x| Affine3A::from_translation(SPOT + Vec3::new(x, 0.0, -20.0));
+		let witness = model.part(&PartSpec { cframe: place(8.0), ..Default::default() });
+		let mover = model.part(&PartSpec { cframe: place(-400.0), transparency: 1.0, ..Default::default() });
+		let mut world = model.into_document();
+		let mut pose = |x| {
+			world.dom.get_by_ref_mut(mover).unwrap().properties.insert("CFrame".into(), cframe(place(x)).into());
+			let mut moment = Moment::of(&world, &crate::scene::extract::extract(&world), None, None, 1.0);
+			moment.sky.light = Some(Vec3::NEG_Y);
+			moment
+		};
+		let start = pose(-400.0);
+		let end = pose(12.0);
+		let cell = end.bodies[&witness].member.as_ref().unwrap().cell;
+		assert_eq!(cell, end.bodies[&mover].member.as_ref().unwrap().cell);
+		for (x, frame, recent) in [(-150.0, 2, false), (-405.0, 2, true), (-150.0, 3, true)] {
+			let middle = pose(x);
+			let mut held = Held::default();
+			held.advance(&start, &start, &level, &level, &[], 0.0);
+			held.advance(&middle, &start, &level, &level, &[mover], FRAME);
+			held.advance(&end, &middle, &level, &level, &[mover], frame as f32 * FRAME);
+			assert!(held.groups[&cell].due);
+			assert_eq!(held.groups[&cell].recent, recent, "middle {x} at {frame}");
+			held.advance(&end, &end, &level, &level, &[], (frame + 1) as f32 * FRAME);
+			assert_eq!(held.groups[&cell].recent, recent);
+		}
 	}
 
 	/// A cube `size` studs wide, a ball where it has a ball's triangles; `state` tells a change of it.

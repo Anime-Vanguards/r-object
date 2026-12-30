@@ -184,6 +184,7 @@ pub(crate) struct Moment {
 /// A part of the world, drawn or not.
 struct Body {
 	middle: Vec3,
+	member: Option<groups::Member>,
 	/// What of it a frame may change.
 	state: u64,
 	/// Its Humanoid's model, else its mesh and its cell of the world.
@@ -298,6 +299,12 @@ impl View {
 		let tall = (camera.fov.to_radians() * 0.5).tan();
 		let wide = tall * aspect;
 		View { eye: camera.eye, look, planes: [look * wide - right, look * wide + right, look * tall - up, look * tall + up, look].map(Vec3::normalize_or_zero), right, up, tall, wide }
+	}
+
+	/// Shadow map distances are in studs. The near plane keeps a unit direction
+	/// even when the recorded camera basis is slightly off at a tile boundary.
+	fn ahead(&self, distance: f32) -> Vec3 {
+		self.eye + self.planes[4] * distance
 	}
 
 	/// Whether any of a box may be in the view.
@@ -435,25 +442,26 @@ impl Moment {
 				// (changing just the mesh can take a caster out of both sets of maps or bring it back)
 				let shadow_state = hashed(&(state, mesh, dress(document, instance), excluded(&referent)));
 				let part = groups::Part { referent, rig, cell, bounds, state: shadow_state, shown, look, casters };
-				parts.push(part);
 				let appearance = instance.children().iter().copied().find(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "SurfaceAppearance"));
 				let color = props::color(instance, "Color", Vec3::ZERO);
 				let pictures = instance.children().iter().filter(|&&child| document.dom.get_by_ref(child).is_some_and(|child| matches!(child.class.as_str(), "Decal" | "Texture"))).count() as u32;
 				let is_mesh = class == "MeshPart";
 				let empty_mesh = is_mesh && empty_mesh(instance);
-				bodies.insert(referent, Body { state, group, transparency, middle: Vec3::from(cframe.translation), size, color, appearance, is_mesh, empty_mesh, pictures });
+				parts.push((part, Body { state, group, transparency, middle: Vec3::from(cframe.translation), size, color, appearance, is_mesh, empty_mesh, pictures, member: None }));
 			}
 			if !crate::scene::extract::walk_stops(document, referent, class) {
 				stack.extend(instance.children().iter().copied());
 			}
 		}
 		let mut covered = HashMap::new();
-		for mut part in parts {
+		for (mut part, mut body) in parts {
 			if !over.is_empty() && (over.contains(&part.referent) || under(document, part.referent, &over, &mut covered)) {
 				part.state = hashed(&(part.state, "under a Highlight"));
 			}
 			let on = emitters.get(&part.referent).copied().unwrap_or_default();
-			sky.groups.add(part, on);
+			let referent = part.referent;
+			body.member = sky.groups.add(part, on);
+			bodies.insert(referent, body);
 		}
 		let environment = &scene.environment;
 		// (a Sky that hides its sun and moon keeps their light: notes/cost.md)
@@ -474,7 +482,7 @@ impl Moment {
 		let Some(view) = self.view else { return Motion { moved, carried, shadows, ..Default::default() } };
 		let was = before.view.unwrap_or(view);
 		if sun {
-			shadows = held.sky.drawn(&self.sky, &before.sky, &view, &was, at);
+			shadows = held.sky.advance(self, before, &view, &was, &moved, at);
 		}
 		if lights {
 			let lamps = held.lamps.drawn((&self.sky.groups, &self.lamps), (&before.sky.groups, &before.lamps), &view, &was, at);

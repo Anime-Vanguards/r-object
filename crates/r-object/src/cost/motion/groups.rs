@@ -28,6 +28,13 @@ pub(super) fn rested(at: f32, since: f32) -> bool {
 #[derive(Default)]
 pub(super) struct Groups(pub HashMap<u64, Group>);
 
+/// A loose, ordinary part's share of its cell in this frame.
+pub(super) struct Member {
+	pub cell: u64,
+	pub state: u64,
+	pub casters: std::ops::Range<usize>,
+}
+
 #[derive(Default)]
 pub(super) struct Group {
 	/// The box round all its parts.
@@ -89,23 +96,26 @@ impl Groups {
 	}
 
 	/// `emitters`: the ParticleEmitters on it.
-	pub fn add(&mut self, part: Part, emitters: u64) {
+	pub fn add(&mut self, part: Part, emitters: u64) -> Option<Member> {
 		let (low, high) = part.bounds;
 		let large = (high - low).cmpgt(crate::lod::LARGEST).any();
 		let key = match part.rig {
-			Some(_) if !part.shown => return,
+			Some(_) if !part.shown => return None,
 			Some(model) => hashed(&("character", model)),
 			None => hashed(&(large, part.cell.to_array())),
 		};
 		let group = self.0.entry(key).or_default();
-		group.state = group.state.wrapping_add(hashed(&(part.referent, part.state)));
+		let state = hashed(&(part.referent, part.state));
+		group.state = group.state.wrapping_add(state);
 		group.character = part.rig.is_some();
 		group.parts = group.parts.wrapping_add(hashed(&part.referent));
 		group.all += 1;
 		group.lively += u64::from(part.shown) + emitters;
 		group.looks.extend(part.look);
 		group.bounds = Some(group.bounds.map_or((low, high), |bounds| (bounds.0.min(low), bounds.1.max(high))));
+		let start = group.casters.len();
 		group.casters.extend(part.casters);
+		(!large && part.rig.is_none()).then_some(Member { cell: key, state, casters: start..group.casters.len() })
 	}
 }
 
