@@ -9,7 +9,6 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, anyhow, bail};
 
 use super::{GENERATION, ServiceInfo, UNASKED, build_id, build_info_path, build_of, generation_of, http, service_id, services_dir, token};
-use crate::job::Job;
 
 const START_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -103,7 +102,8 @@ pub(super) fn signal_ready() {
 /// How long a client waits for a render's answer: a dormant service makes its GPU device and every
 /// pipeline for the job first, and the first draws on a renderer prepare more (30-63 s, then 7 s, on a
 /// software adapter given 4 CPUs).
-pub(crate) const RENDER_TIMEOUT: Duration = Duration::from_secs(600);
+#[doc(hidden)]
+pub const RENDER_TIMEOUT: Duration = Duration::from_secs(600);
 
 fn read_info(path: &Path) -> Option<ServiceInfo> {
 	let text = std::fs::read_to_string(path).ok()?;
@@ -747,19 +747,22 @@ fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<std::p
 	command.spawn()
 }
 
-fn absolute(path: &Path) -> PathBuf {
+#[doc(hidden)]
+pub fn absolute(path: &Path) -> PathBuf {
 	std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// A file the service opens, made absolute when it is one here (the service runs in its state dir);
 /// an asset id or URI is kept as it is.
-fn file_here(value: &str) -> String {
+#[doc(hidden)]
+pub fn file_here(value: &str) -> String {
 	if Path::new(value).exists() { absolute(Path::new(value)).display().to_string() } else { value.to_string() }
 }
 
 /// The folder a job's relative local paths are read from: the one it names, else this working
 /// directory (the service, in its state dir, cannot tell it).
-fn relative_here(named: Option<PathBuf>) -> Option<PathBuf> {
+#[doc(hidden)]
+pub fn relative_here(named: Option<PathBuf>) -> Option<PathBuf> {
 	named.map(|folder| absolute(&folder)).or_else(|| std::env::current_dir().ok())
 }
 
@@ -787,21 +790,6 @@ fn refused(message: impl Into<String>) -> anyhow::Error {
 	anyhow::Error::new(ServiceRefused(message.into()))
 }
 
-/// Sends a job to the service (starting it if needed) and returns its result JSON.
-pub fn render(state_dir: &Path, job: &Job, offline: bool) -> Result<serde_json::Value> {
-	let mut job = job.clone();
-	job.relative_to = relative_here(job.relative_to);
-	job.input = file_here(&job.input);
-	job.materials_from = job.materials_from.as_deref().map(file_here);
-	job.lighting_from = job.lighting_from.as_deref().map(file_here);
-	if let Some(map) = &mut job.map {
-		map.file = file_here(&map.file);
-	}
-	job.playback_file = job.playback_file.as_deref().map(absolute);
-	job.out = job.out.as_deref().map(absolute);
-	post(state_dir, "/render", &serde_json::to_vec(&job)?, offline, RENDER_TIMEOUT)
-}
-
 /// Starts this build's service if it is not running and asks it to bring the GPU up to its working
 /// clocks for a job about to come ([`super::warm`]); returns its port and whether a burst began.
 pub fn warm(state_dir: &Path, offline: bool) -> Result<(u16, bool)> {
@@ -809,22 +797,6 @@ pub fn warm(state_dir: &Path, offline: bool) -> Result<(u16, bool)> {
 	let (_, response) = http::request_as(info.port, "POST", "/warm", &header(state_dir, &info), b"{}", Duration::from_secs(3))?;
 	let value: serde_json::Value = serde_json::from_slice(&response).map_err(|error| anyhow!("service reply: {error}"))?;
 	Ok((info.port, value.get("warming").and_then(|warming| warming.as_bool()).unwrap_or(false)))
-}
-
-/// Sends a video job to the service (starting it if needed) and returns its result JSON.
-pub fn video(state_dir: &Path, job: &crate::video::VideoJob, offline: bool) -> Result<serde_json::Value> {
-	let mut job = job.clone();
-	job.relative_to = relative_here(job.relative_to);
-	job.input = file_here(&job.input);
-	job.materials_from = job.materials_from.as_deref().map(file_here);
-	job.lighting_from = job.lighting_from.as_deref().map(file_here);
-	if let Some(map) = &mut job.map {
-		map.file = file_here(&map.file);
-	}
-	job.playback_file = job.playback_file.as_deref().map(absolute);
-	job.ffmpeg = job.ffmpeg.map(|ffmpeg| if ffmpeg.exists() { absolute(&ffmpeg) } else { ffmpeg });
-	job.out = job.out.as_deref().map(absolute);
-	post(state_dir, "/video", &serde_json::to_vec(&job)?, offline, Duration::from_secs(3600))
 }
 
 /// The job's own header lines (after the service's, [`header`]): notes wanted (what the job says while
@@ -872,7 +844,8 @@ fn recorded_running(state_dir: &Path, build: &str) -> Option<ServiceInfo> {
 /// not sent, or one whose connection closed unanswered, is sent again once. One sent and unanswered
 /// within `timeout` is not: its job may still run there (a job sent twice was drawn twice, once for
 /// nobody).
-fn post(state_dir: &Path, route: &str, body: &[u8], offline: bool, timeout: Duration) -> Result<serde_json::Value> {
+#[doc(hidden)]
+pub fn post(state_dir: &Path, route: &str, body: &[u8], offline: bool, timeout: Duration) -> Result<serde_json::Value> {
 	check_body_size(body.len(), http::MAX_BODY)?;
 	let log = state_dir.join("serve.log");
 	let header = job_header(offline);

@@ -16,8 +16,7 @@ default = []
 x264 = []
 dhat-heap = []
 
-[dependencies]
-
+[dev-dependencies]
 r-object-image = { workspace = true }
 r-object-assets = { workspace = true }
 anyhow = { workspace = true }
@@ -30,10 +29,6 @@ png = { workspace = true }
 rbx_dom_weak = { workspace = true }
 wgpu = { workspace = true }
 
-[target.'cfg(target_vendor = "apple")'.dependencies]
-wgpu = { workspace = true, features = ["metal"] }
-
-[dev-dependencies]
 r-object-base = { path = "../r-object-base" }
 r-object-scene = { path = "../r-object-scene" }
 r-object-playback = { path = "../r-object-playback" }
@@ -43,3 +38,6 @@ r-object-light = { path = "../r-object-light" }
 r-object-effects = { path = "../r-object-effects" }
 r-object-render = { path = "../r-object-render" }
 r-object-test-kit = { path = "../r-object-test-kit" }
+
+[target.'cfg(target_vendor = "apple")'.dev-dependencies]
+wgpu = { workspace = true, features = ["metal"] }

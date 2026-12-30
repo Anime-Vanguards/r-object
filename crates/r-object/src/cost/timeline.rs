@@ -29,6 +29,8 @@ use super::prices::{self, Preset, Price, Quality};
 use super::{Analysis, CostOptions, CostReport, SceneCounts};
 use crate::budget::GpuGate;
 use crate::job::NamedView;
+use crate::render::ImageRenderer;
+#[cfg(test)]
 use crate::render::Renderer;
 use crate::render::camera::CameraSpec;
 use crate::scene::load::Document;
@@ -741,7 +743,7 @@ fn camera_in(camera: &CameraSpec, scene: &Scene) -> Result<CameraSpec> {
 /// `timeline.json` and `analysis.txt` into `out` and returning a summary [`CostReport`].
 #[allow(clippy::too_many_arguments)]
 pub fn run(
-	renderer: &Renderer,
+	renderer: &dyn ImageRenderer,
 	document: &mut Document,
 	playback: Option<Playback>,
 	options: &CostOptions,
@@ -895,7 +897,7 @@ pub fn run(
 					let framed = match (frame_box, focus) {
 						(Some([min, max]), _) => Some((Vec3::from(min).min(Vec3::from(max)), Vec3::from(min).max(Vec3::from(max)))),
 						(None, Some(focus_path)) => Some(scene0.bounds_at(focus_path).with_context(|| format!("focus {focus_path:?}: no part or effect is at or under it"))?),
-						(None, None) => scene0.framing_subject().and_then(|subject| crate::video::subject_box(renderer, &subject)),
+						(None, None) => scene0.framing_subject().and_then(|subject| renderer.subject_box(&subject)),
 					};
 					if let Some(bounds) = framed {
 						spec = spec.framing(bounds, preset.width.max(1), preset.height.max(1));
@@ -943,7 +945,7 @@ pub fn run(
 	let mut mesh_cache = MeshCache::new();
 	let mut pictures = super::slices::Pictures::default();
 	// (without --memory only what is on disk is measured: the frames' ms alone are no reason to download)
-	let measured = if options.memory { renderer.assets.clone() } else { renderer.assets.with_offline(true) };
+	let measured = if options.memory { renderer.assets().clone() } else { renderer.assets().with_offline(true) };
 	// what the playback never changes is extracted once, as for a clip's frames ([`crate::scene::extract::scene_reuse`])
 	let reuse = crate::scene::extract::scene_reuse();
 	let mut roots = (reuse != crate::scene::extract::Reuse::Off).then(|| crate::scene::extract::RootReuse::new(document, &resolved.touched()));
@@ -1014,7 +1016,7 @@ pub fn run(
 				let framed = match (frame_box, focus) {
 					(Some([min, max]), _) => Some((Vec3::from(min).min(Vec3::from(max)), Vec3::from(min).max(Vec3::from(max)))),
 					(None, Some(focus_path)) => Some(scene.bounds_at(focus_path).with_context(|| format!("focus {focus_path:?}: no part or effect is at or under it"))?),
-					(None, None) => scene.framing_subject().and_then(|subject| crate::video::subject_box(renderer, &subject)),
+					(None, None) => scene.framing_subject().and_then(|subject| renderer.subject_box(&subject)),
 				};
 				if let Some(bounds) = framed {
 					spec = spec.framing(bounds, preset.width.max(1), preset.height.max(1));
@@ -1035,8 +1037,8 @@ pub fn run(
 			}
 			let undrawn = super::undrawn(&scene, document);
 			let world_parts = scene.parts.len() + undrawn.parts.len();
-			let meshes = Meshes::load_for(&super::meshed_parts(&scene, &undrawn), &renderer.assets, &mut mesh_cache, &options.excluded_meshes);
-			pictures.add(document, &renderer.assets);
+			let meshes = Meshes::load_for(&super::meshed_parts(&scene, &undrawn), renderer.assets(), &mut mesh_cache, &options.excluded_meshes);
+			pictures.add(document, renderer.assets());
 			let screen = options.preset.as_ref().map(|_| preset.gui_size());
 			let mut analysis = Analysis::new_with_meshes(&scene, document, undrawn, meshes, &pictures, options, &HashMap::new(), screen, &mut kept);
 			if streams_set {

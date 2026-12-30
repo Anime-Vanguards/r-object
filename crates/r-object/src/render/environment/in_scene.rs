@@ -51,3 +51,9 @@ fn tilted((x, y): (f32, f32), (axis_x, axis_y): (f32, f32), tilt: f32) -> Vec3 {
 		-(axis_y * sin) * x + axis_x * sin * y,
 	)
 }
+
+/// A plain sky's radiance at a direction's `height` (its y, 1 straight up): from `horizon` to `zenith` above it and to `ground`
+/// below it.
+pub fn gradient(height: f32, zenith: Vec3, horizon: Vec3, ground: Vec3) -> Vec3 {
+	if height >= 0.0 { horizon.lerp(zenith, height.powf(0.6)) } else { horizon.lerp(ground, (-height).powf(0.4)) }
+}

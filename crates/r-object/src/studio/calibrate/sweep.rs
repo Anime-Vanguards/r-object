@@ -37,7 +37,7 @@ use super::timeline::{self, Captured, Marker, Timeline};
 use super::{Experiment, Run};
 use crate::output;
 use crate::render::camera::{Camera, CameraSpec};
-use crate::render::Renderer;
+use crate::render::ImageRenderer;
 use crate::scene::build::ModelBuilder;
 use crate::scene::environment::{PostEffect, Sky};
 use crate::scene::playback::Playback;
@@ -870,7 +870,7 @@ fn reseed(scene: &mut scene::Scene, k: u32) {
 }
 
 /// Plays and draws one batch into `directory`.
-fn run_batch(renderer: &Renderer, studio: Option<&mut CaptureStudio>, spec: &Spec, batch: &Batch, directory: &Path) -> Result<()> {
+fn run_batch(renderer: &dyn ImageRenderer, studio: Option<&mut CaptureStudio>, spec: &Spec, batch: &Batch, directory: &Path) -> Result<()> {
 	let bytes = batch.model.as_slice();
 	if studio.is_some() {
 		output::write_atomic(&directory.join("model.rbxm"), bytes)?;
@@ -1000,12 +1000,12 @@ return #moved"))?;
 }
 
 /// Runs a sweep: each batch not done yet (or every one again for `R_OBJECT_RERENDER=1`, r-object's side alone).
-pub fn run(renderer: &Renderer, spec: &Spec, out: &Path) -> Result<()> {
+pub fn run(renderer: &dyn ImageRenderer, spec: &Spec, out: &Path) -> Result<()> {
 	std::fs::create_dir_all(out)?;
 	// `R_OBJECT_SWEEP_BATCHES=<name>,...`: only those batches
 	let only: Vec<String> = std::env::var("R_OBJECT_SWEEP_BATCHES").map(|list| list.split(',').map(|name| name.trim().to_string()).filter(|name| !name.is_empty()).collect()).unwrap_or_default();
 	// a renderer of the sweep's own, replaced every few batches (`BATCHES_PER_RENDERER`)
-	let fresh = || Renderer::new(renderer.gpu.clone(), renderer.assets.clone());
+	let fresh = || renderer.fresh();
 	if std::env::var_os("R_OBJECT_RERENDER").is_some() {
 		return rerender(&fresh, spec, out, &only);
 	}
@@ -1021,7 +1021,7 @@ pub fn run(renderer: &Renderer, spec: &Spec, out: &Path) -> Result<()> {
 	let mut studio = Some(studio);
 	let mut failures = 0;
 	let mut failed = 0;
-	let mut drawing: Option<Renderer> = None;
+	let mut drawing: Option<Box<dyn ImageRenderer>> = None;
 	let mut drawn = 0;
 	for (number, batch) in batches.iter().enumerate() {
 		if !only.is_empty() && !only.contains(&batch.name) {
@@ -1037,7 +1037,7 @@ pub fn run(renderer: &Renderer, spec: &Spec, out: &Path) -> Result<()> {
 			drawing = Some(fresh()?);
 		}
 		drawn += 1;
-		let renderer = drawing.as_ref().context("vfx-sweep: no renderer")?;
+		let renderer = drawing.as_deref().context("vfx-sweep: no renderer")?;
 		let started = Instant::now();
 		let result = (|| -> Result<()> {
 			let measures = batch
@@ -1075,15 +1075,15 @@ pub fn run(renderer: &Renderer, spec: &Spec, out: &Path) -> Result<()> {
 
 /// `R_OBJECT_RERENDER=1`: r-object's side of every batch played so far (each directory with a `done.json`),
 /// from the model, playback, camera and lighting it was played with.
-fn rerender(fresh: &dyn Fn() -> Result<Renderer>, spec: &Spec, out: &Path, only: &[String]) -> Result<()> {
-	let mut drawing: Option<Renderer> = None;
+fn rerender(fresh: &dyn Fn() -> Result<Box<dyn ImageRenderer>>, spec: &Spec, out: &Path, only: &[String]) -> Result<()> {
+	let mut drawing: Option<Box<dyn ImageRenderer>> = None;
 	for (drawn, (name, directory)) in played_batches(out, only)?.into_iter().enumerate() {
 		if drawn % BATCHES_PER_RENDERER == 0 {
 			// the old one's GPU memory goes before the new one takes any
 			drop(drawing.take());
 			drawing = Some(fresh()?);
 		}
-		let renderer = drawing.as_ref().context("vfx-sweep: no renderer")?;
+		let renderer = drawing.as_deref().context("vfx-sweep: no renderer")?;
 		let started = Instant::now();
 		match played(spec, &directory).and_then(|batch| run_batch(renderer, None, spec, &batch, &directory)) {
 			Ok(()) => eprintln!("r-object: vfx-sweep {name}: drawn again in {:.1} s", started.elapsed().as_secs_f32()),

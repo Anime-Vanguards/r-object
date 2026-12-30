@@ -113,8 +113,7 @@ pub fn surface_scale(canvas: [f32; 2], corners: [Option<glam::Vec2>; 4], glyph_s
 	SURFACE_SCALE * 2f32.powf((shown / SURFACE_SCALE).log2().ceil().min(10.0))
 }
 
-/// The capture viewport's height in GUI pixels (1116 device pixels at DPI 144).
-pub const REFERENCE_HEIGHT: f32 = 744.0;
+pub use r_object_scene::render::analysis::REFERENCE_HEIGHT;
 /// The largest GUI texture side (device pixels, margins included); bigger canvases are drawn at a
 /// smaller scale.
 #[doc(hidden)]
@@ -2326,4 +2325,3 @@ fn composite_overlay_piece(rgba: &mut [u8], layer: &[u8]) {
 		pixel[3] = ((den + 127) / 255).min(255) as u8;
 	}
 }
-

@@ -1,6 +1,6 @@
 //! Terrain Clouds: the sky pass marches each sky pixel's ray through the cloud volumes of the user's
 //! Studio install, read at run time, the shape volume `content/sky/clouds.dds` (256 x 256 x 32, its mips by
-//! distance) eaten by the detail volume `cloudDetail3D.dds` (64³), cut where Cover puts its threshold, lit by
+//! distance) eaten by the detail volume `cloudDetail3D.dds` (64Â³), cut where Cover puts its threshold, lit by
 //! the sun, the sky and the flat ambient, and laid over the sky; they also dim the sun on what is near the
 //! camera ([`sun_cover`]). Without an install r-object's own volumes ([`own`]) stand in for the two files
 //! ([`stand_in`], through `own_art::file`).
@@ -37,12 +37,12 @@ pub struct Tuning {
 	pub jitter: f32,
 	/// The cover under which a pixel shows the sky alone
 	pub cutoff: f32,
-	/// How far the clouds' own √ radiance is weighed by the square of their cover as the sky's is
+	/// How far the clouds' own âˆš radiance is weighed by the square of their cover as the sky's is
 	/// (1, plain alpha blending) rather than added as it is (0)
 	pub blend: f32,
 	/// The sun's light's weight where it reaches into the cloud (through the phase function and the shadow)
 	pub sun: f32,
-	/// How much a high sun takes off the sky's light: that light over (1 + `sky` · the sun's height)², the height
+	/// How much a high sun takes off the sky's light: that light over (1 + `sky` Â· the sun's height)Â², the height
 	/// as the sine of it
 	pub sky: f32,
 	/// The share of the sun's light at every point, however deep in the cloud
@@ -126,7 +126,8 @@ pub fn sky_uniform(clouds: Option<&Clouds>, atmosphere: Option<&Atmosphere>, sun
 /// at 0.3, 10 at 0.45, 17 at 0.6, 28 at 0.8: c = 0.544 max(Density - 0.08, 0)^3.4, b 1.95 (rms 0.024
 /// over five Densities and eleven elevations). Offset 1 fades less and Haze 1 a little less (not
 /// followed).
-pub(crate) fn atmosphere_fade(atmosphere: Option<&Atmosphere>) -> [f32; 2] {
+#[doc(hidden)]
+pub fn atmosphere_fade(atmosphere: Option<&Atmosphere>) -> [f32; 2] {
 	let Some(atmosphere) = atmosphere else {
 		return [0.0, 0.0];
 	};
@@ -152,7 +153,8 @@ pub fn buffer_size(render_width: u32, render_height: u32, supersample: u32) -> (
 
 
 /// A DX10 DDS file's R8 3D texture: its size and each mip level's bytes.
-fn read_volume(bytes: &[u8]) -> Option<([u32; 3], Vec<Vec<u8>>)> {
+#[doc(hidden)]
+pub fn read_volume(bytes: &[u8]) -> Option<([u32; 3], Vec<Vec<u8>>)> {
 	if bytes.len() < 148 || &bytes[0..4] != b"DDS " || &bytes[84..88] != b"DX10" {
 		return None;
 	}
@@ -177,53 +179,10 @@ fn read_volume(bytes: &[u8]) -> Option<([u32; 3], Vec<Vec<u8>>)> {
 #[doc(hidden)]
 pub const VOLUME_BYTES: u64 = 1 << 20;
 
-/// A volume and its mips as an R8 3D texture.
-fn upload(gpu: &super::gpu::Gpu, label: &str, [width, height, depth]: [u32; 3], levels: &[Vec<u8>]) -> wgpu::TextureView {
-	let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
-		label: Some(label),
-		size: wgpu::Extent3d { width, height, depth_or_array_layers: depth },
-		mip_level_count: levels.len() as u32,
-		sample_count: 1,
-		dimension: wgpu::TextureDimension::D3,
-		format: wgpu::TextureFormat::R8Unorm,
-		usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-		view_formats: &[],
-	});
-	for (level, texels) in levels.iter().enumerate() {
-		let size = [(width >> level).max(1), (height >> level).max(1), (depth >> level).max(1)];
-		gpu.write_texture(
-			wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-			texels,
-			wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size[0]), rows_per_image: Some(size[1]) },
-			wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: size[2] },
-		);
-	}
-	gpu.count_upload(levels.iter().map(|level| level.len() as u64).sum());
-	texture.create_view(&Default::default())
-}
-
-/// The cloud volumes, the shape's and the detail's.
-pub struct Volumes {
-	pub shape: wgpu::TextureView,
-	pub detail: wgpu::TextureView,
-	_counted: Option<std::sync::Arc<super::gpu::HeldBytes>>,
-}
-
 /// The file of a cloud volume: the install's, or without one its stand-in.
-fn volume_file(assets: &r_object_assets::Assets, path: &str) -> Result<std::sync::Arc<r_object_assets::Fetched>, String> {
+#[doc(hidden)]
+pub fn volume_file(assets: &r_object_assets::Assets, path: &str) -> Result<std::sync::Arc<r_object_assets::Fetched>, String> {
 	assets.fetch(&format!("rbxasset://{path}")).map_err(|error| error.to_string())
-}
-
-fn load_volume(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets, path: &str) -> Result<wgpu::TextureView, String> {
-	let (size, levels) = read_volume(&volume_file(assets, path)?.bytes).ok_or_else(|| format!("rbxasset://{path}: not an R8 3D DDS"))?;
-	Ok(upload(gpu, path, size, &levels))
-}
-
-/// The cloud volumes with their mips (the install's, or r-object's own without one), or why not.
-pub fn load(gpu: &super::gpu::Gpu, assets: &r_object_assets::Assets) -> Result<Volumes, String> {
-	let (shape, detail) = (load_volume(gpu, assets, "sky/clouds.dds")?, load_volume(gpu, assets, "sky/cloudDetail3D.dds")?);
-	let owned = [&shape, &detail].map(|view| super::gpu::Owned::Texture(view.texture().clone()));
-	Ok(Volumes { _counted: gpu.count_held(VOLUME_BYTES, owned), shape, detail })
 }
 
 /// A volume's first level on the CPU: its size (x, y, z) and texels, x fastest.
@@ -290,11 +249,6 @@ pub(super) fn stand_in(path: &str) -> Option<Vec<u8>> {
 	}
 	volume.levels.iter().for_each(|level| bytes.extend_from_slice(level));
 	Some(bytes)
-}
-
-/// A 1 x 1 x 1 stand-in: no clouds drawn.
-pub fn empty(gpu: &super::gpu::Gpu) -> wgpu::TextureView {
-	upload(gpu, "no clouds", [1, 1, 1], &[vec![255]])
 }
 
 #[cfg(test)]

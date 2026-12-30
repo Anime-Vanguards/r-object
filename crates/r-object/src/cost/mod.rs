@@ -12,7 +12,7 @@
 pub mod agent;
 pub mod attribute;
 mod canvas;
-pub use r_object_draw::cost::cull;
+pub use r_object_scene::cost::cull;
 pub mod edits;
 pub mod findings;
 pub mod grid;
@@ -21,7 +21,7 @@ pub mod images;
 pub mod levels;
 pub mod loading;
 pub mod memory;
-pub use r_object_draw::cost::meshes;
+pub use r_object_scene::cost::meshes;
 mod motion;
 mod order;
 pub mod pixels;
@@ -52,7 +52,7 @@ use slices::Pictures;
 #[doc(hidden)]
 pub use r_object_scene::cost::in_scene;
 #[doc(hidden)]
-pub use r_object_draw::cost::in_draw;
+pub use r_object_scene::cost::in_draw;
 pub(crate) use in_scene::FORCEFIELD;
 pub(crate) use in_draw::{ALPHA_TRANSPARENCY, OCCLUDER_MIN_PIXELS, Occluder};
 #[cfg(test)]
@@ -3617,8 +3617,9 @@ pub struct CostReport {
 /// view's cost from its camera and size (`shots`), `<view>.draws.png` and `<view>.heat.png` (unless
 /// `no_images`), and `cost.json` with every batch. The report returned keeps each view's costliest
 /// batches only.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
-	renderer: &crate::render::Renderer,
+	renderer: &dyn crate::render::ImageRenderer,
 	scene: &Scene,
 	document: &Document,
 	options: &CostOptions,
@@ -3639,10 +3640,10 @@ pub fn run(
 		let (costed, lines, over) = agent::run(&setup, scene, document, reload, out, input)?;
 		(costed.analysis, costed.costs, costed.memory, lines, over)
 	} else {
-		let analysis = Analysis::new(scene, document, &renderer.assets, options);
+		let analysis = Analysis::new(scene, document, renderer.assets(), options);
 		// each view on every core (a map's 20-stud grid, 440 views: 4.6 s one after another)
 		let costs: Vec<ViewCost> = views.par_iter().zip(shots.par_iter()).map(|(view, (camera, width, height))| analysis.view(&view.name, camera, *width as f32 / (*height).max(1) as f32, options)).collect();
-		let memory = options.memory.then(|| memory::measure_seen(scene, &analysis.meshes, &renderer.assets, &memory::seen(scene, &analysis, shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
+		let memory = options.memory.then(|| memory::measure_seen(scene, &analysis.meshes, renderer.assets(), &memory::seen(scene, &analysis, shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
 		(analysis, costs, memory, Vec::new(), 0)
 	};
 	let mut grid_lines = Vec::new();

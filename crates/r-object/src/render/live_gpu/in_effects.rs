@@ -988,9 +988,10 @@ pub fn frustum_prepare_particles(
 	}
 	let frustums = view_frustums(views, bounds);
 	let mut cache = sim_cache.lock();
-	Some(cache.prepare_filtered(&scene.particles, groups, |_idx, emitter| {
-		!emitter_strictly_outside_frustums(emitter, &frustums)
-	}))
+	let particles::Simulated { particles, pre, summaries, drawn_count } = cache.prepare_filtered(&scene.particles, |idx, emitter| {
+		groups[idx].texture && !emitter_strictly_outside_frustums(emitter, &frustums)
+	});
+	Some(particles::PreparedParticles { particles, pre, groups: groups.to_vec(), summaries, drawn_count })
 }
 
 /// Each view's frustum, a camera that frames the scene placed by `bounds`.

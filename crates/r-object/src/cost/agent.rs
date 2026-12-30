@@ -140,8 +140,8 @@ pub struct Costed {
 	pub memory: Option<MemoryReport>,
 }
 
-pub struct Setup<'a> {
-	pub renderer: &'a crate::render::Renderer,
+pub struct Setup<'a, R: crate::render::ImageRenderer + ?Sized> {
+	pub renderer: &'a R,
 	pub options: &'a CostOptions,
 	pub names: Vec<String>,
 	pub shots: &'a [(Camera, u32, u32)],
@@ -171,10 +171,10 @@ pub fn preset_of(options: &CostOptions, (width, height): (u32, u32)) -> Result<P
 }
 
 /// Costs `scene` from every view: the model's counts, the layers' pixels and the attribution.
-pub fn cost(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceIds, merges: &HashMap<usize, String>, measure_memory: bool) -> Result<Costed> {
+pub fn cost(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene: &Scene, document: &Document, ids: &InstanceIds, merges: &HashMap<usize, String>, measure_memory: bool) -> Result<Costed> {
 	let options = setup.options;
 	let screen = options.preset.as_ref().map(|_| setup.preset.gui_size());
-	let analysis = Analysis::with_screen(scene, document, &setup.renderer.assets, options, merges, screen);
+	let analysis = Analysis::with_screen(scene, document, setup.renderer.assets(), options, merges, screen);
 	let costs: Vec<ViewCost> = setup.names.par_iter().zip(setup.shots.par_iter()).map(|(name, (camera, width, height))| analysis.view(name, camera, *width as f32 / (*height).max(1) as f32, options)).collect();
 	let owners = Owners::new(document, scene, &analysis, setup.lent_lighting);
 	let (width, height) = setup.preset.analysis_size();
@@ -253,7 +253,7 @@ pub fn cost(setup: &Setup, scene: &Scene, document: &Document, ids: &InstanceIds
 		.zip(pixels.par_iter())
 		.map(|((cost, (camera, _, _)), counted)| attribute::view(scene, &analysis, &owners, ids, cost, camera, counted.as_ref(), &setup.preset, &setup.quality))
 		.collect();
-	let memory = measure_memory.then(|| memory::measure_seen(scene, &analysis.meshes, &setup.renderer.assets, &memory::seen(scene, &analysis, setup.shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
+	let memory = measure_memory.then(|| memory::measure_seen(scene, &analysis.meshes, setup.renderer.assets(), &memory::seen(scene, &analysis, setup.shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
 	Ok(Costed { analysis, owners, costs, pixels, works, frames, shown, memory })
 }
 
@@ -291,7 +291,7 @@ fn merge_indices(scene: &Scene, merges: &[(String, Vec<Ref>)]) -> HashMap<usize,
 
 /// Everything the loop writes for a run, the lines it prints, and how many views are over the budget.
 #[allow(clippy::too_many_arguments)]
-pub fn run(setup: &Setup, scene: &Scene, document: &Document, reload: Option<&dyn Fn() -> Result<Document>>, out: &Path, input: &str) -> Result<(Costed, Vec<String>, usize)> {
+pub fn run(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene: &Scene, document: &Document, reload: Option<&dyn Fn() -> Result<Document>>, out: &Path, input: &str) -> Result<(Costed, Vec<String>, usize)> {
 	let options = setup.options;
 	let ids = InstanceIds::new(document);
 	let costed = cost(setup, scene, document, &ids, &HashMap::new(), options.memory)?;
@@ -379,7 +379,7 @@ fn ms(value: f64) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn summary_lines(input: &str, setup: &Setup, views: &[ViewLine], mean: &Work, worst: Option<&ViewWork>, memory: Option<&MemoryReport>, tree: &[Node], top_nodes: &[&Node], found: &[Finding], budget: Option<&Budget>) -> Vec<String> {
+fn summary_lines(input: &str, setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, views: &[ViewLine], mean: &Work, worst: Option<&ViewWork>, memory: Option<&MemoryReport>, tree: &[Node], top_nodes: &[&Node], found: &[Finding], budget: Option<&Budget>) -> Vec<String> {
 	let mut lines = Vec::new();
 	let quality_label = match setup.quality.client_level {
 		Some(bar) => format!("quality {} (client bar {bar}, {:.0} studs)", setup.quality.level, setup.quality.view_distance),
@@ -660,7 +660,7 @@ const LOOK_THRESHOLD: u8 = 8;
 /// Tries each trial of `file` against the baseline: the same views costed again with the edits applied
 /// in memory, before and after per view; with `--look` the views drawn before and after and compared.
 #[allow(clippy::too_many_arguments)]
-fn whatif(setup: &Setup, scene: &Scene, ids: &InstanceIds, baseline: &Costed, file: &EditsFile, reload: &dyn Fn() -> Result<Document>, out: &Path, input: &str) -> Result<Vec<String>> {
+fn whatif(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene: &Scene, ids: &InstanceIds, baseline: &Costed, file: &EditsFile, reload: &dyn Fn() -> Result<Document>, out: &Path, input: &str) -> Result<Vec<String>> {
 	let options = setup.options;
 	let (look_width, look_height) = {
 		let (width, height) = setup.preset.analysis_size();

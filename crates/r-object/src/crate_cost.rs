@@ -22,52 +22,13 @@ pub use r_object_base::output;
 pub use r_object_base::par;
 pub use r_object_scene::quality;
 pub mod render {
-    pub use r_object_render::render::*;
-    pub mod beams {
-        pub use r_object_effects::render::beams::*;
-        pub use r_object_render::render::beams::in_render;
-    }
-    pub mod composite {
-        pub use r_object_effects::render::composite::*;
-        pub use r_object_render::render::composite::in_render;
-    }
-    pub mod environment {
-        pub use r_object_draw::render::environment::*;
-    }
-    pub mod guis {
-        pub use r_object_effects::render::guis::*;
-        pub use r_object_render::render::guis::in_render;
-        pub use r_object_render::render::guis::in_render::FrameGuis;
-    }
-    pub mod kept_shadows {
-        pub use r_object_effects::render::kept_shadows::*;
-        pub use r_object_render::render::kept_shadows::in_render;
-    }
-    pub mod lightgrid {
-        pub use r_object_light::render::lightgrid::*;
-    }
-    pub mod particles {
-        pub use r_object_effects::render::particles::*;
-        pub use r_object_render::render::particles::in_render;
-    }
-    pub mod skinning {
-        pub use r_object_effects::render::skinning::*;
-        pub use r_object_render::render::skinning::in_render;
-    }
-    pub mod texels {
-        pub use r_object_draw::render::texels::*;
-        pub use r_object_render::render::texels::in_render;
-    }
-    pub mod texture_files {
-        pub use r_object_effects::render::texture_files::*;
-        pub use r_object_render::render::texture_files::in_render;
-    }
-    pub mod trails {
-        pub use r_object_effects::render::trails::*;
-        pub use r_object_render::render::trails::in_render;
-    }
+    pub use r_object_scene::render::*;
+    pub use r_object_scene::render::analysis::*;
+    pub use r_object_scene::render::in_scene::{Background, ViewRequest};
     #[cfg(test)]
-    pub(crate) use r_object_draw::render::gpu::Gpu;
+    pub use r_object_render::render::{Renderer, test_gpu};
+    #[cfg(test)]
+    pub use r_object_draw::render::gpu::Gpu;
 }
 pub mod scene {
     pub use r_object_scene::scene::*;
@@ -102,17 +63,13 @@ pub use r_object_base::script;
 pub mod service {
     pub use r_object_base::service::http;
     pub use r_object_base::service::in_base;
-    pub use r_object_draw::service::in_draw;
     pub use r_object_base::service::token;
 }
 pub use r_object_base::testing;
 pub mod video {
     pub use r_object_playback::video::in_playback;
-    pub use r_object_render::video::in_render;
     #[allow(unused_imports)]
     pub(crate) use r_object_playback::video::in_playback::{CameraKey, default_camera_cframe, normalize_camera_track, track_camera};
-    #[allow(unused_imports)]
-    pub(crate) use r_object_render::video::in_render::subject_box;
 }
 #[cfg(r_object_x264)]
 pub use r_object_base::x264;

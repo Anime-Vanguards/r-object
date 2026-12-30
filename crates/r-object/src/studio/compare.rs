@@ -12,7 +12,7 @@ use super::CaptureStudio;
 #[cfg(windows)]
 use super::evidence::{Evidence, Picture, Replay};
 use crate::output;
-use crate::render::{Renderer, ViewRequest};
+use crate::render::{ImageRenderer, ViewRequest};
 use crate::scene::environment::PostEffect;
 use crate::scene::{self, Environment};
 
@@ -834,13 +834,13 @@ pub fn camera_moved(camera: &crate::render::camera::Camera, read: &str) -> Resul
 mod camera_readback_tests;
 
 #[cfg(windows)]
-pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareReport> {
+pub fn run(renderer: &dyn ImageRenderer, options: &CompareOptions) -> Result<CompareReport> {
 	// a file, else an asset id or content URI (as `r-object render` takes them)
 	let mut document = if options.input.is_file() {
 		scene::load::read_file(&options.input)?
 	} else {
 		let input = options.input.to_string_lossy();
-		let fetched = renderer.assets.fetch(&r_object_assets::typed_uri(&input)).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
+		let fetched = renderer.assets().fetch(&r_object_assets::typed_uri(&input)).map_err(|error| anyhow::anyhow!("{input} is not a file, and as an asset: {error}"))?;
 		scene::load::read_bytes(&fetched.bytes)?
 	};
 	if let Some(select) = &options.select {
@@ -887,7 +887,7 @@ pub fn run(renderer: &Renderer, options: &CompareOptions) -> Result<CompareRepor
 
 /// Each view captured in Studio and drawn by r-object ([`run`]); the assets r-object missed.
 #[cfg(windows)]
-fn compare_views(renderer: &Renderer, options: &CompareOptions, scene: &scene::Scene, session: &mut CaptureSession, width: u32, height: u32) -> Result<(Vec<ViewReport>, Vec<String>)> {
+fn compare_views(renderer: &dyn ImageRenderer, options: &CompareOptions, scene: &scene::Scene, session: &mut CaptureSession, width: u32, height: u32) -> Result<(Vec<ViewReport>, Vec<String>)> {
 	std::fs::create_dir_all(&options.out)?;
 	let mut reports = Vec::new();
 	let mut missing = Vec::new();

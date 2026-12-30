@@ -1303,6 +1303,7 @@ name = "r-object-scene"
 version = "0.37.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "foldhash 0.2.0",
  "glam",
  "parking_lot",
@@ -1310,6 +1311,7 @@ dependencies = [
  "r-object-archive",
  "r-object-assets",
  "r-object-base",
+ "r-object-image",
  "r-object-mesh",
  "rayon",
  "rbx_binary",
@@ -1319,6 +1321,7 @@ dependencies = [
  "rbx_xml",
  "serde",
  "serde_json",
+ "wgpu-types",
 ]
 
 [[package]]

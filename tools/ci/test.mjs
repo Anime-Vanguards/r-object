@@ -26,6 +26,29 @@ function fakeSpawn(listing, code = 0) {
 	return { calls, spawn };
 }
 
+test("cost, compare, video and service build independently without the renderer", () => {
+	const meta = spawnSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], {
+		cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8", maxBuffer: 8 * 1024 * 1024,
+	});
+	assert.equal(meta.status, 0, meta.stderr);
+	const graph = new Map(JSON.parse(meta.stdout).packages.map(({ name, dependencies }) =>
+		[name, dependencies.filter((dep) => dep.kind === null).map((dep) => dep.name)]));
+	const peers = ["r-object-cost", "r-object-compare", "r-object-video", "r-object-service"];
+	for (const root of peers) {
+		assert.ok(graph.has(root), root);
+		const seen = new Set([root]);
+		for (const from of seen) {
+			for (const to of graph.get(from) ?? []) {
+				assert.ok(!peers.includes(to) && to !== "wgpu" && to !== "r-object-render", `${root} reaches ${to} through ${from}`);
+				seen.add(to);
+			}
+		}
+	}
+	for (const [name, deps] of graph) {
+		if (name.startsWith("r-object-tests-")) assert.deepEqual(deps, [], name);
+	}
+});
+
 test("the shares hold every listed test exactly once, for any number of jobs", () => {
 	const names = parseTestList("a::first: test\r\na::first_extended: test\r\nz: test\r\nnew_test: test\r\nslow::one: test\r\n");
 	const weights = new Map([["slow::one", 90000], ["a::first", 30000], ["gone::test", 50000]]);

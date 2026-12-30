@@ -171,7 +171,7 @@ fn depth_limit_rejects_only_the_new_child() {
 // offline file job, independently authored, with no ids and no session save.
 #[test]
 fn pixels_match_offline_jobs_before_and_after_edit() {
-	use r_object_video::job;
+	use crate::job;
 
 	let mut session = session("pixels");
 	let dir = session.directory.clone();

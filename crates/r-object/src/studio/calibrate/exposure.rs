@@ -34,7 +34,7 @@ use super::attacks::{scene_at, slug};
 use super::timeline::{self, Captured, Marker, Timeline};
 use super::{Experiment, Run};
 use crate::output;
-use crate::render::Renderer;
+use crate::render::ImageRenderer;
 use crate::scene;
 use crate::studio::CaptureStudio;
 use crate::studio::compare::CaptureSession;
@@ -542,7 +542,7 @@ fn counts(plays: &[Play], groups: u32, group: Option<usize>, windows: usize) -> 
 /// `R_OBJECT_RERENDER=1`, its stored averages and frame times), r-object's drawing of every captured frame, the
 /// averages per window and the whole exposure's images.
 #[cfg(windows)]
-pub fn run(renderer: &Renderer, experiment: Experiment, exposure: &Exposure, out: &Path) -> Result<()> {
+pub fn run(renderer: &dyn ImageRenderer, experiment: Experiment, exposure: &Exposure, out: &Path) -> Result<()> {
 	let run = experiment.runs.first().context("exposure: no run")?;
 	let dir = out.join(&run.label);
 	std::fs::create_dir_all(&dir)?;

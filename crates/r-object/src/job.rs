@@ -122,31 +122,7 @@ pub struct Alone {
 	pub whole: u32,
 }
 
-/// A world drawn around the model (`--map`, [`scene::load::Document::add_setting`]): never framed, and
-/// lighting the model with its Lighting and MaterialService unless `materials_from` / `lighting_from`
-/// name others.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MapSetting {
-	/// A place file (its Workspace is drawn) or a model file (its top-level instances).
-	pub file: String,
-	/// The point of the map that lands on the model's origin, and a yaw in degrees turning the map
-	/// about it: x, y, z, yaw.
-	#[serde(default, skip_serializing_if = "Option::is_none")]
-	pub origin: Option<[f32; 4]>,
-}
-
-impl MapSetting {
-	/// `--map-origin`'s text: x,y,z or x,y,z,yaw.
-	pub fn parse_origin(text: &str) -> Result<[f32; 4]> {
-		let numbers: Vec<f32> = text.split(',').map(|word| word.trim().parse::<f32>().with_context(|| format!("--map-origin: {word:?} is not a number"))).collect::<Result<_>>()?;
-		match numbers[..] {
-			[x, y, z] => Ok([x, y, z, 0.0]),
-			[x, y, z, yaw] => Ok([x, y, z, yaw]),
-			_ => bail!("--map-origin takes x,y,z or x,y,z,yaw (got {} numbers)", numbers.len()),
-		}
-	}
-}
+pub use crate::video::MapSetting;
 
 fn default_views() -> Vec<NamedView> {
 	vec![NamedView { name: "render".into(), view: ViewRequest::default() }]

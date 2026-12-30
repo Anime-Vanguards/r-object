@@ -6,66 +6,7 @@ use super::super::resources::TextureUse;
 use super::super::in_light::{LightData, view_planes};
 use super::super::voxel_field;
 
-/// One particle of a snapshot.
-#[derive(Clone, Copy, Debug)]
-pub struct Particle {
-	pub position: Vec3,
-	pub velocity: Vec3,
-	pub age: f32,
-	/// The Lifetime it was born with.
-	pub lifetime: f32,
-	/// Side of the square, studs, and Squash.
-	pub size: f32,
-	pub squash: f32,
-	/// Degrees, clockwise on screen.
-	pub rotation: f32,
-	/// sRGB.
-	pub color: Vec3,
-	pub opacity: f32,
-	/// Flipbook frame, the next one and the blend towards it.
-	pub frames: (u32, u32, f32),
-	/// Emitted by Rate, not by Emit (`quads` thins those far off).
-	pub rate: bool,
-	/// Its emission's stream (Rate's count up from 1, bursts from 2^40): which particle it is from frame
-	/// to frame, whatever dies around it (`quads` thins by it).
-	pub stream: u64,
-}
-
-/// Precomputed camera-independent per-emitter summaries so `encode` never scans all particles.
-#[derive(Clone, Copy, Debug)]
-#[doc(hidden)]
-pub struct EmitterSummary {
-	/// Tight AABB of particle center positions alone (before `follow_offset`).
-	pub pos_bounds: Option<(Vec3, Vec3)>,
-	/// Maximum corner reach `size * (1 + |squash|) * sqrt(2)` across particles.
-	pub corner_reach: f32,
-	/// Maximum particle `size` across particles.
-	pub max_size: f32,
-	/// `ParticleEmitter::reach` with these particles alive: what orders emitters at one distance, and what must lie behind opaque parts
-	/// for one with a ZOffset not to be drawn.
-	pub reach: (Vec3, Vec3),
-	/// Whether any particle is a burst (`!particle.rate`).
-	pub has_non_rate: bool,
-	/// How many are out, Rate's and bursts', also past what an emitter draws (`particles::out_now`).
-	pub out: [usize; 2],
-}
-
-/// Precomputed camera-independent CPU IEEE-754 trig/fade/velocity data per particle so
-/// `encode: particles` does zero trig/pow/sqrt while remaining bit-identical to the reference path.
-#[derive(Clone, Copy)]
-#[doc(hidden)]
-pub struct PrecomputedParticle {
-	#[doc(hidden)]
-	pub vel_norm: Vec3,
-	#[doc(hidden)]
-	pub sin_r: f32,
-	#[doc(hidden)]
-	pub cos_r: f32,
-	#[doc(hidden)]
-	pub stretch: f32,
-	#[doc(hidden)]
-	pub vel_ok: bool,
-}
+pub use r_object_scene::render::particles::{Particle, EmitterSummary, PrecomputedParticle, LayersLoaded};
 
 /// Every emitter's particles (camera-independent) and texture bind group.
 pub struct PreparedParticles {
@@ -198,12 +139,3 @@ pub struct ParticleGroup {
 /// What a particle texture was loaded as: an emitter's own by its key (None), a layer's by its key and use.
 #[doc(hidden)]
 pub type LoadedAs = (Option<TextureUse>, String);
-
-/// Whether an emitter's detail and warp did not fail to load (true where it has none): one that did draws as none, the
-/// texture's own colour kept and its reads unmoved.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[doc(hidden)]
-pub struct LayersLoaded {
-	pub detail: bool,
-	pub warp: bool,
-}

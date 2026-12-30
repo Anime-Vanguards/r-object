@@ -4,7 +4,7 @@ use super::*;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::bail;
-use crate::render::Renderer;
+use crate::render::ImageRenderer;
 use crate::render::ViewRequest;
 use crate::render::camera::Camera;
 use glam::Vec3;
@@ -37,7 +37,7 @@ pub(crate) fn project(camera: &Camera, width: u32, height: u32, point: Vec3) -> 
 
 /// For live runs, r-object's mean image over its setup's `seeds` snapshots (each emitter's seed varied).
 #[cfg(windows)]
-fn mean_renders(setup: &particles::Setup, renderer: &Renderer, scene: &scene::Scene, request: &ViewRequest, dir: &Path) -> Result<()> {
+fn mean_renders(setup: &particles::Setup, renderer: &dyn ImageRenderer, scene: &scene::Scene, request: &ViewRequest, dir: &Path) -> Result<()> {
 	if setup.seeds == 0 {
 		return Ok(());
 	}
@@ -74,7 +74,7 @@ fn tell(experiment: &str, run: &str, stats: &crate::render::RenderStats) {
 }
 
 #[cfg(windows)]
-pub fn run(renderer: &Renderer, experiment: Experiment, out: &Path) -> Result<()> {
+pub fn run(renderer: &dyn ImageRenderer, experiment: Experiment, out: &Path) -> Result<()> {
 	// long exposures play and average a whole timeline (exposure.rs)
 	if let Some(exposure) = exposure::get(&experiment.name) {
 		return exposure::run(renderer, experiment, &exposure, out);

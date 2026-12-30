@@ -6,12 +6,7 @@ pub use r_object_base::apng;
 pub mod audio;
 pub use r_object_base::budget;
 pub use r_object_base::clean;
-pub mod cost {
-    pub use r_object_cost::cost::*;
-}
 pub use r_object_base::in_base;
-pub use r_object_cost::inspect;
-pub mod job;
 pub mod lint;
 pub use r_object_scene::lod;
 pub use r_object_base::mixer_rules;
@@ -20,60 +15,7 @@ pub use r_object_base::nvenc;
 pub use r_object_scene::output;
 pub use r_object_base::par;
 pub use r_object_scene::quality;
-pub mod render {
-    pub use r_object_render::render::*;
-    pub mod beams {
-        pub use r_object_effects::render::beams::*;
-        pub use r_object_render::render::beams::in_render;
-    }
-    pub mod composite {
-        pub use r_object_effects::render::composite::*;
-        pub use r_object_render::render::composite::in_render;
-    }
-    pub mod environment {
-        pub use r_object_draw::render::environment::*;
-    }
-    pub mod guis {
-        pub use r_object_effects::render::guis::*;
-        pub use r_object_render::render::guis::in_render;
-        pub use r_object_render::render::guis::in_render::FrameGuis;
-    }
-    pub mod kept_shadows {
-        pub use r_object_effects::render::kept_shadows::*;
-        pub use r_object_render::render::kept_shadows::in_render;
-    }
-    pub mod lightgrid {
-        pub use r_object_light::render::lightgrid::*;
-    }
-    pub mod particles {
-        pub use r_object_effects::render::particles::*;
-        pub use r_object_render::render::particles::in_render;
-    }
-    pub mod skinning {
-        pub use r_object_effects::render::skinning::*;
-        pub use r_object_render::render::skinning::in_render;
-    }
-    pub mod texels {
-        pub use r_object_draw::render::texels::*;
-        pub use r_object_render::render::texels::in_render;
-    }
-    pub mod texture_files {
-        pub use r_object_effects::render::texture_files::*;
-        pub use r_object_render::render::texture_files::in_render;
-    }
-    pub mod trails {
-        pub use r_object_effects::render::trails::*;
-        pub use r_object_render::render::trails::in_render;
-    }
-    #[allow(unused_imports)]
-    pub(crate) use r_object_render::render::readback::Held;
-    #[allow(unused_imports)]
-    pub(crate) use r_object_light::render::nv12::VideoReadback;
-    #[allow(unused_imports)]
-    pub(crate) use r_object_scene::render::in_scene::ViewKey;
-    #[allow(unused_imports)]
-    pub(crate) use r_object_base::render::in_base::run_test_read_hook;
-}
+pub use r_object_scene::render;
 pub mod scene {
     pub use r_object_scene::scene::*;
     pub mod chrome {
@@ -81,16 +23,8 @@ pub mod scene {
         pub use r_object_playback::scene::chrome::in_playback;
         pub use r_object_playback::scene::chrome::in_playback::read;
     }
-    pub mod extract {
-        pub use r_object_extract::scene::extract::*;
-    }
-    pub mod guis {
-        pub use r_object_extract::scene::guis::*;
-    }
-    pub mod legacy {
-        pub use r_object_extract::scene::legacy::*;
-    }
-    pub use r_object_extract::scene::live;
+    #[cfg(test)]
+    pub use r_object_extract::scene::extract;
     pub mod playback {
         pub use r_object_playback::scene::playback::*;
     }
@@ -98,19 +32,14 @@ pub mod scene {
         pub use r_object_scene::scene::terrain::*;
         pub use r_object_playback::scene::terrain::live;
     }
-    pub use r_object_extract::scene::typed_delta;
     pub use r_object_playback::scene::playback::Playback;
 }
 pub use r_object_base::script;
-pub mod service {
-    pub use r_object_base::service::http;
-    pub use r_object_base::service::in_base;
-    pub use r_object_draw::service::in_draw;
-    pub use r_object_base::service::token;
-}
 pub use r_object_base::testing;
-pub mod video;
-pub mod viewport;
+pub mod video {
+    mod in_video;
+    pub use in_video::*;
+}
 #[cfg(r_object_x264)]
 pub use r_object_base::x264;
 #[allow(unused_imports)]

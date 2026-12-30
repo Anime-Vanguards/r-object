@@ -25,14 +25,52 @@ pub use r_object_base::budget;
 pub use r_object_base::clean;
 pub mod cost {
     pub use r_object_cost::cost::*;
+    // Keep the native entry points concrete, including function pointers and deref coercions.
+    pub mod agent {
+        pub use r_object_cost::cost::agent::*;
+        pub type Setup<'a> = r_object_cost::cost::agent::Setup<'a, crate::render::Renderer>;
+        pub fn cost(
+            setup: &Setup<'_>, scene: &crate::scene::Scene, document: &crate::scene::load::Document,
+            ids: &super::ids::InstanceIds, merges: &std::collections::HashMap<usize, String>, measure_memory: bool,
+        ) -> anyhow::Result<Costed> {
+            r_object_cost::cost::agent::cost(setup, scene, document, ids, merges, measure_memory)
+        }
+        pub fn run(
+            setup: &Setup<'_>, scene: &crate::scene::Scene, document: &crate::scene::load::Document,
+            reload: Option<&dyn Fn() -> anyhow::Result<crate::scene::load::Document>>, out: &std::path::Path, input: &str,
+        ) -> anyhow::Result<(Costed, Vec<String>, usize)> {
+            r_object_cost::cost::agent::run(setup, scene, document, reload, out, input)
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(
+        renderer: &crate::render::Renderer, scene: &crate::scene::Scene,
+        document: &crate::scene::load::Document, options: &CostOptions, views: &[crate::job::NamedView],
+        shots: &[(crate::render::camera::Camera, u32, u32)], out: &std::path::Path,
+        gpu: Option<&crate::budget::GpuGate>, reload: Option<&dyn Fn() -> anyhow::Result<crate::scene::load::Document>>,
+        input: &str, lent: (bool, bool),
+    ) -> anyhow::Result<CostReport> {
+        r_object_cost::cost::run(renderer, scene, document, options, views, shots, out, gpu, reload, input, lent)
+    }
+    pub mod timeline {
+        pub use r_object_cost::cost::timeline::*;
+        #[allow(clippy::too_many_arguments)]
+        pub fn run(
+            renderer: &crate::render::Renderer, document: &mut crate::scene::load::Document,
+            playback: Option<crate::scene::Playback>, options: &super::CostOptions, tl: &TimelineOptions,
+            views: &[crate::job::NamedView], frame_box: Option<[[f32; 3]; 2]>, focus: Option<&str>,
+            out: &std::path::Path, gpu: Option<&crate::budget::GpuGate>, input: &str,
+            lent_lighting: bool, lend: &dyn Fn(&mut crate::scene::Scene) -> anyhow::Result<()>,
+        ) -> anyhow::Result<super::CostReport> {
+            r_object_cost::cost::timeline::run(renderer, document, playback, options, tl, views, frame_box, focus, out, gpu, input, lent_lighting, lend)
+        }
+    }
     // Only the Studio check needs both the cost model and the capture session.
     #[cfg(windows)]
     pub mod studio;
 }
 pub use r_object_cost::inspect;
-pub mod job {
-    pub use r_object_video::job::*;
-}
+pub mod job;
 pub use r_object_video::lint;
 pub use r_object_scene::lod;
 #[doc(hidden)]
@@ -61,6 +99,10 @@ pub use r_object_scene::output;
 pub use r_object_base::par;
 pub use r_object_scene::quality;
 pub mod render {
+    pub(crate) use r_object_render::render::readback::Held;
+    pub(crate) use r_object_light::render::nv12::VideoReadback;
+    pub(crate) use r_object_scene::render::in_scene::ViewKey;
+    pub(crate) use r_object_base::render::in_base::run_test_read_hook;
     pub use r_object_render::render::*;
     pub mod beams {
         pub use r_object_effects::render::beams::*;
@@ -141,7 +183,7 @@ pub mod scene {
     pub mod playback {
         pub use r_object_playback::scene::playback::*;
     }
-    pub use r_object_compare::scene::session;
+    pub mod session;
     pub mod terrain {
         pub use r_object_scene::scene::terrain::*;
         #[doc(hidden)]
@@ -153,9 +195,26 @@ pub mod scene {
 pub mod script;
 pub mod service {
     pub use r_object_service::service::*;
+    mod native;
+    mod warm;
+    pub fn serve(options: ServeOptions) -> anyhow::Result<()> {
+        r_object_service::service::serve::<native::Native>(options)
+    }
+    pub mod client {
+        pub use r_object_service::service::client::*;
+        mod in_top;
+        pub use in_top::{render, video};
+    }
 }
 pub mod studio {
     pub use r_object_compare::studio::*;
+    pub mod compare {
+        pub use r_object_compare::studio::compare::*;
+        #[cfg(windows)]
+        pub fn run(renderer: &crate::render::Renderer, options: &CompareOptions) -> anyhow::Result<CompareReport> {
+            r_object_compare::studio::compare::run(renderer, options)
+        }
+    }
     #[cfg(windows)]
     pub mod calibrate {
         pub use r_object_calibrate::studio::calibrate::*;
@@ -163,7 +222,12 @@ pub mod studio {
         pub mod attacks {
             pub use r_object_compare::studio::calibrate::attacks::*;
         }
-        pub use r_object_compare::studio::calibrate::exposure;
+        pub mod exposure {
+            pub use r_object_compare::studio::calibrate::exposure::*;
+            pub fn run(renderer: &crate::render::Renderer, experiment: super::Experiment, exposure: &Exposure, out: &std::path::Path) -> anyhow::Result<()> {
+                r_object_compare::studio::calibrate::exposure::run(renderer, experiment, exposure, out)
+            }
+        }
         #[doc(hidden)]
         pub mod guis {
             pub use r_object_calibrate::studio::calibrate::guis::*;
@@ -171,7 +235,12 @@ pub mod studio {
             pub use r_object_compare::studio::calibrate::guis::in_compare;
         }
         #[doc(hidden)]
-        pub use r_object_compare::studio::calibrate::in_compare;
+        pub mod in_compare {
+            pub use r_object_compare::studio::calibrate::in_compare::*;
+            pub fn run(renderer: &crate::render::Renderer, experiment: super::Experiment, out: &std::path::Path) -> anyhow::Result<()> {
+                r_object_compare::studio::calibrate::in_compare::run(renderer, experiment, out)
+            }
+        }
         #[doc(hidden)]
         pub mod particles {
             pub use r_object_calibrate_scenes::studio::calibrate::particles::*;
@@ -180,22 +249,28 @@ pub mod studio {
             pub use r_object_compare::studio::calibrate::particles::in_compare::{particle_model, particle_view};
         }
         #[doc(hidden)]
-        pub use r_object_compare::studio::calibrate::sweep;
+        pub mod sweep {
+            pub use r_object_compare::studio::calibrate::sweep::*;
+            pub fn run(renderer: &crate::render::Renderer, spec: &Spec, out: &std::path::Path) -> anyhow::Result<()> {
+                r_object_compare::studio::calibrate::sweep::run(renderer, spec, out)
+            }
+        }
         pub mod timeline {
             pub use r_object_calibrate_scenes::studio::calibrate::timeline::*;
             #[doc(hidden)]
             pub use r_object_compare::studio::calibrate::timeline::in_compare;
             pub use r_object_compare::studio::calibrate::timeline::in_compare::scene;
         }
-        pub use r_object_compare::studio::calibrate::in_compare::{run, experiment, cap_terms};
+        pub use r_object_compare::studio::calibrate::in_compare::{experiment, cap_terms};
+        pub fn run(renderer: &crate::render::Renderer, experiment: Experiment, out: &std::path::Path) -> anyhow::Result<()> {
+            in_compare::run(renderer, experiment, out)
+        }
     }
 }
 #[doc(hidden)]
 pub use r_object_base::testing;
-pub mod video {
-    pub use r_object_video::video::*;
-}
-pub use r_object_video::viewport;
+pub mod video;
+pub mod viewport;
 #[cfg(r_object_x264)]
 pub use r_object_base::x264;
 

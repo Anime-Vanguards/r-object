@@ -16,8 +16,7 @@ default = []
 x264 = []
 dhat-heap = []
 
-[dependencies]
-
+[dev-dependencies]
 r-object-assets = { workspace = true }
 r-object-archive = { workspace = true }
 anyhow = { workspace = true }
@@ -31,11 +30,10 @@ rbx_reflection = { workspace = true }
 rbx_reflection_database = { workspace = true }
 rbx_xml = { workspace = true }
 
-[dev-dependencies]
 r-object-base = { path = "../r-object-base" }
 r-object-scene = { path = "../r-object-scene" }
 r-object-playback = { path = "../r-object-playback" }
 r-object-extract = { path = "../r-object-extract" }
 r-object-effects = { path = "../r-object-effects" }
 r-object-render = { path = "../r-object-render" }
-r-object-video = { path = "../r-object-video" }
+r-object = { path = "../r-object" }

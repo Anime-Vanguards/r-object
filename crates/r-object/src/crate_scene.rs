@@ -7,10 +7,23 @@ pub use r_object_base::apng;
 pub use r_object_base::budget;
 pub use r_object_base::clean;
 pub mod cost {
+    pub mod cull;
     #[doc(hidden)]
+    pub mod in_draw;
     pub mod in_scene;
+    pub mod meshes;
+    #[allow(unused_imports)]
+    pub(crate) use crate::render::camera::Camera;
+    #[allow(unused_imports)]
+    pub(crate) use crate::cost::cull::{Culler, world_box};
     #[allow(unused_imports)]
     pub(crate) use crate::cost::in_scene::FORCEFIELD;
+    #[allow(unused_imports)]
+    pub(crate) use crate::scene::{Geometry, Part};
+    #[allow(unused_imports)]
+    pub(crate) use crate::cost::meshes::Meshes;
+    #[allow(unused_imports)]
+    pub(crate) use crate::scene::extract::mesh_type;
 }
 pub use r_object_base::in_base;
 pub mod job {
@@ -36,7 +49,51 @@ pub use r_object_base::par;
 pub mod quality;
 pub mod render {
     pub mod camera;
+    pub mod r_interface {
+        mod in_scene;
+        pub use in_scene::*;
+    }
+    #[doc(hidden)]
+    pub mod analysis;
+    pub use in_base::distance_lod;
+    pub mod clouds;
+    use scene_scale::WHITE_RADIANCE as SKY_RADIANCE;
+    pub mod texels {
+        mod in_scene;
+        pub use in_scene::*;
+    }
+    pub mod post {
+        mod in_scene;
+        pub use in_scene::*;
+    }
+    mod head;
+    pub use head::classic_head_material;
+    mod layers;
+    pub use layers::Layers;
+    mod lod_view;
+    pub use lod_view::LodView;
+    pub mod beams {
+        mod in_scene;
+        pub use in_scene::*;
+    }
+    pub mod trails {
+        mod in_scene;
+        pub use in_scene::*;
+    }
+    #[doc(hidden)]
+    pub mod wang_index;
+    #[doc(hidden)]
+    pub mod surface_atlas;
+    #[doc(hidden)]
+    pub mod plastic_grain;
+    #[doc(hidden)]
+    pub mod own_sky;
+    #[doc(hidden)]
+    pub mod own_art;
+    #[doc(hidden)]
+    pub mod organic_noise;
     pub mod environment {
+        pub use in_scene::*;
         #[doc(hidden)]
         pub mod in_scene;
     }
@@ -60,6 +117,8 @@ pub mod render {
     pub mod materials;
     pub mod scene_scale;
     pub mod particles {
+        mod simulation;
+        pub use simulation::*;
         #[doc(hidden)]
         pub mod in_scene;
         #[allow(unused_imports)]
@@ -77,6 +136,8 @@ pub mod render {
 pub mod scene;
 pub use r_object_base::script;
 pub mod service {
+    #[doc(hidden)]
+    pub mod in_draw;
     pub use r_object_base::service::http;
     pub use r_object_base::service::in_base;
     pub use r_object_base::service::token;

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::compare::{self, CaptureSession};
 use super::control::Check;
 use crate::output;
-use crate::render::{Renderer, ViewRequest, camera::Camera};
+use crate::render::{ImageRenderer, ViewRequest, camera::Camera};
 
 pub(super) fn digest(bytes: &[u8]) -> String {
 	blake3::hash(bytes).to_hex().to_string()
@@ -95,8 +95,8 @@ pub(crate) struct Origin {
 }
 
 impl Origin {
-	pub fn report(&self, renderer: &Renderer, view: &ViewRequest) -> Result<Evidence> {
-		let adapter = &renderer.gpu.adapter_info;
+	pub fn report(&self, renderer: &dyn ImageRenderer, view: &ViewRequest) -> Result<Evidence> {
+		let adapter = renderer.adapter();
 		Ok(Evidence {
 			source: self.source,
 			original_drift: self.original.as_ref().map_or_else(|| "unknown".into(), |record| record.control.verdict.clone()),
@@ -105,12 +105,12 @@ impl Origin {
 			used_unix_ms: now()?,
 			render: Render {
 				build: crate::service::build_id(),
-				backend: format!("{:?}", adapter.backend),
-				device_type: format!("{:?}", adapter.device_type),
+				backend: adapter.backend,
+				device_type: adapter.device_type,
 				vendor: adapter.vendor,
 				device: adapter.device,
 				requested_msaa: view.msaa,
-				gui_scale: view.gui_scale.filter(|scale| *scale > 0.0).unwrap_or(view.height as f32 / crate::render::guis::REFERENCE_HEIGHT),
+				gui_scale: view.gui_scale.filter(|scale| *scale > 0.0).unwrap_or(view.height as f32 / crate::render::REFERENCE_HEIGHT),
 			},
 		})
 	}

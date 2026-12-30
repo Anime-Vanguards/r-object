@@ -8,7 +8,7 @@
 pub use r_object_base::apng;
 pub mod audio {
     #[cfg(test)]
-    pub use r_object_video::audio::*;
+    pub use r_object::audio::*;
     #[cfg(test)]
     mod tests;
     #[allow(unused_imports)]
@@ -26,7 +26,7 @@ pub mod audio {
     pub(crate) use std::path::{Path, PathBuf};
     #[cfg(test)]
     #[allow(unused_imports)]
-    pub(crate) use r_object_video::video::VideoFormat;
+    pub(crate) use r_object::video::VideoFormat;
     #[allow(unused_imports)]
     pub(crate) use crate::mixer_rules;
 }
@@ -55,10 +55,10 @@ pub use r_object_base::in_base;
 pub use r_object_cost::inspect;
 pub mod job {
     #[cfg(test)]
-    pub use r_object_video::job::*;
+    pub use r_object::job::*;
 }
 #[cfg(test)]
-pub use r_object_video::lint;
+pub use r_object::lint;
 #[cfg(test)]
 pub use r_object_scene::lod;
 #[cfg(test)]
@@ -395,9 +395,6 @@ pub mod render {
         #[cfg(test)]
         #[allow(unused_imports)]
         pub(crate) use r_object_scene::render::camera::Camera;
-        #[cfg(test)]
-        #[allow(unused_imports)]
-        pub(crate) use r_object_light::render::particles::in_light::LayersLoaded;
         #[allow(unused_imports)]
         pub(crate) use glam::{Mat4, Quat, Vec3};
         #[cfg(test)]
@@ -687,7 +684,7 @@ pub mod service {
 pub use r_object_base::testing;
 pub mod video {
     #[cfg(test)]
-    pub use r_object_video::video::*;
+    pub use r_object::video::*;
     #[cfg(test)]
     mod tests;
     #[cfg(test)]
@@ -705,7 +702,7 @@ pub mod video {
     pub(crate) use r_object_scene::scene::Scene;
     #[cfg(test)]
     #[allow(unused_imports)]
-    pub(crate) use r_object_video::job::SceneCache;
+    pub(crate) use r_object::job::SceneCache;
     #[allow(unused_imports)]
     pub(crate) use glam::Vec3;
     #[cfg(test)]
@@ -718,7 +715,7 @@ pub mod video {
     pub(crate) use r_object_render::video::in_render::robust_box;
 }
 #[cfg(test)]
-pub use r_object_video::viewport;
+pub use r_object::viewport;
 #[cfg(r_object_x264)]
 #[cfg(test)]
 pub use r_object_base::x264;

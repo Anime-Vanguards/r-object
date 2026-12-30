@@ -80,7 +80,7 @@ pub(super) fn set(instance: &mut Instance, property: &str, value: Value) -> Resu
 	let converted = playback::variant(&value, Some(existing))?;
 	if let Variant::CFrame(frame) = &converted {
 		let frame = props::to_affine(frame);
-		ensure!(!playback::skewed(&frame) && frame.matrix3.determinant() > 0.0, "expected a rotation");
+		ensure!(!playback::in_scene::skewed(&frame) && frame.matrix3.determinant() > 0.0, "expected a rotation");
 	}
 	instance.properties.insert(rbx_dom_weak::ustr(property), converted);
 	load::normalize_typed_instance(instance);

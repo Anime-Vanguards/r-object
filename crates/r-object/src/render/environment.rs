@@ -259,12 +259,7 @@ fn cube_from(size: u32, texel: impl Fn(usize, usize, Vec3) -> Vec3 + Sync) -> Cu
 	CubeImage { size, faces: faces.try_into().unwrap_or_else(|_| unreachable!()) }
 }
 
-/// A plain sky's radiance at a direction's `height` (its y, 1 straight up): from `horizon` to `zenith` above it and to `ground`
-/// below it.
-pub fn gradient(height: f32, zenith: Vec3, horizon: Vec3, ground: Vec3) -> Vec3 {
-	if height >= 0.0 { horizon.lerp(zenith, height.powf(0.6)) } else { horizon.lerp(ground, (-height).powf(0.4)) }
-}
-
+pub use in_scene::gradient;
 /// A plain sky for when no skybox images are available: a vertical gradient.
 pub fn gradient_cube(size: u32, zenith: Vec3, horizon: Vec3, ground: Vec3) -> CubeImage {
 	let faces: Vec<Vec<Vec3>> = (0..6)

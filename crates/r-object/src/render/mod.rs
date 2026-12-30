@@ -310,7 +310,7 @@ pub mod particles {
     #[allow(unused_imports)]
     pub(crate) use r_object_scene::render::camera::Camera;
     #[allow(unused_imports)]
-    pub(crate) use r_object_light::render::particles::in_light::{LayersLoaded, LoadedAs, ParticleGroup, PrecomputedParticle};
+    pub(crate) use r_object_light::render::particles::in_light::{LoadedAs, ParticleGroup};
     #[allow(unused_imports)]
     pub(crate) use r_object_scene::render::particles::in_scene::NORMALS;
     #[allow(unused_imports)]
@@ -441,6 +441,9 @@ pub struct ViewImage {
 	/// With [`ViewRequest::lod`]: the levels its meshes drew at and the parts left out.
 	pub lod: Option<levels::LodView>,
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+mod analysis_adapter;
 
 pub use ids::Layers;
 pub use levels::LodView;
@@ -1559,33 +1562,7 @@ pub fn drawn_composited(part: &Part) -> bool {
 	rig == 0 || part.class == "MeshPart"
 }
 
-/// The material a character's classic Head, a Part under a SpecialMesh of MeshType Head or FileMesh, R15 or R6, is drawn as, and a
-/// textured FileMesh of Glass on a part alone, no pane either (studio-automation parity-inbox-134 "sheets": at Transparency 0.5 the
-/// two look alike and a sheet behind covers both); None for any other part. Opaque, and at any Transparency under a FileMesh's TextureId, it shines as its own Material does without that
-/// Material's maps, as a textured FileMesh on a part alone does. Neon is lit there, as Plastic, and Glass neither bends nor tints what is
-/// behind it ([`materials::HEAD_GLASS`]). See-through without a texture it draws as SmoothPlastic in every Material, ForceField too, from
-/// Transparency 0.001 on; a Glass one keeps Glass's place in the order there (`DrawItem::with_glass`). Studio 0.751.0.7511605, studio-public-api head-material: 43 materials at 0 on R15 and R6 heads and
-/// nine at 0.5, whole heads with the sun's highlight in view, two Edit sessions and a play test's client.
-/// Its Decals shine by the part's own Material either way ([`materials::decal_shine`]).
-#[doc(hidden)]
-pub fn classic_head_material(part: &Part) -> Option<u32> {
-	use crate::scene::extract::mesh_type::{FILE_MESH, HEAD};
-	let Geometry::Special { mesh_type: kind @ (FILE_MESH | HEAD), .. } = part.geometry else {
-		return None;
-	};
-	if part.body_part.is_none() {
-		return (kind == FILE_MESH && part.material == materials::GLASS && part.texture.is_some() && part.surface_appearance.is_none()).then_some(materials::GLASS);
-	}
-	if part.path.rsplit('.').next() != Some("Head") {
-		return None;
-	}
-	let shown = part.transparency <= 0.0 || (kind == FILE_MESH && part.texture.is_some());
-	Some(match part.material {
-		_ if !shown => materials::SMOOTH_PLASTIC,
-		materials::NEON => materials::PLASTIC,
-		material => material,
-	})
-}
+pub use r_object_scene::render::classic_head_material;
 
 /// Where an R6 face's image lies on its head's own uv: [scale, scale, offset, offset]. The head is 116 x 112 texels of its
 /// character's composited texture (mesh.wgsl `R6_HEAD_TEXELS`) and the image is drawn over them from half a texel left of the first
@@ -12191,25 +12168,3 @@ pub struct FrameViews<'a> {
 fn drawn_boxes(meshes: &[Result<(Arc<GpuMesh>, Affine3A, bool)>]) -> Vec<Option<(Vec3, Vec3)>> {
 	meshes.iter().map(|mesh| mesh.as_ref().ok().map(|(mesh, local, _)| transformed_bounds(local, mesh.drawn))).collect()
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

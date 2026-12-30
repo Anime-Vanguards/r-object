@@ -16,8 +16,7 @@ default = []
 x264 = []
 dhat-heap = []
 
-[dependencies]
-
+[dev-dependencies]
 r-object-assets = { workspace = true }
 glam = { workspace = true }
 serde = { workspace = true }
@@ -26,7 +25,6 @@ png = { workspace = true }
 rbx_binary = { workspace = true }
 rbx_dom_weak = { workspace = true }
 
-[dev-dependencies]
 wgpu = { workspace = true }
 r-object-base = { path = "../r-object-base" }
 r-object-scene = { path = "../r-object-scene" }

@@ -17,6 +17,9 @@ x264 = ["r-object-base/x264"]
 dhat-heap = ["r-object-base/dhat-heap"]
 
 [dependencies]
+wgpu-types = { workspace = true }
+bytemuck = { workspace = true }
+r-object-image = { workspace = true }
 r-object-base = { path = "../r-object-base", default-features = false }
 
 foldhash = { workspace = true }

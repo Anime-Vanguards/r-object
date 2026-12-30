@@ -62,7 +62,8 @@ const DECODES: usize = 4;
 #[doc(hidden)]
 pub const WHOLE_DECODE_BYTES: u64 = 4 << 20;
 /// Maximum decoded PCM kept in [`SourceCache`] across clips (128 MB), relieved under memory pressure.
-pub(crate) const CACHE_BUDGET: u64 = 128 << 20;
+#[doc(hidden)]
+pub const CACHE_BUDGET: u64 = 128 << 20;
 /// Conservative per-asset decoded size estimate for an unbounded looped asset in memory admission
 /// (a 3-minute stereo 44.1 kHz song is ~63 MB).
 const UNBOUNDED_SOURCE_ESTIMATE: u64 = 64 << 20;
@@ -917,7 +918,8 @@ pub struct Log {
 
 impl Log {
 	/// Whether any span overlaps `clip` (before asset lengths are decoded).
-	pub(crate) fn has_spans(&self, clip: &Clip) -> bool {
+	#[doc(hidden)]
+	pub fn has_spans(&self, clip: &Clip) -> bool {
 		self.spans.iter().any(|span| clip.frame_at(span.from) < clip.frame_at(span.to))
 	}
 }
@@ -4680,7 +4682,8 @@ impl Sound {
 	/// Like [`Sound::finish`], but when `pending_mp4` holds an open in-process [`crate::mp4::Mp4Writer`]
 	/// (x264 or NVENC), embeds the AAC track directly into `pending_mp4` without launching a remux
 	/// `ffmpeg` process (falling back to [`remux`] if the reserved `moov` room ever overflows).
-	pub(crate) fn finish_into(
+	#[doc(hidden)]
+	pub fn finish_into(
 		mut self,
 		ffmpeg: Option<&Path>,
 		video: &Path,
@@ -5108,4 +5111,3 @@ fn ebml_tracks(reader: &mut (impl Read + Seek)) -> Result<(usize, usize)> {
 	}
 	bail!("a WebM without its tracks")
 }
-

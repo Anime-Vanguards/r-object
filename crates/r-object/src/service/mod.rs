@@ -28,7 +28,10 @@
 pub mod client;
 pub use r_object_base::service::http;
 pub use r_object_base::service::token;
+#[cfg(test)]
 mod warm;
+#[cfg(test)]
+mod native;
 
 use std::collections::VecDeque;
 use std::net::{TcpListener, TcpStream};
@@ -41,15 +44,13 @@ use anyhow::{Context, Result};
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 
-use crate::job::{self, Job, SceneCache};
+use wgpu_types as gpu_types;
 use crate::output;
-use crate::render::Renderer;
-use crate::render::gpu::{Gpu, GpuAdapter};
 
 #[doc(hidden)]
 pub use r_object_base::service::in_base;
 #[doc(hidden)]
-pub use r_object_draw::service::in_draw;
+pub use r_object_scene::service::in_draw;
 pub(crate) use in_base::GENERATION;
 pub use in_base::build_id;
 pub(crate) use in_draw::{RememberedGpu, remember_discrete_gpu, remembered_gpu, write_remembered_gpu};
@@ -162,24 +163,23 @@ pub struct ServeOptions {
 	pub dormant: bool,
 }
 
-struct State {
+struct State<B: Backend> {
 	/// Itself, for the device-lost callback of each device it makes
-	me: std::sync::Weak<State>,
+	me: std::sync::Weak<State<B>>,
 	/// The GPU's instance and adapter, kept while dormant: the next device skips the Vulkan loader's
 	/// and the driver's start
-	adapter: GpuAdapter,
-	adapter_info: wgpu::AdapterInfo,
+	backend: B,
+	adapter_info: gpu_types::AdapterInfo,
 	assets: r_object_assets::Assets,
 	/// The renderer and its device while awake, none while dormant ([`State::awake`]): read by every job
 	/// at once, written only as a wake ends or the service goes dormant
-	awake: RwLock<Option<Arc<Awake>>>,
+	awake: RwLock<Option<Arc<B::Device>>>,
 	/// Held while a wake makes the device (one at a time; jobs coming meanwhile wait for that one)
 	waking: Mutex<()>,
 	/// Devices made (the first included), the last one's milliseconds, and when it was made
 	wakes: AtomicU64,
 	wake_ms: AtomicU64,
 	last_wake: Mutex<Instant>,
-	scenes: SceneCache,
 	/// The draws admitted within the GPU's free memory
 	gpu: crate::budget::GpuGate,
 	started: Instant,
@@ -191,7 +191,7 @@ struct State {
 	failed: AtomicU64,
 	shutting_down: AtomicBool,
 	build: String,
-	/// A warm-up burst runs (`POST /warm`, [`warm::burst`]): one at a time
+	/// A warm-up burst runs (`POST /warm`, [`Backend::warm`]): one at a time
 	warming: AtomicBool,
 	/// What a dormant copy of this service is started with ([`State::go_dormant`])
 	state_dir: PathBuf,
@@ -205,20 +205,33 @@ struct State {
 	proof: String,
 }
 
-/// What lives on one device: dropped whole when the service goes dormant.
-struct Awake {
-	renderer: Renderer,
-	/// Shares the GPU device, pipelines and every GPU/disk/memory cache with `renderer`, with network
-	/// access forbidden for `X-R-Object-Offline: 1` requests.
-	offline: Renderer,
-	warmer: std::sync::OnceLock<warm::Warmer>,
+/// Native operations. The service owns admission, wake/sleep and replies. The backend owns
+/// the adapter and scene cache, and each wake returns a new device with its own warm pipelines.
+#[doc(hidden)]
+pub trait Backend: Sized + Send + Sync + 'static {
+	type Device: Send + Sync;
+	type Job: serde::de::DeserializeOwned + Sync;
+	type Video: serde::de::DeserializeOwned;
+	fn find() -> Result<(Self, gpu_types::AdapterInfo)>;
+	fn wake(&self, assets: &r_object_assets::Assets, lost: impl Fn(&str) + Send + Sync + 'static) -> Result<Self::Device>;
+	fn release_idle(device: &Self::Device);
+	fn release_scenes(&self);
+	fn trim(device: &Self::Device);
+	fn relieve(&self, device: &Self::Device, goal: u64) -> u64;
+	fn health(device: &Self::Device) -> (serde_json::Value, Option<crate::budget::GpuFree>);
+	fn draws_shared(&self) -> u64;
+	fn warm(device: &Self::Device, stop: impl Fn() -> bool);
+	fn warm_ffmpeg();
+	fn render(&self, device: &Self::Device, offline: bool, gate: &crate::budget::GpuGate, job: &Self::Job) -> Result<serde_json::Value>;
+	fn video(&self, device: &Self::Device, offline: bool, gate: &crate::budget::GpuGate, job: &Self::Video, early: &mut dyn FnMut(serde_json::Result<Vec<u8>>, Option<PathBuf>)) -> Result<serde_json::Value>;
+	fn fail_pending(path: &Path, error: &str);
 }
 
-impl State {
+impl<B: Backend> State<B> {
 	/// The renderer, its device made again on the kept adapter when the service is dormant (the first
 	/// job's waits for it; jobs arriving meanwhile wait for the same one). Awake, a read that every job
 	/// shares; a wake holds `waking`, never the renderer's lock, while it makes the device.
-	fn awake(&self) -> Result<Arc<Awake>> {
+	fn awake(&self) -> Result<Arc<B::Device>> {
 		if let Some(awake) = self.awake.read().as_ref() {
 			return Ok(awake.clone());
 		}
@@ -227,22 +240,13 @@ impl State {
 			return Ok(awake.clone());
 		}
 		let start = Instant::now();
-		let gpu = Arc::new(Gpu::on_adapter(&self.adapter)?);
-		let device_ms = start.elapsed().as_secs_f64() * 1000.0;
-		let renderer = Renderer::new(gpu, self.assets.clone())?;
-		let offline = renderer.with_assets(self.assets.with_offline(true));
-		let total_ms = start.elapsed().as_secs_f64() * 1000.0;
-		eprintln!("r-object: GPU device and renderer made in {total_ms:.0} ms (device {device_ms:.0}, renderer {:.0} ms)", total_ms - device_ms);
-		// a lost device (a GPU driver reset) fails every later render: finish the running jobs and exit,
-		// so the next request starts a fresh service
 		let lost = self.me.clone();
-		renderer.gpu.on_lost(move |why| {
+		let made = Arc::new(self.backend.wake(&self.assets, move |why| {
 			eprintln!("r-object: the GPU device was lost ({why}); exiting once the running jobs end");
 			if let Some(state) = lost.upgrade() {
 				state.shutting_down.store(true, Ordering::SeqCst);
 			}
-		});
-		let made = Arc::new(Awake { renderer, offline, warmer: std::sync::OnceLock::new() });
+		})?);
 		*self.awake.write() = Some(made.clone());
 		self.wakes.fetch_add(1, Ordering::SeqCst);
 		self.wake_ms.store(start.elapsed().as_millis() as u64, Ordering::SeqCst);
@@ -251,12 +255,12 @@ impl State {
 	}
 
 	/// The renderer if awake, without waking it.
-	fn awake_now(&self) -> Option<Arc<Awake>> {
+	fn awake_now(&self) -> Option<Arc<B::Device>> {
 		self.awake.read().clone()
 	}
 
 	/// Awake, no job running, and neither a job nor a wake (a warm-up's) for `quiet`.
-	fn quiet(&self, awake: &Option<Arc<Awake>>, quiet: Duration) -> bool {
+	fn quiet(&self, awake: &Option<Arc<B::Device>>, quiet: Duration) -> bool {
 		awake.is_some() && self.running.load(Ordering::SeqCst) == 0 && self.last_job.lock().elapsed() >= quiet && self.last_wake.lock().elapsed() >= quiet
 	}
 
@@ -306,9 +310,9 @@ impl State {
 		drop((awake, waking));
 		// what renders keep outside the renderer goes too (the preparations' part keys); then the device,
 		// once the GPU is done with it (Gpu's drop), unless a warm-up still holds it
-		dropped.renderer.release_idle();
+		B::release_idle(&dropped);
 		drop(dropped);
-		self.scenes.release_all();
+		self.backend.release_scenes();
 		self.assets.release_memory();
 		crate::release_free_memory();
 		true
@@ -351,9 +355,9 @@ fn unix_now() -> u64 {
 /// A service started with the remembered GPU's drivers alone (`R_OBJECT_VULKAN_ADAPTER` names the adapter
 /// expected) exits with 3 when it is not what they gave: the client starts it again with every driver.
 /// One started with every driver remembers its GPU for the next.
-fn remember_gpu(state_dir: &Path, adapter: &wgpu::AdapterInfo) {
+fn remember_gpu(state_dir: &Path, adapter: &gpu_types::AdapterInfo) {
 	if let Ok(expected) = std::env::var("R_OBJECT_VULKAN_ADAPTER") {
-		if adapter.backend != wgpu::Backend::Vulkan || adapter.name != expected {
+		if adapter.backend != gpu_types::Backend::Vulkan || adapter.name != expected {
 			eprintln!("r-object: the remembered GPU ({expected}) is not the one the Vulkan drivers it was started with gave ({}, {:?}): starting again with every driver", adapter.name, adapter.backend);
 			std::process::exit(3);
 		}
@@ -362,7 +366,7 @@ fn remember_gpu(state_dir: &Path, adapter: &wgpu::AdapterInfo) {
 	remember_discrete_gpu(state_dir, adapter);
 }
 
-pub fn serve(options: ServeOptions) -> Result<()> {
+pub fn serve<B: Backend>(options: ServeOptions) -> Result<()> {
 	let listener = TcpListener::bind(("127.0.0.1", 0)).context("binding the service port")?;
 	let port = listener.local_addr()?.port();
 	// (a service whose token cannot be kept private does not start: its clients draw in their own process)
@@ -371,8 +375,7 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 	let proof = token::proof(&secret, port, &nonce);
 	drop(secret);
 	let starting = Instant::now();
-	let adapter = GpuAdapter::find()?;
-	let adapter_info = adapter.adapter.get_info();
+	let (backend, adapter_info) = B::find()?;
 	let adapter_ms = starting.elapsed().as_secs_f64() * 1000.0;
 	remember_gpu(&options.state_dir, &adapter_info);
 	let draws = crate::budget::GpuGate::for_adapter(adapter_info.device_type);
@@ -384,7 +387,7 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 	}
 	let state = Arc::new_cyclic(|me| State {
 		me: me.clone(),
-		adapter,
+		backend,
 		adapter_info,
 		assets,
 		awake: RwLock::new(None),
@@ -392,7 +395,6 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 		wakes: AtomicU64::new(0),
 		wake_ms: AtomicU64::new(0),
 		last_wake: Mutex::new(Instant::now()),
-		scenes: SceneCache::default(),
 		gpu: draws,
 		started: Instant::now(),
 		last_activity: Mutex::new(Instant::now()),
@@ -461,8 +463,7 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 					{
 						collected = Some(last_job);
 						// the targets kept past their budget while the jobs drew (reuse::IN_USE_FOR) go
-						awake.renderer.trim();
-						let _ = awake.renderer.gpu.poll(wgpu::PollType::Poll);
+						B::trim(&awake);
 						crate::release_free_memory();
 					}
 				}
@@ -477,7 +478,7 @@ pub fn serve(options: ServeOptions) -> Result<()> {
 						&& let Some(awake) = state.awake_now()
 					{
 						relieved = Some(Instant::now());
-						let freed = job::relieve(&awake.renderer, &state.scenes, floor - free);
+						let freed = state.backend.relieve(&awake, floor - free);
 						eprintln!("r-object: {} MB free, under the floor of {} MB: let go of {} MB of caches while jobs run", free >> 20, floor >> 20, freed >> 20);
 					}
 				}
@@ -557,7 +558,7 @@ impl Refused {
 }
 
 /// Answers one connection: its request handled, and a failure of the handling itself answered 500.
-fn answer(state: &State, stream: &TcpStream) {
+fn answer<B: Backend>(state: &State<B>, stream: &TcpStream) {
 	let _ = stream.set_nodelay(true);
 	if let Err(error) = handle(state, stream) {
 		eprintln!("r-object: refused request (500): {error:#}");
@@ -610,7 +611,7 @@ const CONTROL_QUEUE: usize = 64;
 
 /// The thread that answers what asks about the service itself, one request after the other (each is
 /// short): a status asked for while every job thread is taken is not kept waiting for a job's end.
-fn control_thread(state: &Arc<State>) -> std::sync::mpsc::SyncSender<TcpStream> {
+fn control_thread<B: Backend>(state: &Arc<State<B>>) -> std::sync::mpsc::SyncSender<TcpStream> {
 	let (control, requests) = std::sync::mpsc::sync_channel::<TcpStream>(CONTROL_QUEUE);
 	let state = state.clone();
 	let _ = std::thread::Builder::new().name("r-object-control".into()).spawn(move || {
@@ -924,7 +925,7 @@ impl Successor {
 
 	/// A look, if one is due: the build's service is started once the executable has been another
 	/// build for two looks.
-	fn look(&mut self, state: &State) {
+	fn look<B: Backend>(&mut self, state: &State<B>) {
 		if self.over || self.looked.elapsed() < Self::EVERY {
 			return;
 		}
@@ -969,7 +970,7 @@ impl Successor {
 	}
 }
 
-fn handle(state: &State, stream: &TcpStream) -> Result<()> {
+fn handle<B: Backend>(state: &State<B>, stream: &TcpStream) -> Result<()> {
 	handle_with_limit(state, stream, http::MAX_BODY)
 }
 
@@ -978,7 +979,7 @@ fn handle(state: &State, stream: &TcpStream) -> Result<()> {
 /// account's token ([`token`]: another program's or account's, which can reach the port but not read
 /// the token). That refusal gives the service's nonce, so that a client that has none from a record
 /// can make its proof.
-fn refusal(state: &State, head: &http::Head) -> Option<serde_json::Value> {
+fn refusal<B: Backend>(state: &State<B>, head: &http::Head) -> Option<serde_json::Value> {
 	let local_host = head.header("host").is_some_and(|host| host.starts_with("127.0.0.1:") || host.starts_with("localhost:"));
 	if head.header("x-r-object") != Some("1") || !local_host {
 		return Some(serde_json::json!({ "error": "requests need the X-R-Object: 1 header and a local Host" }));
@@ -991,7 +992,7 @@ fn refusal(state: &State, head: &http::Head) -> Option<serde_json::Value> {
 	Some(serde_json::json!({ "error": error, "nonce": state.nonce }))
 }
 
-fn handle_with_limit(state: &State, stream: &TcpStream, limit: usize) -> Result<()> {
+fn handle_with_limit<B: Backend>(state: &State<B>, stream: &TcpStream, limit: usize) -> Result<()> {
 	let head = match http::read_head(stream) {
 		Ok(head) => head,
 		Err(http::ReadError::HeadTooLarge { limit }) => {
@@ -1043,7 +1044,10 @@ fn handle_with_limit(state: &State, stream: &TcpStream, limit: usize) -> Result<
 			// never waits for a wake, nor wakes a dormant service
 			let awake = state.awake_now();
 			let (awake, caches, free) = match awake {
-				Some(awake) => ("awake", awake.renderer.cache_stats(), awake.renderer.gpu.free_memory()),
+				Some(awake) => {
+					let (stats, free) = B::health(&awake);
+					("awake", stats, free)
+				},
 				None if state.waking.is_locked() => ("waking", serde_json::Value::Null, None),
 				None => ("dormant", serde_json::Value::Null, None),
 			};
@@ -1066,7 +1070,7 @@ fn handle_with_limit(state: &State, stream: &TcpStream, limit: usize) -> Result<
 					"waiting": JOBS_WAITING.load(Ordering::Relaxed),
 					"atOnce": job_threads(),
 					// those that took the images of another job's draw of the same views, under way as they asked
-					"sharedDraws": state.scenes.draws_shared(),
+					"sharedDraws": state.backend.draws_shared(),
 				},
 				// loads within the machine's free memory (crate::budget)
 				"loads": {
@@ -1088,35 +1092,35 @@ fn handle_with_limit(state: &State, stream: &TcpStream, limit: usize) -> Result<
 			http::write_response(stream, 200, "application/json", body.to_string().as_bytes())
 		}
 		("POST", "/render") => {
-			let job: Job = serde_json::from_slice(&request.body).context("job JSON")?;
+			let job: B::Job = serde_json::from_slice(&request.body).context("job JSON")?;
 			let offline = request_offline(state, &request);
 			let reply = Reply::new(stream, &request, gen_header)?;
 			let (status, body) = crate::for_caller(reply.clone(), || run_job(state, &job, offline));
 			reply.answer(status, body.to_string().as_bytes())
 		}
 		("POST", "/video") => {
-			let job: crate::video::VideoJob = serde_json::from_slice(&request.body).context("video job JSON")?;
+			let job: B::Video = serde_json::from_slice(&request.body).context("video job JSON")?;
 			let offline = request_offline(state, &request);
 			let reply = Reply::new(stream, &request, gen_header)?;
 			// a sheet-first clip answers once its sheet is written, and finishes on this thread
 			let mut answered: Option<std::path::PathBuf> = None;
-			let mut early = |result: &crate::video::VideoResult| {
-				if let Ok(body) = serde_json::to_vec(result)
+			let mut early = |body: serde_json::Result<Vec<u8>>, pending| {
+				if let Ok(body) = body
 					&& reply.answer(200, &body).is_ok()
 				{
 					let _ = stream.shutdown(std::net::Shutdown::Both);
 				}
-				answered = result.pending.clone();
+				answered = pending;
 			};
 			let (status, body) = crate::for_caller(reply.clone(), || {
-				counted(state, offline, |renderer| crate::video::run_with(renderer, &state.scenes, &job, Some(&state.gpu), Some(&mut early)).and_then(|result| Ok(serde_json::to_value(result)?)))
+				counted(state, |device| state.backend.video(device, offline, &state.gpu, &job, &mut early))
 			});
 			match answered {
 				Some(pending) => {
 					if status != 200 {
 						let error = body.get("error").and_then(|error| error.as_str()).unwrap_or("the clip failed");
 						eprintln!("r-object: a sheet-first clip failed after its sheet ({}): {error}", pending.display());
-						crate::video::fail_pending(&pending, error);
+						B::fail_pending(&pending, error);
 					}
 					Ok(())
 				}
@@ -1125,10 +1129,10 @@ fn handle_with_limit(state: &State, stream: &TcpStream, limit: usize) -> Result<
 		}
 		("POST", "/batch") => {
 			#[derive(Deserialize)]
-			struct Batch {
-				jobs: Vec<Job>,
+			struct Batch<J> {
+				jobs: Vec<J>,
 			}
-			let batch: Batch = serde_json::from_slice(&request.body).context("batch JSON")?;
+			let batch: Batch<B::Job> = serde_json::from_slice(&request.body).context("batch JSON")?;
 			let offline = request_offline(state, &request);
 			// within the service's job limit, this request's own place in it included ([`side_by_side`])
 			let results: Vec<serde_json::Value> = side_by_side(batch.jobs.len(), |index| run_job(state, &batch.jobs[index], offline).1).into_iter().map(|result| result.unwrap_or_else(|| serde_json::json!({"error": "job panicked"}))).collect();
@@ -1139,7 +1143,7 @@ fn handle_with_limit(state: &State, stream: &TcpStream, limit: usize) -> Result<
 			let _ = stream.shutdown(std::net::Shutdown::Both);
 			// the ffmpeg the clip this comes before encodes with, readied meanwhile (once a service: one
 			// that hears of no clip starts no ffmpeg)
-			crate::video::warm_ffmpeg();
+			B::warm_ffmpeg();
 			if warming {
 				// on a thread of its own: this one answers for the service, and a dormant service's device
 				// takes its time
@@ -1168,7 +1172,7 @@ fn handle_with_limit(state: &State, stream: &TcpStream, limit: usize) -> Result<
 /// Begins a warm-up burst unless one runs or a job draws (it is at working clocks then), and tells the
 /// caller which through `answer`; whether one begins. An answer that fails (its caller gone) begins
 /// none: the service's `warming` was left set by it, and no later `/warm` began a burst again.
-fn begin_warm(state: &State, answer: impl FnOnce(bool) -> Result<()>) -> Result<bool> {
+fn begin_warm<B: Backend>(state: &State<B>, answer: impl FnOnce(bool) -> Result<()>) -> Result<bool> {
 	// one burst at a time
 	let warming = state.running.load(Ordering::SeqCst) == 0 && !state.shutting_down.load(Ordering::SeqCst) && !state.warming.swap(true, Ordering::SeqCst);
 	if let Err(error) = answer(warming) {
@@ -1181,8 +1185,8 @@ fn begin_warm(state: &State, answer: impl FnOnce(bool) -> Result<()>) -> Result<
 }
 
 /// A warm-up (`POST /warm`): a dormant service makes its device now, while the caller exports or
-/// records, and the GPU is brought to its working clocks ([`warm::burst`]).
-fn warm_up(state: &State) {
+/// records, and the GPU is brought to its working clocks ([`Backend::warm`]).
+fn warm_up<B: Backend>(state: &State<B>) {
 	struct Reset<'a>(&'a AtomicBool);
 	impl Drop for Reset<'_> {
 		fn drop(&mut self) {
@@ -1192,7 +1196,7 @@ fn warm_up(state: &State) {
 	let _reset = Reset(&state.warming);
 	match state.awake() {
 		Ok(awake) => {
-			warm::burst(&awake.renderer.gpu, &awake.warmer, || state.running.load(Ordering::SeqCst) > 0 || state.shutting_down.load(Ordering::SeqCst));
+			B::warm(&awake, || state.running.load(Ordering::SeqCst) > 0 || state.shutting_down.load(Ordering::SeqCst));
 		}
 		Err(error) => eprintln!("r-object: making the GPU device for a warm-up: {error:#}"),
 	}
@@ -1252,25 +1256,22 @@ impl crate::Caller for Reply {
 
 /// Whether a request forbids network access: either the service itself was started `--offline`
 /// (backwards compatibility with older clients) or the request carries `X-R-Object-Offline: 1`.
-fn request_offline(state: &State, request: &http::Request) -> bool {
+fn request_offline<B: Backend>(state: &State<B>, request: &http::Request) -> bool {
 	state.offline || request.header("x-r-object-offline") == Some("1")
 }
 
-fn run_job(state: &State, job: &Job, offline: bool) -> (u16, serde_json::Value) {
-	counted(state, offline, |renderer| Ok(serde_json::to_value(job::run_gated(renderer, &state.scenes, job, Some(&state.gpu))?)?))
+fn run_job<B: Backend>(state: &State<B>, job: &B::Job, offline: bool) -> (u16, serde_json::Value) {
+	counted(state, |device| state.backend.render(device, offline, &state.gpu, job))
 }
 
 /// Runs one job on the renderer (made again if the service is dormant), counting it running, done or
 /// failed; a panic fails it alone.
-fn counted(state: &State, offline: bool, run: impl FnOnce(&Renderer) -> Result<serde_json::Value>) -> (u16, serde_json::Value) {
+fn counted<B: Backend>(state: &State<B>, run: impl FnOnce(&B::Device) -> Result<serde_json::Value>) -> (u16, serde_json::Value) {
 	// counted running before it takes the renderer: the service does not go dormant under it
 	state.running.fetch_add(1, Ordering::SeqCst);
 	let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
 		let awake = state.awake()?;
-		let renderer = if offline { &awake.offline } else { &awake.renderer };
-		// within the GPU memory the system gives the service before the job adds to it
-		renderer.fit_vram();
-		run(renderer)
+		run(&awake)
 	}));
 	*state.last_job.lock() = Instant::now();
 	state.running.fetch_sub(1, Ordering::SeqCst);
@@ -1651,18 +1652,17 @@ mod tests {
 	}
 
 	/// A dormant test service: no device until a job, `build` its build.
-	fn dormant_state(dir: &Path, build: &str) -> Arc<State> {
+	fn dormant_state(dir: &Path, build: &str) -> Arc<State<native::Native>> {
 		dormant_state_with(dir, build, true, true)
 	}
 
 	/// [`dormant_state`], its assets and the service itself `--offline` or not.
-	fn dormant_state_with(dir: &Path, build: &str, assets_offline: bool, offline: bool) -> Arc<State> {
-		let adapter = GpuAdapter::find().expect("a GPU (or software adapter)");
-		let adapter_info = adapter.adapter.get_info();
+	fn dormant_state_with(dir: &Path, build: &str, assets_offline: bool, offline: bool) -> Arc<State<native::Native>> {
+		let (backend, adapter_info) = native::Native::find().expect("a GPU (or software adapter)");
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: assets_offline, ..r_object_assets::AssetConfig::new(dir) });
 		Arc::new_cyclic(|me| State {
 			me: me.clone(),
-			adapter,
+			backend,
 			adapter_info,
 			assets,
 			awake: RwLock::new(None),
@@ -1670,7 +1670,6 @@ mod tests {
 			wakes: AtomicU64::new(0),
 			wake_ms: AtomicU64::new(0),
 			last_wake: Mutex::new(Instant::now()),
-			scenes: SceneCache::default(),
 			gpu: crate::budget::GpuGate::default(),
 			started: Instant::now(),
 			last_activity: Mutex::new(Instant::now()),
@@ -2134,7 +2133,7 @@ mod tests {
 		let plain_request = http::Request { method: "POST".into(), path: "/render".into(), headers: vec![("x-r-object".into(), "1".into())], body: Vec::new() };
 		let offline = request_offline(&state, &plain_request);
 		assert!(offline, "service started with offline=true must treat requests without X-R-Object-Offline as offline");
-		let (status, body) = counted(&state, offline, |renderer| Ok(serde_json::json!({ "offline": renderer.assets.offline() })));
+		let (status, body) = counted(&state, |device| Ok(serde_json::json!({ "offline": device.renderer(offline).assets.offline() })));
 		assert_eq!(status, 200);
 		assert_eq!(body["offline"], true, "counted must dispatch to the offline renderer when state.offline is true");
 		drop(state);
@@ -2395,14 +2394,14 @@ mod tests {
 		let dir = std::env::temp_dir().join(format!("r-object-gpu-json-repair-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&dir);
 		std::fs::create_dir_all(&dir).unwrap();
-		let adapter = wgpu::AdapterInfo {
+		let adapter = gpu_types::AdapterInfo {
 			name: "Test Discrete GPU".into(),
 			vendor: 0x10de,
 			device: 0x2705,
-			device_type: wgpu::DeviceType::DiscreteGpu,
+			device_type: gpu_types::DeviceType::DiscreteGpu,
 			driver: "NVIDIA".into(),
 			driver_info: "560".into(),
-			backend: wgpu::Backend::Vulkan,
+			backend: gpu_types::Backend::Vulkan,
 		};
 		// Legacy poisoned file without `fallback`
 		std::fs::write(dir.join(REMEMBERED_GPU), r#"{"adapter":"Test Discrete GPU","drivers":""}"#).unwrap();
@@ -2429,9 +2428,9 @@ mod tests {
 		// Software / non-Vulkan adapter writes nothing
 		let software_dir = dir.join("software");
 		std::fs::create_dir_all(&software_dir).unwrap();
-		let sw = wgpu::AdapterInfo {
-			device_type: wgpu::DeviceType::Cpu,
-			backend: wgpu::Backend::Dx12,
+		let sw = gpu_types::AdapterInfo {
+			device_type: gpu_types::DeviceType::Cpu,
+			backend: gpu_types::Backend::Dx12,
 			..adapter
 		};
 		remember_discrete_gpu(&software_dir, &sw);

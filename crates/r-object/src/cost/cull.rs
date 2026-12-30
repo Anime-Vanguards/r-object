@@ -1078,7 +1078,8 @@ pub fn world_box(cframe: &Affine3A, size: Vec3) -> (Vec3, Vec3) {
 }
 
 /// A box's faces as indices of [`box_corners`] (bit 0 x, bit 1 y, bit 2 z).
-pub(crate) const FACES: [[usize; 4]; 6] = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]];
+#[doc(hidden)]
+pub const FACES: [[usize; 4]; 6] = [[1, 3, 7, 5], [0, 4, 6, 2], [2, 6, 7, 3], [0, 1, 5, 4], [4, 5, 7, 6], [0, 2, 3, 1]];
 
 /// A block's twelve triangles, as indices of [`box_corners`].
 const BLOCK: [[u16; 3]; 12] = {

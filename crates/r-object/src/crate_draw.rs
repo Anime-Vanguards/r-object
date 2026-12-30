@@ -8,25 +8,7 @@
 pub use r_object_base::apng;
 pub use r_object_base::budget;
 pub use r_object_base::clean;
-pub mod cost {
-    pub mod cull;
-    #[doc(hidden)]
-    pub mod in_draw;
-    pub use r_object_scene::cost::in_scene;
-    pub mod meshes;
-    #[allow(unused_imports)]
-    pub(crate) use r_object_scene::render::camera::Camera;
-    #[allow(unused_imports)]
-    pub(crate) use crate::cost::cull::{Culler, world_box};
-    #[allow(unused_imports)]
-    pub(crate) use r_object_scene::cost::in_scene::FORCEFIELD;
-    #[allow(unused_imports)]
-    pub(crate) use r_object_scene::scene::{Geometry, Part};
-    #[allow(unused_imports)]
-    pub(crate) use crate::cost::meshes::Meshes;
-    #[allow(unused_imports)]
-    pub(crate) use crate::scene::extract::mesh_type;
-}
+pub use r_object_scene::cost;
 pub use r_object_base::in_base;
 pub mod job {
     pub use r_object_scene::job::in_scene;
@@ -44,7 +26,11 @@ pub mod render {
         pub mod in_draw;
     }
     pub use r_object_scene::render::camera;
-    pub mod clouds;
+    pub mod clouds {
+        pub use r_object_scene::render::clouds::*;
+        mod in_draw;
+        pub use in_draw::*;
+    }
     pub mod composite {
         #[doc(hidden)]
         pub mod in_draw;
@@ -87,11 +73,11 @@ pub mod render {
     #[doc(hidden)]
     pub mod megabuffer;
     #[doc(hidden)]
-    pub mod organic_noise;
+    pub use r_object_scene::render::organic_noise;
     #[doc(hidden)]
-    pub mod own_art;
+    pub use r_object_scene::render::own_art;
     #[doc(hidden)]
-    pub mod own_sky;
+    pub use r_object_scene::render::own_sky;
     pub mod particles {
         #[doc(hidden)]
         pub mod in_draw;
@@ -102,7 +88,7 @@ pub mod render {
     #[doc(hidden)]
     pub mod pipelines;
     #[doc(hidden)]
-    pub mod plastic_grain;
+    pub use r_object_scene::render::plastic_grain;
     #[doc(hidden)]
     pub mod profile;
     #[doc(hidden)]
@@ -128,7 +114,7 @@ pub mod render {
         pub(crate) use crate::render::skinning::in_draw::VertexBufferPool;
     }
     #[doc(hidden)]
-    pub mod surface_atlas;
+    pub use r_object_scene::render::surface_atlas;
     #[doc(hidden)]
     pub mod texels;
     pub mod texture_files {
@@ -143,7 +129,7 @@ pub mod render {
     }
     pub mod texture_pack;
     #[doc(hidden)]
-    pub mod wang_index;
+    pub use r_object_scene::render::wang_index;
     #[allow(unused_imports)]
     pub(crate) use r_object_scene::render::camera::CameraSpec;
     #[allow(unused_imports)]
@@ -173,7 +159,7 @@ pub mod service {
     pub use r_object_base::service::http;
     pub use r_object_base::service::in_base;
     #[doc(hidden)]
-    pub mod in_draw;
+    pub use r_object_scene::service::in_draw;
     pub use r_object_base::service::token;
     #[allow(unused_imports)]
     pub(crate) use crate::service::in_draw::{RememberedGpu, remember_discrete_gpu, remembered_gpu, write_remembered_gpu};

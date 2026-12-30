@@ -1,6 +1,7 @@
-//! What the crate `draw` has of `service`, which itself is in `service`
+//! What the crate `scene` has of `service`, which itself is in `service`
 
-use super::*;
+use crate::output;
+use wgpu_types as gpu_types;
 use serde::Deserialize;
 use serde::Serialize;
 use std::path::Path;
@@ -54,12 +55,12 @@ pub(crate) fn vendor_drivers(vendor: u32) -> Option<&'static str> {
 /// manifest. Repairs legacy entries that recorded an empty `drivers` string without marking
 /// `fallback = true`, while respecting explicit filter-mismatch tombstones (`fallback = true`).
 #[doc(hidden)]
-pub fn remember_discrete_gpu(state_dir: &Path, adapter: &wgpu::AdapterInfo) {
+pub fn remember_discrete_gpu(state_dir: &Path, adapter: &gpu_types::AdapterInfo) {
 	if remembered_gpu(state_dir).is_some_and(|known| known.adapter == adapter.name && (!known.drivers.is_empty() || known.fallback)) {
 		return;
 	}
-	if adapter.backend == wgpu::Backend::Vulkan
-		&& adapter.device_type == wgpu::DeviceType::DiscreteGpu
+	if adapter.backend == gpu_types::Backend::Vulkan
+		&& adapter.device_type == gpu_types::DeviceType::DiscreteGpu
 		&& let Some(drivers) = vendor_drivers(adapter.vendor)
 	{
 		write_remembered_gpu(

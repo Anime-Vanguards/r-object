@@ -5,7 +5,7 @@
 #![allow(unexpected_cfgs)]
 
 pub use r_object_base::output;
-pub use r_object_video::{audio, job, video};
+pub use r_object::{audio, job, video};
 
 pub mod mp4 {
     pub use r_object_base::mp4::*;

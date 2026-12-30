@@ -65,6 +65,10 @@ export function crateFiles(root) {
 		files.add(file);
 		const inside = [folder];
 		for (const [, line] of builtLines(read(file))) {
+			for (const [, inc] of line.matchAll(/\binclude!\s*\(\s*"([^"]+)"\s*\)/g)) {
+				const target = path.resolve(path.dirname(file), inc);
+				if (fs.existsSync(target)) visit(target, path.dirname(target));
+			}
 			const [, name, end] = /^\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*([;{])/.exec(line) ?? [];
 			if (end === "{" && !line.includes("}")) inside.push(path.join(inside.at(-1), name));
 			else if (end === ";") {
