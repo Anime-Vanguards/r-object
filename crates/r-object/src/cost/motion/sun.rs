@@ -292,6 +292,11 @@ impl Held {
 		let sight = Sight::of(view, &axes);
 		let laid = now.groups.0.iter().filter_map(|(key, group)| Some((group, axes.lay(group.bounds?), self.groups.get(key)?)));
 		let groups: Vec<(&Group, Laid, &Kept)> = laid.filter(|(_, laid, _)| sight.shows(laid)).collect();
+		// With no group in reach there is no shadow pass, even on a zoom or when the last group left.
+		// An invisible part or a part that casts nothing still keeps its group in this test.
+		if groups.is_empty() {
+			return drawn;
+		}
 		// (what changed or left has its shadow taken out where it was)
 		let changed = before.groups.0.iter().filter(|(key, group)| now.groups.0.get(*key).is_none_or(|now| now.state != group.state));
 		let left: Vec<Laid> = changed.filter_map(|(_, group)| Some(axes.lay(group.bounds?))).filter(|laid| sight.shows(laid)).collect();
@@ -312,7 +317,10 @@ impl Held {
 				1
 			} else if whole && step + 1 == MAPS.len() {
 				showing.extend(ball.showing(eye, &planes));
-				(showing.len() as u64).max(1)
+				// For a full far update, limit the blur and copy to tiles that reach the camera's
+				// shadow range in both light-plane axes. Caster batches keep the view test below.
+				let reach = FARTHEST + ball.radius / STEPS * 0.5;
+				(showing.iter().filter(|&&middle| (middle - eye.xy()).abs().max_element() < reach).count() as u64).max(1)
 			} else if whole {
 				ball.tiles(eye, &planes, None)
 			} else {
@@ -359,10 +367,13 @@ impl Held {
 					self.lit.remade += ground;
 					drawn.add(others.batches.len() as u64, others.triangles);
 				}
+			} else if inside.is_empty() {
+				// A clear uses one quad over the map, independent of how many tiles its window covers.
+				drawn.add(1, QUAD);
+				self.lit.blurred += ground;
 			} else {
-				let blur = if inside.is_empty() { 1 } else { 2 };
-				drawn.add(others.batches.union(&recent.batches).count() as u64 + blur, others.triangles + recent.triangles + blur * QUAD * tiles);
-				self.lit.blurred += blur * ground;
+				drawn.add(others.batches.union(&recent.batches).count() as u64 + 2, others.triangles + recent.triangles + 2 * QUAD * tiles);
+				self.lit.blurred += 2 * ground;
 			}
 		}
 		drawn
@@ -877,7 +888,7 @@ mod tests {
 		// and a mover over a few tiles, a zoom (which has two more maps drawn again) or a new caster has them drawn as ever.
 		let [kept, stepped] = [pan, rise].map(|eye| price(eye, 70.0, 256.0, false));
 		let (few, zoomed, new) = (price(pan, 70.0, 2.0, false), price(pan, 69.9, 256.0, false), price(pan, 70.0, 256.0, true));
-		assert_eq!([kept, stepped, few, zoomed, new], [(20, 11_489), (24, 22_517), (24, 22_415), (32, 45_053), (36, 46_283)]);
+		assert_eq!([kept, stepped, few, zoomed, new], [(20, 11_489), (24, 22_517), (24, 22_415), (32, 44_849), (36, 46_283)]);
 	}
 
 	#[test]
@@ -1021,6 +1032,41 @@ mod tests {
 	}
 
 	#[test]
+	fn only_groups_in_shadow_reach_keep_the_maps_active() {
+		let light = Vec3::NEG_Y;
+		let empty = lit(light);
+		let was = view(SPOT, 0.0, 0.0, 70.0);
+		let zoom = view(SPOT, 0.0, 0.0, 71.0);
+		let mut held = Held::default();
+		let mut near = lit(light);
+		bare(&mut near, Ref::new(), SPOT - Vec3::Z * 10.0);
+		let mut far = lit(light);
+		cube(&mut far, Ref::new(), SPOT - Vec3::Z * 4000.0, 10.0, 12, 0);
+		assert_eq!(held.drawn(&empty, &empty, &zoom, &was, 1.0), Count::default());
+		assert_eq!(held.lit.maps, 0);
+		assert_eq!(held.drawn(&far, &empty, &was, &zoom, 1.0 + FRAME), Count::default());
+		assert_eq!(held.drawn(&near, &far, &zoom, &was, 1.0 + 2.0 * FRAME).draws, 8);
+		assert_eq!(held.drawn(&empty, &near, &zoom, &zoom, 1.0 + 3.0 * FRAME), Count::default());
+		assert_eq!(held.lit.blurred, 0);
+	}
+
+	#[test]
+	fn a_zoom_clears_three_maps_once_and_blurs_the_far_block_in_range() {
+		let eye = Vec3::new(0.0, 40_032.0, 0.0);
+		let was = view(eye, 0.0, 0.0, 70.0);
+		let zoom = view(eye, 0.0, 0.0, 70.0625);
+		let mut sky = lit(Vec3::NEG_Y);
+		cube(&mut sky, Ref::new(), eye + Vec3::new(72.0, 0.0, -490.0), 10.0, 12, 0);
+		let far = Held::default().drawn(&sky, &sky, &zoom, &was, 1.0);
+		// With the light straight overhead the far block takes 18 tiles. Each empty map takes one quad.
+		assert_eq!(far, Count { draws: 6, triangles: 12 + 3 * QUAD + 2 * QUAD * 18 });
+		cube(&mut sky, Ref::new(), eye - Vec3::Z * 14.0, 1.5, 12, 0);
+		let both = Held::default().drawn(&sky, &sky, &zoom, &was, 1.0);
+		assert_eq!(both.draws, 12);
+		assert_eq!(both.triangles - far.triangles, 536 - 90);
+	}
+
+	#[test]
 	fn no_light_draws_nothing_and_one_that_turns_draws_all() {
 		let level = view(SPOT, 0.0, 0.0, 70.0);
 		let world = |light: Option<Vec3>, referent: Ref| {
@@ -1032,12 +1078,12 @@ mod tests {
 		let turned = |degrees: f32| Some(glam::Quat::from_rotation_x(degrees.to_radians()) * Vec3::NEG_Y);
 		let since = |before: Option<Vec3>, now: Option<Vec3>| Held::default().drawn(&world(now, block), &world(before, block), &level, &level, 1.0);
 		assert_eq!(since(turned(0.0), turned(0.036)), Count::default());
-		// (157 of the maps' tiles may show)
-		assert_eq!(since(turned(0.0), turned(0.3)), Count { draws: 4 * 3, triangles: 4 * 12 + 4 * 157 });
-		// (two blurs go over the 156 of the three farther maps, and over all of the nearest)
+		// (123 tiles may show within range, counting the nearest map as one)
+		assert_eq!(since(turned(0.0), turned(0.3)), Count { draws: 4 * 3, triangles: 4 * 12 + 4 * 123 });
+		// (two blurs go over the 122 of the three farther maps, and over all of the nearest)
 		let mut held = Held::default();
 		held.drawn(&world(turned(0.3), block), &world(turned(0.0), block), &level, &level, 1.0);
-		assert_eq!((held.lit.maps, held.lit.blurred, held.lit.copied), (4, 2 * (156 + WHOLE), 0));
+		assert_eq!((held.lit.maps, held.lit.blurred, held.lit.copied), (4, 2 * (122 + WHOLE), 0));
 		assert_eq!(since(turned(0.0), None), Count::default());
 	}
 }

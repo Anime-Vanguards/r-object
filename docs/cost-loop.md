@@ -154,6 +154,9 @@ Each blur reaches half size at intensity 0.22. The near blur goes to quarter siz
 Price the remaining pixels at full size. Add the fixed cost of `fieldFullPasses` and `fieldSmallPasses` once per pass in the corresponding size range. The window height for choosing a level is the requested height, even when pixels are counted at a smaller size. A timeline also reports
 `lampMaps`, `lampCopies`, `sunMaps`, `sunBlurred`, `sunCopied`, `sunRemade` and `mapTriangles` (the shadow maps drawn again; those of the lights' drawn over a copy; and how much of the sun's is gone over, in tiles of 64 a map: once for each draw that blurs them, by those that copy what rests, and where that copy is made again) and `moving` (1 in a frame in which anything in the view moves, or a mesh, a size or a transparency changes). Where a DepthOfFieldEffect blurs the distance, see-through objects out of focus are drawn
 twice; `triangles` and these counts have both.
+Without a group in shadow range there is no sun map update. When other maps have groups, an empty map clears with a single quad.
+On a full update of the farthest map, the blur and copy estimates include visible tiles within the shadow range along both axes perpendicular to the light.
+The estimated area on a clear still counts as one pass in `sunBlurred`.
 
 ### `tree.json` (`r-object-cost-tree/1`)
 
