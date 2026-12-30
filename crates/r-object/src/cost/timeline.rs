@@ -239,7 +239,7 @@ pub struct Changed {
 impl Changed {
 	fn of(motion: &Motion) -> Self {
 		let count = |of: Change| motion.changes.iter().filter(|&&(_, change)| change == of).count() as u64;
-		Self { emitters: count(Change::Emitter), pictures: count(Change::Picture), meshes: count(Change::Mesh), faded: count(Change::Fade), mesh_faded: count(Change::MeshFade), resized: count(Change::Size), mesh_resized: count(Change::MeshSize), recoloured: count(Change::Color), looks: count(Change::Look), came: count(Change::Came), screens: count(Change::Screen), guis: count(Change::Gui), viewports: motion.viewports.len() as u64 }
+		Self { emitters: count(Change::Emitter), pictures: count(Change::Picture), meshes: count(Change::Mesh), faded: count(Change::Fade), mesh_faded: count(Change::MeshFade) + count(Change::EmptyMeshHide), resized: count(Change::Size), mesh_resized: count(Change::MeshSize), recoloured: count(Change::Color), looks: count(Change::Look), came: count(Change::Came), screens: count(Change::Screen), guis: count(Change::Gui), viewports: motion.viewports.len() as u64 }
 	}
 }
 

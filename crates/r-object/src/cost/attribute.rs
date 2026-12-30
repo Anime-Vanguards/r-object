@@ -789,7 +789,7 @@ pub(crate) fn add_motion(view: &mut ViewWork, motion: &Motion, profile: &prices:
 	let moving = in_view > 0
 		|| motion.lit.maps > 0.0
 		|| motion.skylit.maps > 0
-		|| motion.changes.iter().any(|(_, change)| matches!(change, Change::Mesh | Change::Fade | Change::MeshFade | Change::Size | Change::MeshSize));
+		|| motion.changes.iter().any(|(_, change)| matches!(change, Change::Mesh | Change::Fade | Change::MeshFade | Change::EmptyMeshHide | Change::Size | Change::MeshSize));
 	let maps = CardWork {
 		lamp_maps: motion.lit.maps,
 		lamp_copies: motion.lit.copies,
@@ -822,7 +822,7 @@ pub(crate) fn add_motion(view: &mut ViewWork, motion: &Motion, profile: &prices:
 			Change::Emitter => profile.emitter_changed_ms,
 			Change::Picture => profile.picture_changed_ms,
 			Change::Mesh => profile.mesh_changed_ms,
-			Change::Fade => profile.faded_ms,
+			Change::Fade | Change::EmptyMeshHide => profile.faded_ms,
 			Change::MeshFade => profile.mesh_faded_ms,
 			Change::Size => profile.resized_ms,
 			Change::MeshSize => profile.mesh_resized_ms,
@@ -1958,6 +1958,12 @@ mod tests {
 			add_motion(&mut work, &motion, &profile);
 			assert_eq!(work.total.card.moving - before.0, steps, "{motion:?}");
 			assert!((work.total.gpu_ms.unwrap() - before.1 - steps * card.moving_ms).abs() < 1e-9, "{motion:?}");
+		}
+		for (change, price) in [(Change::MeshFade, profile.mesh_faded_ms), (Change::EmptyMeshHide, profile.faded_ms)] {
+			let before = (work.total.cpu_ms, work.total.card.moving);
+			add_motion(&mut work, &changed(change), &profile);
+			assert!((work.total.cpu_ms - before.0 - price).abs() < 1e-9);
+			assert_eq!(work.total.card.moving - before.1, 1.0);
 		}
 		// what a part that moves carries is charged to it, picture by picture
 		let (before, motion) = (work.total.cpu_ms, Motion { moved: vec![at[0]], carried: vec![(at[0], 3)], ..Default::default() });

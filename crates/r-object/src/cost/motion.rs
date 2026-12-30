@@ -109,6 +109,8 @@ pub(crate) enum Change {
 	/// A part given another Transparency, and a MeshPart.
 	Fade,
 	MeshFade,
+	/// A MeshPart with no geometry hidden entirely or brought back.
+	EmptyMeshHide,
 	/// A part given another Size, and a MeshPart.
 	Size,
 	MeshSize,
@@ -192,6 +194,7 @@ struct Body {
 	/// Its SurfaceAppearance.
 	appearance: Option<Ref>,
 	is_mesh: bool,
+	empty_mesh: bool,
 	/// Its Decals and Textures.
 	pictures: u32,
 }
@@ -201,7 +204,11 @@ impl Body {
 	fn changes(&self, was: &Body) -> impl Iterator<Item = Change> + use<> {
 		let of_mesh = |mesh: Change, part: Change| if self.is_mesh { mesh } else { part };
 		[
-			(self.transparency != was.transparency).then_some(of_mesh(Change::MeshFade, Change::Fade)),
+			(self.transparency != was.transparency).then_some(if self.empty_mesh && was.empty_mesh && (self.transparency == 1.0 || was.transparency == 1.0) {
+				Change::EmptyMeshHide
+			} else {
+				of_mesh(Change::MeshFade, Change::Fade)
+			}),
 			(self.size != was.size).then_some(of_mesh(Change::MeshSize, Change::Size)),
 			(self.color != was.color).then_some(Change::Color),
 			(self.appearance != was.appearance).then_some(Change::Look),
@@ -209,6 +216,18 @@ impl Body {
 		.into_iter()
 		.flatten()
 	}
+}
+
+// An unresolved URI or object can still supply geometry. Only genuinely empty content qualifies.
+fn empty_mesh(instance: &Instance) -> bool {
+	use rbx_dom_weak::types::{Content, Variant};
+	["MeshContent", "MeshId"].into_iter().all(|name| match props::get(instance, name) {
+		None => true,
+		Some(Variant::Content(value)) => *value == Content::none() || value.as_uri() == Some(""),
+		Some(Variant::ContentId(value)) => value.as_str().is_empty(),
+		Some(Variant::String(value)) => value.is_empty(),
+		_ => false,
+	})
 }
 
 /// What the shadow maps and the grid of light keep from the frames before, over a timeline.
@@ -420,7 +439,9 @@ impl Moment {
 				let appearance = instance.children().iter().copied().find(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "SurfaceAppearance"));
 				let color = props::color(instance, "Color", Vec3::ZERO);
 				let pictures = instance.children().iter().filter(|&&child| document.dom.get_by_ref(child).is_some_and(|child| matches!(child.class.as_str(), "Decal" | "Texture"))).count() as u32;
-				bodies.insert(referent, Body { state, group, transparency, middle: Vec3::from(cframe.translation), size, color, appearance, is_mesh: class == "MeshPart", pictures });
+				let is_mesh = class == "MeshPart";
+				let empty_mesh = is_mesh && empty_mesh(instance);
+				bodies.insert(referent, Body { state, group, transparency, middle: Vec3::from(cframe.translation), size, color, appearance, is_mesh, empty_mesh, pictures });
 			}
 			if !crate::scene::extract::walk_stops(document, referent, class) {
 				stack.extend(instance.children().iter().copied());
@@ -980,6 +1001,38 @@ mod tests {
 		assert_eq!(redrawn(&[near, near + Vec3::X * 8.0], None, true, color).moved.len(), 1);
 		let gone = redrawn(&[near, near + Vec3::X * 8.0], None, true, |document, parts| document.dom.destroy(parts[0]));
 		assert_eq!((gone.moved.len(), gone.shadows), (1, Count { draws: 4 * 3, triangles: 4 + (8 + 8 + 16) + 4 * 12 }), "what is left is drawn again without it");
+	}
+
+	#[test]
+	fn only_a_mesh_empty_on_both_frames_pays_the_part_price_to_hide_or_return() {
+		use rbx_dom_weak::types::{Content, ContentId};
+		let mut model = ModelBuilder::new("World");
+		let mesh = model.child(model.model, InstanceBuilder::new("MeshPart").with_property("CFrame", crate::scene::build::cframe(Affine3A::IDENTITY)));
+		let mut document = model.into_document();
+		let at = |document: &Document| Moment::of(document, &crate::scene::extract::extract(document), None, None, 1.0);
+		let seen = at(&document);
+		let set = |d: &mut Document, property: &str, value| {
+			d.dom.get_by_ref_mut(mesh).unwrap().properties.insert(property.into(), value);
+			at(d)
+		};
+		let half = set(&mut document, "Transparency", 0.5f32.into());
+		let hidden = set(&mut document, "Transparency", 1.0f32.into());
+		let change = |a: &Moment, b: &Moment| a.bodies[&mesh].changes(&b.bodies[&mesh]).collect::<Vec<_>>();
+		assert_eq!(change(&half, &seen), [Change::MeshFade]);
+		assert_eq!(change(&hidden, &seen), [Change::EmptyMeshHide]);
+		assert_eq!(change(&half, &hidden), [Change::EmptyMeshHide]);
+		let larger = set(&mut document, "Size", rbx_dom_weak::types::Vector3::new(9.0, 4.0, 2.0).into());
+		assert_eq!(change(&larger, &hidden), [Change::MeshSize]);
+		let uri = set(&mut document, "MeshContent", Content::from_uri("rbxassetid://4040404").into());
+		let object = set(&mut document, "MeshContent", Content::from_referent(mesh).into());
+		let none = set(&mut document, "MeshContent", Content::none().into());
+		let legacy = set(&mut document, "MeshId", ContentId::from("rbxassetid://4040404").into());
+		for body in [&uri, &object, &legacy] {
+			assert!(!body.bodies[&mesh].empty_mesh);
+			assert_eq!(change(body, &seen), [Change::MeshFade, Change::MeshSize]);
+			assert_eq!(change(&seen, body), [Change::MeshFade, Change::MeshSize]);
+		}
+		assert!(none.bodies[&mesh].empty_mesh);
 	}
 
 	#[test]
