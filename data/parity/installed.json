@@ -3,12 +3,12 @@
 	"repo": "r-object",
 	"groups": {
 		"documented-camera": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -94,12 +94,12 @@
 			}
 		},
 		"documented-effects": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -119,12 +119,12 @@
 			}
 		},
 		"documented-lighting": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -192,12 +192,12 @@
 			}
 		},
 		"documented-materials": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -961,12 +961,12 @@
 			}
 		},
 		"documented-meshes": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -1142,12 +1142,12 @@
 			}
 		},
 		"documented-parts": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -1599,12 +1599,12 @@
 			}
 		},
 		"documented-sky": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -1774,12 +1774,12 @@
 			}
 		},
 		"documented-surfaces": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -1925,12 +1925,12 @@
 			}
 		},
 		"documented-terrain": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -1962,12 +1962,12 @@
 			}
 		},
 		"documented-vfx": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -2041,12 +2041,12 @@
 			}
 		},
 		"documented-world-gui": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -2138,12 +2138,12 @@
 			}
 		},
 		"measured-glass-tests": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -2175,12 +2175,12 @@
 			}
 		},
 		"measured-recorded-hat-normals-tests": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -2206,12 +2206,12 @@
 			}
 		},
 		"measured-recorded-mesh-type-tests": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -2231,12 +2231,12 @@
 			}
 		},
 		"measured-recorded-sky-alpha-tests": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -2256,12 +2256,12 @@
 			}
 		},
 		"measured-sky-image-tests": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -2323,12 +2323,12 @@
 			}
 		},
 		"measured-surface-rule-tests": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
@@ -2354,12 +2354,12 @@
 			}
 		},
 		"measured-texture-alpha-tests": {
-			"commit": "a64c7ecb71c73d4a8b5e0fe0dd843774efacd9cf",
+			"commit": "f794598d0ecba898475d2ddeeaa07091a469f65e",
 			"pins": {},
 			"studio": "0.751.0.7511587",
 			"date": "2026-12-30",
 			"sources": {
-				"crates/r-object/src": "80eeb09315594f48e9690bc183cbf6192f2440b52120266b596a82e03cd15ef9",
+				"crates/r-object/src": "4d540cdc0d7827b31330d9b5d25367a829aa32606e8e5e580f3c83ef8d5c1439",
 				"crates/r-object/shaders": "0c9aadf51922431ddbf254545e66413aa86c7f14f5c713fc271b3a1d169f0198",
 				"crates/r-object/build.rs": "62fdeba0c6af9deda9f5cf337cca64650d76e226c5285efa5d6684d562ab9d12",
 				"crates/r-object-assets/src": "7f219bd44493f99d5b3d2b833bed9d0468d51e35eab684937a59d49503a6f1ce",
