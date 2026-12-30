@@ -17,9 +17,9 @@ fn the_custom_mirror_rule_leaves_builtin_metal_masks_alone() {
 		// With the sun and sky lighting off, the mirror shows the black sky over the lit grey paint.
 		listed(map).picture(&place.scene(flat_light), 0.0).middle()
 	};
+	let mirror = draw(Varied::Nothing, 1.0);
 	let bare = draw(Varied::Metalness, 0.0);
 	let masked = draw(Varied::Metalness, 1.0);
-	let mirror = draw(Varied::Nothing, 1.0);
 	assert!(
 		bare[1] > mirror[1] + 30,
 		"the black sky must be visible without the metal mask: {bare:?}, {mirror:?}"

@@ -12,10 +12,12 @@
 //! failure, here and on a machine without an install alike.
 
 use std::cell::OnceCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
 
 use glam::Vec3;
+use r_object_assets::{AssetConfig, Assets};
 use rbx_dom_weak::types::{Color3, Color3uint8, Content, ContentId, Enum, Ref, Vector3};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
@@ -34,6 +36,7 @@ use crate::scene::{Scene, props};
 
 mod base_materials;
 mod newer_materials;
+mod stand_in_tests;
 
 /// A picture's side in pixels.
 const SIDE: usize = 48;
@@ -44,11 +47,35 @@ type Pixel = [i32; 3];
 /// A renderer of its own, offline, whose asset cache holds images of the tests' making.
 pub(super) struct Bench {
 	pub(super) renderer: Renderer,
-	_state: Arc<FixtureState>,
+	images: Arc<StandIns>,
+}
+
+/// A varied set keeps the plain set alive even if the test that made it has finished.
+struct StandIns {
+	state: FixtureState,
+	plain: Option<Arc<StandIns>>,
+}
+
+impl StandIns {
+	fn borrowing(plain: Arc<Self>) -> Self {
+		let state = FixtureState::new("docs-material");
+		std::fs::create_dir(state.path().join("content")).unwrap();
+		Self { state, plain: Some(plain) }
+	}
+
+	fn assets(&self) -> Assets {
+		let mut config = AssetConfig::new(self.state.path());
+		config.offline = true;
+		config.studio_content = Some(self.state.path().join("content"));
+		if let Some(plain) = &self.plain {
+			config.shared.push(plain.state.path().to_owned());
+		}
+		Assets::new(config)
+	}
 }
 
 /// The images of [`Bench::sharing`], by who asks for them ([`Varied`]'s five, [`bench`], [`ramp`]).
-static SHARED: [Mutex<Weak<FixtureState>>; 7] = [const { Mutex::new(Weak::new()) }; 7];
+static SHARED: [Mutex<Weak<StandIns>>; 7] = [const { Mutex::new(Weak::new()) }; 7];
 
 /// An image 16 texels a side from its texels' colours.
 fn image(texel: impl Fn(usize, usize) -> [u8; 4]) -> Vec<[u8; 4]> {
@@ -63,29 +90,41 @@ impl Bench {
 	/// Square `images` under their asset ids; `files` in the folder that stands in for a Roblox install's content.
 	pub(super) fn new(images: &[(String, Vec<[u8; 4]>)], files: &[(&str, Vec<u8>)]) -> Self {
 		let Views { renderer, state } = Views::with_studio(files);
+		let bench = Self { renderer, images: Arc::new(StandIns { state, plain: None }) };
+		bench.write_images(images);
+		for (path, _) in files {
+			bench.renderer.assets.fetch(&format!("rbxasset://{path}")).expect("a stand-in file");
+		}
+		bench
+	}
+
+	fn write_images(&self, images: &[(String, Vec<[u8; 4]>)]) {
 		// Warm the asset cache before drawing. The renderer still uses the folder for textures.
 		for (id, pixels) in images {
 			let uri = format!("rbxassetid://{id}");
-			std::fs::write(cached_file(state.path(), &uri, "bin"), dds(pixels.len().isqrt() as u32, pixels)).unwrap();
-			renderer.assets.fetch(&uri).expect("a stand-in");
+			std::fs::write(cached_file(self.images.state.path(), &uri, "bin"), dds(pixels.len().isqrt() as u32, pixels)).unwrap();
+			self.renderer.assets.fetch(&uri).expect("a stand-in");
 		}
-		for (path, _) in files {
-			renderer.assets.fetch(&format!("rbxasset://{path}")).expect("a stand-in file");
-		}
-		Self { renderer, _state: Arc::new(state) }
 	}
 
-	/// [`Bench::new`] with a renderer of its own over a folder that every test running just now shares: a test only reads the
-	/// images, and each has a thread of its own, so with a folder a thread every test wrote and deleted them anew (some
-	/// seven hundred files). The last test that uses the folder deletes it.
-	fn sharing(of: usize, images: impl FnOnce() -> Vec<(String, Vec<[u8; 4]>)>, files: &[(&str, Vec<u8>)]) -> Self {
+	fn over(images: Arc<StandIns>) -> Self {
+		let renderer = if images.plain.is_some() {
+			Renderer::new(super::test_gpu(), images.assets()).expect("a renderer")
+		} else {
+			Views::renderer_in(&images.state)
+		};
+		Self { renderer, images }
+	}
+
+	/// A renderer of its own over the same files for simultaneous tests. Publish only after all the writes and checks.
+	fn sharing(of: usize, make: impl FnOnce() -> Self) -> Self {
 		let mut shared = SHARED[of].lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-		if let Some(state) = shared.upgrade() {
+		if let Some(images) = shared.upgrade() {
 			drop(shared);
-			return Self { renderer: Views::renderer_in(&state), _state: state };
+			return Self::over(images);
 		}
-		let bench = Self::new(&images(), files);
-		*shared = Arc::downgrade(&bench._state);
+		let bench = make();
+		*shared = Arc::downgrade(&bench.images);
 		bench
 	}
 
@@ -268,6 +307,35 @@ enum Varied {
 	Roughness,
 }
 
+/// Each ID takes its first colour, even when that colour is borrowed. In particular Foil lists its ColorMap
+/// again as Metalness before 2022 and Ice shares that ColorMap.
+fn listed_colors(varied: Varied, changes_only: bool) -> Vec<(&'static str, [u8; 4])> {
+	let mut colors = Vec::new();
+	let mut seen = HashSet::from(["7000000", "7000001"]);
+	if !changes_only {
+		colors.extend([("7000000", [0, 0, 0, 255]), ("7000001", [255; 4])]);
+	}
+	for (index, (name, maps)) in MAPS_2022.iter().enumerate().chain(MAPS_PRE_2022.iter().enumerate()) {
+		// CrackedLava glows where it is bright and rough. At this none of its stand-ins does.
+		let rough = if *name == "CrackedLava" { 120 } else { 255 };
+		let plain = [[150, 150, 150, 255], [127, 127, 254, 255], [0, 0, 0, 255], [rough, rough, rough, 255]];
+		let mut chosen = plain;
+		match varied {
+			Varied::Nothing => {}
+			Varied::Color => chosen[0] = stand_in_color(index),
+			Varied::Normal => chosen[1] = [127, 191, 237, 255], // 30 degrees up the picture
+			Varied::Metalness => chosen[2] = [255; 4],
+			Varied::Roughness => chosen[3] = [40, 40, 40, 255],
+		}
+		for ((&id, color), original) in maps.iter().zip(chosen).zip(plain) {
+			if !id.is_empty() && seen.insert(id) && (!changes_only || color != original) {
+				colors.push((id, color));
+			}
+		}
+	}
+	colors
+}
+
 /// A bench whose stand-ins for the documented maps differ from the plain ones in `varied`.
 fn listed(varied: Varied) -> Rc<Bench> {
 	// Reuse a bench on this test thread and drop its files when the thread exits.
@@ -275,30 +343,20 @@ fn listed(varied: Varied) -> Rc<Bench> {
 		static BENCHES: [OnceCell<Rc<Bench>>; 5] = const { [const { OnceCell::new() }; 5] };
 	}
 	BENCHES.with(|benches| {
+		let plain = benches[Varied::Nothing as usize].get();
 		benches[varied as usize].get_or_init(|| {
-			let images = || {
-				let mut images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), ("7000001".to_string(), flat([255; 4]))];
-				// (a table at a time: maps that both list are the same image)
-				for (index, (name, maps)) in MAPS_2022.iter().enumerate().chain(MAPS_PRE_2022.iter().enumerate()) {
-					// (CrackedLava glows where it is bright and rough, render::texels::LAVA_GLOW: at this none of its stand-ins does)
-					let rough = if *name == "CrackedLava" { 120 } else { 255 };
-					let stand_ins = [
-						if varied == Varied::Color { stand_in_color(index) } else { [150, 150, 150, 255] },
-						// 30 degrees up the picture, the high sun straight on it
-						if varied == Varied::Normal { [127, 191, 237, 255] } else { [127, 127, 254, 255] },
-						if varied == Varied::Metalness { [255; 4] } else { [0, 0, 0, 255] },
-						if varied == Varied::Roughness { [40, 40, 40, 255] } else { [rough, rough, rough, 255] },
-					];
-					// Foil lists one image as its ColorMap and its Metalness before 2022: the ColorMap's stands
-					for (id, color) in maps.iter().zip(stand_ins).filter(|(id, _)| !id.is_empty()) {
-						if !images.iter().any(|(known, _)| known == id) {
-							images.push((id.to_string(), flat(color)));
-						}
-					}
+			Rc::new(Bench::sharing(varied as usize, || {
+				// A test of just one set pays for just that set. Otherwise the asset cache finds our own files first
+				// and takes any unchanged map it needs from the plain set on demand.
+				let images: Vec<_> = listed_colors(varied, plain.is_some()).into_iter().map(|(id, color)| (id.to_string(), flat(color))).collect();
+				if let Some(plain) = plain {
+					let bench = Bench::over(Arc::new(StandIns::borrowing(plain.images.clone())));
+					bench.write_images(&images);
+					bench
+				} else {
+					Bench::new(&images, &[])
 				}
-				images
-			};
-			Rc::new(Bench::sharing(varied as usize, images, &[]))
+			}))
 		}).clone()
 	})
 }
@@ -341,6 +399,8 @@ fn shows_maps_of(table: &[Listed], name: &str, use_2022: bool, [share, more]: [f
 	let (_, maps) = table.iter().find(|(listed, _)| *listed == name).expect("a row of the table");
 	// (Foil and Ice share a ColorMap before 2022)
 	let index = table.iter().position(|(_, other)| other[0] == maps[0]).unwrap();
+	// Every comparison uses the plain set. Make it first so the other sets can borrow its images.
+	let _plain = listed(Varied::Nothing);
 	let middle = |varied: Varied, light: fn(&mut Environment)| listed(varied).picture(&built_in(name, use_2022, light), 0.0).middle();
 	let compared = |varied: Varied, light: fn(&mut Environment)| (middle(Varied::Nothing, light)[1], middle(varied, light)[1]);
 
@@ -405,7 +465,7 @@ fn bench() -> Rc<Bench> {
 				// black in each tile's left half, white in its right
 				(BLACK_WHITE, image(|x, _| if x < 8 { [0, 0, 0, 255] } else { [255; 4] })),
 			];
-			Rc::new(Bench::sharing(5, || images.map(|(id, pixels)| (id.to_string(), pixels)).into(), &[]))
+			Rc::new(Bench::sharing(5, || Bench::new(&images.map(|(id, pixels)| (id.to_string(), pixels)), &[])))
 		};
 	}
 	BENCH.with(Rc::clone)
@@ -2397,7 +2457,7 @@ fn a_pre_2022_asphalt_part_shows_its_2022_maps_in_older_colours() {
 #[test]
 fn a_pre_2022_basalt_part_shows_its_2022_relief_in_the_colour_recorded() {
 	let middle = |varied: Varied, light: fn(&mut Environment)| listed(varied).picture(&built_in("Basalt", false, light), 0.0).middle();
-	assert_eq!(middle(Varied::Color, flat_light), middle(Varied::Nothing, flat_light), "the 2022 colour map shows");
+	assert_eq!(middle(Varied::Nothing, flat_light), middle(Varied::Color, flat_light), "the 2022 colour map shows");
 	assert!(middle(Varied::Normal, high_sun)[1] > middle(Varied::Nothing, high_sun)[1] + 5, "the 2022 relief");
 	assert!(middle(Varied::Roughness, facing_sun)[1] > middle(Varied::Nothing, facing_sun)[1] + 5, "the 2022 roughness");
 	let shown = |name: &str, value: f32| {
@@ -2505,8 +2565,8 @@ fn ramp(name: &str, use_2022: bool, seconds: f32) -> Vec<i32> {
 	thread_local! {
 		static BENCH: Rc<Bench> = {
 			let ramp = image(|x, _| [(x * 17) as u8, (x * 17) as u8, (x * 17) as u8, 255]);
-			let images = vec![("7000000".to_string(), flat([0, 0, 0, 255])), (RAMP.to_string(), ramp)];
-			Rc::new(Bench::sharing(6, || images, &[("meshes/plate.mesh", super::vertex_colour_tests::quad_mesh([255; 4]))]))
+			let images = [("7000000".to_string(), flat([0, 0, 0, 255])), (RAMP.to_string(), ramp)];
+			Rc::new(Bench::sharing(6, || Bench::new(&images, &[("meshes/plate.mesh", super::vertex_colour_tests::quad_mesh([255; 4]))])))
 		};
 	}
 	let bench = BENCH.with(Rc::clone);

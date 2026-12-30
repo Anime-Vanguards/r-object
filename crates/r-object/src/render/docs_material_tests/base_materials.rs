@@ -160,9 +160,9 @@ fn metals_rocks_and_organic_materials_draw_their_own_maps() {
 			scene.environment.ambient_occlusion_intensity = 0.0;
 			scene
 		};
-		let color = listed(Varied::Color).picture(&panel(flat_light), 0.0);
 		let sky = panel(white_sky);
 		let dull = listed(Varied::Nothing).picture(&sky, 0.0);
+		let color = listed(Varied::Color).picture(&panel(flat_light), 0.0);
 		let metal = listed(Varied::Metalness).picture(&sky, 0.0);
 		for ((name, point), (rgb, expected)) in names.into_iter().zip(samples).zip(colors) {
 			let shown = color.at(point);
