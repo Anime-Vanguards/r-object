@@ -14,7 +14,7 @@ Output targets Roblox Studio at maximum graphics quality (quality level 21, `Fut
 
 [![A unit's attack effect playing in a match map, rendered by r-object](docs/media/effect-in-a-map.webp)](docs/media/effect-in-a-map.mp4)
 
-An attack effect running inside a match map, rendered frame by frame with no Studio open. The game's own Luau ran inside [r-engine](https://github.com/Anime-Vanguards/r-engine) to record the scene and timeline, and `r-object` rendered the particles, beams, trails, and lighting. [Full-size MP4](docs/media/effect-in-a-map.mp4) (1920x1080, 3 s, looping).
+The game's own Luau runs in [r-engine](https://github.com/Anime-Vanguards/r-engine) to record the attack. `r-object` then draws the map, particles, beams, trails and lighting frame by frame without Studio. [Watch the attack at 2560×1440, 60 fps](docs/media/effect-in-a-map.mp4) (3.8 s).
 
 ![Studio and r-object side by side for three units and part of a scene](docs/media/studio-and-r-object.jpg)
 
@@ -22,7 +22,7 @@ Roblox Studio (left) vs. `r-object` (right) with identical camera and lighting s
 
 [![A unit on a glowing ring, the camera turning once round it](docs/media/unit-turntable.webp)](docs/media/unit-turntable.mp4)
 
-An 8-second 360-degree turntable rendered with `r-object video --orbit 360`. Specular highlights, sky reflections, and bloom from the Neon ring track the moving camera. [MP4](docs/media/unit-turntable.mp4).
+Highlights and sky reflections shift across the armor as the camera circles the neon ring with `r-object video --orbit 360`. [Watch the turntable at 1440×1440, 60 fps](docs/media/unit-turntable.mp4) (8 s).
 
 
 ## Key capabilities
