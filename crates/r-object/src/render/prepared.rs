@@ -70,17 +70,7 @@ impl PreparedPart {
 	}
 }
 
-/// A light grid's texture, kept by the parts that fill it (`lightgrid::key`).
-#[doc(hidden)]
-pub struct PreparedGrid {
-	pub texture: wgpu::Texture,
-	pub view: wgpu::TextureView,
-	pub origin: Vec3,
-	pub size: Vec3,
-	/// The sun's direction its second channel carries (render::lightgrid::grid_sun), none without one
-	pub sun: Option<Vec3>,
-	pub bytes: u64,
-}
+pub use super::in_light::PreparedGrid;
 
 struct KeptPart {
 	/// Highlight membership and kept Glass, which depend on the part's place in its scene

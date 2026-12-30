@@ -1117,6 +1117,7 @@ dependencies = [
  "pollster",
  "r-object-assets",
  "r-object-base",
+ "r-object-gpu",
  "r-object-image",
  "r-object-mesh",
  "r-object-scene",
@@ -1133,27 +1134,12 @@ dependencies = [
 name = "r-object-effects"
 version = "0.37.0"
 dependencies = [
- "anyhow",
- "blake3",
  "bytemuck",
- "foldhash 0.2.0",
  "glam",
- "parking_lot",
- "png",
- "r-object-assets",
  "r-object-base",
- "r-object-draw",
- "r-object-gui",
- "r-object-image",
- "r-object-light",
- "r-object-mesh",
+ "r-object-gpu",
  "r-object-scene",
- "rayon",
- "rbx_dom_weak",
- "serde_json",
- "web-time",
  "wgpu",
- "zstd",
 ]
 
 [[package]]
@@ -1165,8 +1151,6 @@ dependencies = [
  "glam",
  "png",
  "r-object-base",
- "r-object-mesh",
- "r-object-playback",
  "r-object-scene",
  "rayon",
  "rbx_binary",
@@ -1177,14 +1161,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "r-object-gpu"
+version = "0.37.0"
+dependencies = [
+ "anyhow",
+ "ash",
+ "blake3",
+ "bytemuck",
+ "glam",
+ "parking_lot",
+ "pollster",
+ "r-object-assets",
+ "r-object-base",
+ "r-object-image",
+ "r-object-mesh",
+ "serde",
+ "serde_json",
+ "web-time",
+ "wgpu",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "r-object-gui"
 version = "0.37.0"
 dependencies = [
  "anyhow",
+ "glam",
  "parking_lot",
  "png",
  "r-object-assets",
  "r-object-base",
+ "r-object-gpu",
  "r-object-image",
  "r-object-scene",
  "rayon",
@@ -1232,12 +1240,10 @@ dependencies = [
  "parking_lot",
  "r-object-assets",
  "r-object-base",
- "r-object-draw",
+ "r-object-gpu",
  "r-object-image",
  "r-object-scene",
  "rayon",
- "serde",
- "web-time",
  "wgpu",
 ]
 
@@ -1249,25 +1255,6 @@ dependencies = [
  "lz4_flex",
  "thiserror 2.0.21",
  "zstd",
-]
-
-[[package]]
-name = "r-object-playback"
-version = "0.37.0"
-dependencies = [
- "anyhow",
- "foldhash 0.2.0",
- "glam",
- "parking_lot",
- "r-object-assets",
- "r-object-base",
- "r-object-scene",
- "rayon",
- "rbx_binary",
- "rbx_dom_weak",
- "serde",
- "serde_json",
- "web-time",
 ]
 
 [[package]]
@@ -1296,6 +1283,7 @@ dependencies = [
  "serde_json",
  "web-time",
  "wgpu",
+ "zstd",
 ]
 
 [[package]]

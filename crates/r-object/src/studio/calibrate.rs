@@ -29,7 +29,7 @@ pub mod legacy;
 #[doc(hidden)]
 pub mod lightgrid;
 #[doc(hidden)]
-pub use r_object_calibrate_scenes::studio::calibrate::lights;
+pub mod lights;
 #[doc(hidden)]
 #[doc(hidden)]
 #[doc(hidden)]
@@ -41,7 +41,7 @@ pub mod scroll;
 #[doc(hidden)]
 pub mod shadows;
 #[doc(hidden)]
-pub use r_object_calibrate_scenes::studio::calibrate::timeline;
+pub use r_object_playback::studio::calibrate::timeline;
 #[doc(hidden)]
 pub mod trails;
 #[doc(hidden)]
@@ -50,7 +50,6 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use glam::Vec3;
-use serde::Serialize;
 
 use particles::{constant, solid};
 
@@ -67,136 +66,8 @@ use in_calibrate_scenes::{BeamProperties, HEAD, QUAD_MESH, SKY_DARK, SKY_WHITE, 
 use in_calibrate_scenes::captured_view;
 pub use in_calibrate_scenes::{Experiment, Probe, Run, decompose, neon_rows, sun_only};
 
-#[derive(Serialize)]
-#[doc(hidden)]
-pub struct Sample {
-	#[doc(hidden)]
-	pub probe: String,
-	#[doc(hidden)]
-	pub pixel: [f32; 2],
-	#[doc(hidden)]
-	pub studio: [f32; 3],
-	#[doc(hidden)]
-	pub r_object: [f32; 3],
-	#[doc(hidden)]
-	pub inputs: serde_json::Value,
-}
-
-#[doc(hidden)]
-pub fn environment_json(environment: &Environment) -> serde_json::Value {
-	serde_json::json!({
-		"brightness": environment.brightness,
-		"ambient": environment.ambient.to_array(),
-		"outdoorAmbient": environment.outdoor_ambient.to_array(),
-		"clockTime": environment.clock_time,
-		"latitude": environment.geographic_latitude,
-		"environmentDiffuseScale": environment.environment_diffuse_scale,
-		"environmentSpecularScale": environment.environment_specular_scale,
-		"exposureCompensation": environment.exposure_compensation,
-		"globalShadows": environment.global_shadows,
-		"colorShiftTop": environment.color_shift_top.to_array(),
-		"colorShiftBottom": environment.color_shift_bottom.to_array(),
-		"lightingStyle": environment.lighting_style,
-		"fog": [environment.fog_start, environment.fog_end],
-		"fogColor": environment.fog_color.to_array(),
-		"atmosphere": environment.atmosphere.map(|atmosphere| serde_json::json!({
-			"density": atmosphere.density,
-			"offset": atmosphere.offset,
-			"color": atmosphere.color.to_array(),
-			"decay": atmosphere.decay.to_array(),
-			"glare": atmosphere.glare,
-			"haze": atmosphere.haze,
-		})),
-		"sky": environment.sky.as_ref().map(|sky| serde_json::json!({
-			"skybox": sky.skybox,
-			"orientation": sky.skybox_orientation.to_array(),
-			"celestialBodiesShown": sky.celestial_bodies_shown,
-			"sunAngularSize": sky.sun_angular_size,
-			"moonAngularSize": sky.moon_angular_size,
-			"starCount": sky.star_count,
-		})),
-		"effects": environment.effects.iter().map(|effect| format!("{effect:?}")).collect::<Vec<_>>(),
-		"clouds": environment.clouds.map(|clouds| serde_json::json!({
-			"cover": clouds.cover,
-			"density": clouds.density,
-			"color": clouds.color.to_array(),
-		})),
-	})
-}
-
-/// Mean RGB over a (2r+1)² window around a pixel.
-#[doc(hidden)]
-pub fn sample(rgba: &[u8], width: u32, height: u32, x: f32, y: f32, radius: i32) -> [f32; 3] {
-	let (cx, cy) = (x.floor() as i32, y.floor() as i32);
-	let mut sum = [0f32; 3];
-	let mut count = 0f32;
-	for dy in -radius..=radius {
-		for dx in -radius..=radius {
-			let (px, py) = (cx + dx, cy + dy);
-			if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 {
-				continue;
-			}
-			let index = ((py as u32 * width + px as u32) * 4) as usize;
-			for channel in 0..3 {
-				sum[channel] += rgba[index + channel] as f32;
-			}
-			count += 1.0;
-		}
-	}
-	sum.map(|value| value / count.max(1.0))
-}
-
-/// Luau an experiment runs in the capture Studio once its model is loaded (e.g. moving its
-/// MaterialVariants into MaterialService): a StringValue of this name in the model, so the capture
-/// cache keys on it.
-const SETUP_SCRIPT: &str = "RObjectSetup";
-
-#[doc(hidden)]
-pub fn setup_script(model: &ModelBuilder) -> Option<String> {
-	let root = model.dom.get_by_ref(model.model)?;
-	root.children().iter().filter_map(|child| model.dom.get_by_ref(*child)).find(|child| child.class == "StringValue" && child.name == SETUP_SCRIPT).and_then(|child| {
-		match child.properties.get(&rbx_dom_weak::ustr("Value")) {
-			Some(rbx_dom_weak::types::Variant::String(code)) => Some(code.clone()),
-			_ => None,
-		}
-	})
-}
-
-/// Whether `R_OBJECT_BASELINE` names `part` (`playback`: timeline runs draw the model as authored, each
-/// emitter's steady state, no trails or motion, as r-object did before playbacks; `scroll`: beams at rest).
-#[doc(hidden)]
-pub fn baseline_has(part: &str) -> bool {
-	std::env::var("R_OBJECT_BASELINE").is_ok_and(|list| list.split(',').any(|item| item.trim() == part))
-}
-
-/// `R_OBJECT_BASELINE=atmosphere,effects`: r-object's side of a run leaves those parts of the environment out
-/// (what r-object drew before it rendered them), for before / after numbers with `R_OBJECT_RERENDER=1`.
-#[doc(hidden)]
-pub fn baseline(environment: &mut Environment) {
-	let Ok(list) = std::env::var("R_OBJECT_BASELINE") else {
-		return;
-	};
-	for item in list.split(',').map(str::trim) {
-		match item {
-			"atmosphere" => environment.atmosphere = None,
-			"effects" => environment.effects.clear(),
-			"playback" | "scroll" => {}
-			_ => eprintln!("r-object: R_OBJECT_BASELINE: unknown part {item:?} (atmosphere, effects, playback, scroll)"),
-		}
-	}
-}
-
-/// Experiments whose subject may animate: every run also captures `count` frames `interval` ms
-/// apart (`<run>/frame<k>.png`), the time course the settled capture cannot show.
-#[doc(hidden)]
-pub fn burst(name: &str) -> Option<(u32, u64)> {
-	match name {
-		"forcefield-textures" | "forcefield-pattern" | "forcefield-specialmesh" => Some((12, 300)),
-		"forcefield-time" => Some((260, 20)),
-		name if name.starts_with("legacy-") => legacy::burst(name),
-		_ => particles::burst(name),
-	}
-}
+pub use r_object_calibrate_scenes::studio::calibrate::measurements::{Sample, baseline, baseline_has, burst, environment_json, sample, setup_script};
+use r_object_calibrate_scenes::studio::calibrate::measurements::SETUP_SCRIPT;
 
 /// Tiles facing the sun (gray ramps, colours) and tiles tilted away from it (n·l falloff), seen
 /// from far away through a narrow field of view so every tile has the same view direction (and so

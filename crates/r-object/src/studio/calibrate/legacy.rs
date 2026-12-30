@@ -15,17 +15,7 @@ use crate::scene::Environment;
 use crate::scene::build::{ModelBuilder, PartSpec};
 use crate::scene::playback::{Action, Motion, MotionKey, Playback};
 
-/// Experiments of live effects: a burst of Studio frames (count, ms apart) for their mean.
-pub fn burst(name: &str) -> Option<(u32, u64)> {
-	match name {
-		"legacy-survey" => Some((16, 150)),
-		"legacy-forcefield-look" => Some((8, 250)),
-		"legacy-forcefield-where" => Some((6, 250)),
-		"legacy-fire-mean" | "legacy-fire-life" | "legacy-fire-hide" | "legacy-sparkles-mean" | "legacy-sparkles-panel" | "legacy-forcefield-mean" | "legacy-forcefield-panel" => Some((24, 150)),
-		"legacy-smoke-mean" => Some((24, 300)),
-		_ => None,
-	}
-}
+pub use r_object_calibrate_scenes::studio::calibrate::measurements::legacy_burst as burst;
 
 /// An invisible anchor part of `size` at `at` (the effect's parent).
 fn anchor(model: &mut ModelBuilder, name: &str, at: Affine3A, size: Vec3) -> Ref {

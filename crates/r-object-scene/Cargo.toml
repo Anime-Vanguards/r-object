@@ -38,3 +38,6 @@ rbx_dom_weak = { workspace = true }
 rbx_reflection = { workspace = true }
 rbx_reflection_database = { workspace = true }
 rbx_xml = { workspace = true }
+
+[dev-dependencies]
+r-object-gpu = { path = "../r-object-gpu", default-features = false }

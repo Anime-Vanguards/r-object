@@ -6,7 +6,7 @@
 //! lighting) and then draws every requested view of it.
 
 #[doc(hidden)]
-pub use r_object_light::render::ao;
+pub mod ao;
 pub use ao::AoHistory;
 
 #[doc(hidden)]
@@ -16,7 +16,11 @@ pub use r_object_scene::render::in_scene;
 #[doc(hidden)]
 pub use r_object_draw::render::in_draw;
 #[doc(hidden)]
-pub use r_object_light::render::in_light;
+mod frame;
+pub mod in_light {
+    pub use r_object_light::render::in_light::*;
+    pub use super::frame::{EffectBindings, Prepared, ViewLight};
+}
 pub(crate) use in_base::{distance_lod, run_test_read_hook};
 use in_base::{INNER_POOL, TEST_READ_HOOKS};
 pub(crate) use in_scene::{SUN_SHADOWS, SunShadowQuality};
@@ -195,15 +199,16 @@ pub mod beams {
     #[doc(hidden)]
     pub mod in_render;
 }
-pub(crate) use r_object_light::render::blend_order;
+#[doc(hidden)]
+pub mod blend_order;
 #[doc(hidden)]
 pub use r_object_light::render::bloom;
 pub use r_object_scene::render::camera;
 #[doc(hidden)]
-pub use r_object_effects::render::chrome;
+pub use r_object_gui::render::chrome;
 pub use r_object_draw::render::clouds;
 pub mod composite {
-    pub use r_object_effects::render::composite::*;
+    pub use r_object_draw::render::composite::*;
     #[doc(hidden)]
     pub mod in_render;
     #[allow(unused_imports)]
@@ -212,7 +217,7 @@ pub mod composite {
 #[doc(hidden)]
 pub use r_object_draw::render::culling;
 #[doc(hidden)]
-pub use r_object_light::render::indirect;
+pub mod indirect;
 #[doc(hidden)]
 pub use r_object_draw::render::megabuffer;
 #[doc(hidden)]
@@ -222,7 +227,7 @@ pub use r_object_draw::render::downloads;
 #[doc(hidden)]
 pub use r_object_light::render::kept_skies;
 pub mod environment {
-    pub use r_object_draw::render::environment::*;
+    pub use r_object_light::render::environment::*;
 }
 pub use r_object_draw::render::geometry;
 pub use r_object_draw::render::gpu;
@@ -232,7 +237,8 @@ pub use r_object_draw::render::software_turns;
 #[doc(hidden)]
 pub mod live_gpu;
 pub mod guis {
-    pub use r_object_effects::render::guis::*;
+    pub use r_object_gui::render::guis::*;
+    pub use r_object_effects::render::gui_pass::{GuiPipelines, WindowUniform};
     #[doc(hidden)]
     pub mod in_render;
     pub(crate) use crate::render::Renderer;
@@ -264,25 +270,15 @@ pub use r_object_gui::render::gui_fit;
 #[doc(hidden)]
 pub use r_object_gui::render::gui_letters;
 #[doc(hidden)]
-pub use r_object_light::render::highlights;
+pub use r_object_draw::render::highlights;
 #[doc(hidden)]
-pub mod kept_shadows {
-    pub use r_object_effects::render::kept_shadows::*;
-    #[doc(hidden)]
-    pub mod in_render;
-    #[allow(unused_imports)]
-    pub(crate) use r_object_draw::render::in_draw::{DrawItem, ShadowLight};
-    #[allow(unused_imports)]
-    pub(crate) use r_object_light::render::prepared::PreparedGeometry;
-    #[allow(unused_imports)]
-    pub(crate) use crate::render::culling;
-}
+pub mod kept_shadows;
 #[doc(hidden)]
 pub use r_object_draw::render::ids;
 #[doc(hidden)]
-pub use r_object_light::render::levels;
+pub mod levels;
 #[doc(hidden)]
-pub use r_object_draw::render::light_box;
+pub use r_object_light::render::light_box;
 #[doc(hidden)]
 pub use r_object_draw::render::light_clusters;
 #[doc(hidden)]
@@ -310,7 +306,7 @@ pub mod particles {
     #[allow(unused_imports)]
     pub(crate) use r_object_scene::render::camera::Camera;
     #[allow(unused_imports)]
-    pub(crate) use r_object_light::render::particles::in_light::{LoadedAs, ParticleGroup};
+    pub(crate) use r_object_effects::render::particles::in_light::{LoadedAs, ParticleGroup};
     #[allow(unused_imports)]
     pub(crate) use r_object_scene::render::particles::in_scene::NORMALS;
     #[allow(unused_imports)]
@@ -323,8 +319,8 @@ pub use r_object_draw::render::pipelines;
 #[doc(hidden)]
 pub use r_object_light::render::post;
 #[doc(hidden)]
-pub use r_object_light::render::prepared;
-pub use r_object_effects::render::prewarm;
+pub mod prepared;
+pub mod prewarm;
 pub use prewarm::{CpuPrewarm, CpuPrewarmStats};
 #[doc(hidden)]
 pub use r_object_draw::render::profile;
@@ -341,12 +337,12 @@ pub use r_object_draw::render::reuse;
 #[doc(hidden)]
 pub use r_object_draw::render::runs;
 #[doc(hidden)]
-pub use r_object_light::render::shadow_reuse;
+pub mod shadow_reuse;
 pub use r_object_draw::render::shader_dir;
 pub use r_object_gui::render::r_interface;
 #[doc(hidden)]
 pub mod skinning {
-    pub use r_object_effects::render::skinning::*;
+    pub use r_object_draw::render::skinning::*;
     #[doc(hidden)]
     pub mod in_render;
     pub(crate) use crate::render::Renderer;
@@ -372,7 +368,7 @@ pub mod texels {
 pub use r_object_draw::render::wang_index;
 #[doc(hidden)]
 pub mod texture_files {
-    pub use r_object_effects::render::texture_files::*;
+    pub use r_object_draw::render::texture_files::*;
     #[doc(hidden)]
     pub mod in_render;
     #[allow(unused_imports)]

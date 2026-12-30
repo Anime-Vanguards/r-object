@@ -37,6 +37,7 @@ wgpu = { workspace = true }
 r-object-base = { path = "../r-object-base" }
 r-object-scene = { path = "../r-object-scene" }
 r-object-playback = { path = "../r-object-playback" }
+r-object-live = { path = "../r-object-live" }
 r-object-extract = { path = "../r-object-extract" }
 r-object-draw = { path = "../r-object-draw" }
 r-object-light = { path = "../r-object-light" }

@@ -35,7 +35,7 @@ use crate::scene::Scene;
 #[doc(hidden)]
 pub use r_object_draw::render::residency::in_draw;
 #[doc(hidden)]
-pub use r_object_effects::render::residency::in_effects;
+pub mod in_effects;
 pub(crate) use in_effects::{
     ClipResidency, FEEDBACK_FROM, MARGIN, Raster, Report, ViewGroups, ViewPlan, draw_index, worth_feedback,
 };

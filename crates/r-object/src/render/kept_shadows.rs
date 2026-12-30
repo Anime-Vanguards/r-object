@@ -1127,3 +1127,6 @@ pub fn sorted(members: &[Member]) -> std::vec::IntoIter<u32> {
 	draws.into_iter()
 }
 
+
+#[doc(hidden)]
+pub mod in_render;

@@ -35,7 +35,7 @@ use crate::scene::Skeleton;
 #[doc(hidden)]
 pub use r_object_scene::render::skinning::in_scene;
 #[doc(hidden)]
-pub use r_object_draw::render::skinning::in_draw;
+pub use r_object_gpu::render::skinning::in_draw;
 pub(crate) use in_draw::VertexBufferPool;
 
 #[doc(hidden)]

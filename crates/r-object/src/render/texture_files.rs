@@ -32,7 +32,7 @@ use super::texels::TextureUse;
 use super::texels::{FLAG_ALPHA, FLAG_DXT5NM, FLAG_NORMAL_RG, HEADER, header};
 
 #[doc(hidden)]
-pub use r_object_draw::render::texture_files::in_draw;
+pub use r_object_gpu::render::texture_files::in_draw;
 pub(crate) use in_draw::Source;
 
 /// The code that makes a texture's texels (build.rs).
@@ -371,7 +371,8 @@ pub fn open(path: &Path, label: &str) -> Option<GpuTexture> {
 /// Opens a remote downloaded asset's persisted `.tex` file without touching the GPU, warming the OS
 /// page cache sequentially through a tiny scratch buffer so wake-time uploads copy from RAM without
 /// reopening files or adding to process private working set.
-pub(super) fn open_prewarmed_remote(uri: &str, usage: TextureUse, bc: bool, config: &r_object_assets::AssetConfig) -> Option<GpuTexture> {
+#[doc(hidden)]
+pub fn open_prewarmed_remote(uri: &str, usage: TextureUse, bc: bool, config: &r_object_assets::AssetConfig) -> Option<GpuTexture> {
 	if config.refresh || !cacheable(uri) {
 		return None;
 	}

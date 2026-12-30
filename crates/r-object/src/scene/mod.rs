@@ -102,18 +102,7 @@ pub fn opaque_transparency(part: &Part) -> f32 {
 	if part.in_character { 0.0 } else { OPAQUE_TRANSPARENCY }
 }
 
-/// A `file://` snapshot written for an `EditableImage`. On a `SurfaceAppearance` the client decodes it with the square rather than the
-/// sRGB curve, and its alpha cuts nothing under a ResampleMode of Pixelated (`extract::appearance_alpha_mode`).
-pub fn is_editable_image_uri(uri: &str) -> bool {
-	uri.starts_with("file://") && (uri.contains("/editable-images/") || uri.contains("\\editable-images\\"))
-}
-
-/// An [`is_editable_image_uri`] that is the copy `AssetService:CreateDataModelContentAsync` makes of an `EditableImage`: it is in
-/// `editable-images/copies`. The copy has mipmaps where the image has none: a one-texel check at 2.4 texels to a pixel shows even on
-/// a MeshPart and a Decal, and as a pattern again in an `EditableImage` made from the copy (studio-automation parity-inbox-129).
-pub fn is_image_copy_uri(uri: &str) -> bool {
-	uri.starts_with("file://") && (uri.contains("/editable-images/copies/") || uri.contains("\\editable-images\\copies\\"))
-}
+pub use r_object_base::in_base::{is_editable_image_uri, is_image_copy_uri};
 
 /// Whether a MeshPart's mesh is an `EditableMesh` as the engine emulator records it (a `file://` FileMesh
 /// snapshot under its state dir's `editable-meshes`, rewritten whenever the mesh changes). A Roblox client

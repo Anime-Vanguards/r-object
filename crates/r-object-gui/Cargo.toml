@@ -14,11 +14,13 @@ doctest = false
 
 [features]
 default = []
-x264 = ["r-object-base/x264", "r-object-scene/x264"]
-dhat-heap = ["r-object-base/dhat-heap", "r-object-scene/dhat-heap"]
+x264 = ["r-object-base/x264", "r-object-gpu/x264", "r-object-scene/x264"]
+dhat-heap = ["r-object-base/dhat-heap", "r-object-gpu/dhat-heap", "r-object-scene/dhat-heap"]
 
 [dependencies]
+glam = { workspace = true }
 r-object-base = { path = "../r-object-base", default-features = false }
+r-object-gpu = { path = "../r-object-gpu", default-features = false }
 r-object-scene = { path = "../r-object-scene", default-features = false }
 
 r-object-image = { workspace = true }

@@ -3,7 +3,7 @@
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
 use super::super::resources::TextureUse;
-use super::super::in_light::{LightData, view_planes};
+use r_object_scene::render::inputs::{LightData, view_planes};
 use super::super::voxel_field;
 
 pub use r_object_scene::render::particles::{Particle, EmitterSummary, PrecomputedParticle, LayersLoaded};

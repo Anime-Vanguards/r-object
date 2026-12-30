@@ -13,11 +13,11 @@ use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
 #[doc(hidden)]
 pub use r_object_scene::render::particles::in_scene;
 #[doc(hidden)]
-pub use r_object_draw::render::particles::in_draw;
+pub mod in_draw;
 #[doc(hidden)]
-pub use r_object_light::render::particles::in_light;
+pub mod in_light;
 pub use in_draw::ParticleVertex;
-pub(crate) use in_light::{LoadedAs, ParticleGroup};
+pub(crate) use in_light::ParticleGroup;
 pub use in_light::{Particle, PreparedParticles, lights_aside};
 
 

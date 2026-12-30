@@ -167,7 +167,7 @@ fn texture_inputs(here: &Path, root: &Path) {
 	let packages = lock_packages(&read(&lock_file));
 	let image_crates = closure(&packages, "r-object-image", &dependency_names(&read(&image_manifest)));
 	let making = ["src/render/texels.rs", "src/render/texels/in_scene.rs", "src/render/texels/in_render.rs"];
-	// tests/texture_code.rs reads the listed files itself. Only effects needs the two hashes.
+	// tests/texture_code.rs reads the listed files itself. Draw and GUI each need only their own hash.
 	if here == root {
 		rerun(here, &image_manifest);
 		println!("cargo:rustc-env=R_OBJECT_TEXTURE_SOURCES={}", making.join(";"));
@@ -181,8 +181,11 @@ fn texture_inputs(here: &Path, root: &Path) {
 	for manifest in &manifests {
 		rerun(here, manifest);
 	}
-	let texels = code(here, &[&image[..], &making.map(|file| root.join(file))].concat(), &image_crates, &manifests);
-	println!("cargo:rustc-env=R_OBJECT_TEXTURE_CODE={texels:016x}");
+	if here.ends_with("r-object-draw") {
+		let texels = code(here, &[&image[..], &making.map(|file| root.join(file))].concat(), &image_crates, &manifests);
+		println!("cargo:rustc-env=R_OBJECT_TEXTURE_CODE={texels:016x}");
+		return;
+	}
 	// a GUI image file: its pixels' premultiplying (gui_files.rs, r-object-image's), its letters taken apart (gui_letters.rs) and its
 	// pieces' compression (zstd)
 	let mut gui_crates = image_crates;
@@ -194,7 +197,7 @@ fn texture_inputs(here: &Path, root: &Path) {
 fn main() {
 	let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
 	let root = if here.ends_with("r-object") { here.clone() } else { here.join("../r-object") };
-	if here == root || here.ends_with("r-object-effects") {
+	if here == root || here.ends_with("r-object-draw") || here.ends_with("r-object-gui") {
 		texture_inputs(&here, &root);
 	}
 

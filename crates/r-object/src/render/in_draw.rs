@@ -3,8 +3,6 @@
 use super::*;
 use anyhow::Context;
 use anyhow::Result;
-use bytemuck::Pod;
-use bytemuck::Zeroable;
 use glam::{Affine3A, DMat4};
 use glam::Mat4;
 use glam::Vec3;
@@ -15,42 +13,7 @@ use std::sync::Arc;
 use crate::render::in_scene::SUN_SHADOWS;
 use scene_scale::WHITE_RADIANCE;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-#[doc(hidden)]
-pub struct InstanceData {
-	#[doc(hidden)]
-	pub model: [[f32; 4]; 4],
-	#[doc(hidden)]
-	pub normal_matrix: [[f32; 4]; 4],
-	#[doc(hidden)]
-	pub color: [f32; 4],
-	#[doc(hidden)]
-	pub params: [f32; 4],
-	#[doc(hidden)]
-	pub size: [f32; 4],
-	#[doc(hidden)]
-	pub flags: [u32; 4],
-	#[doc(hidden)]
-	pub tiling: [f32; 4],
-	#[doc(hidden)]
-	pub part_inverse: [[f32; 4]; 4],
-	#[doc(hidden)]
-	pub specular: [f32; 4],
-	#[doc(hidden)]
-	pub material: [f32; 4],
-	#[doc(hidden)]
-	pub texture: [f32; 4],
-	#[doc(hidden)]
-	pub tint: [f32; 4],
-	#[doc(hidden)]
-	pub lobe: [f32; 4],
-	/// The box round the part's cluster (xyz, w unused; [`cluster_boxes`]), for faces turned from the sun
-	#[doc(hidden)]
-	pub cluster_low: [f32; 4],
-	#[doc(hidden)]
-	pub cluster_high: [f32; 4],
-}
+pub use r_object_scene::render::inputs::{InstanceData, LOCAL_LIGHT_FAR_START, half};
 
 /// The point a part sorts by among what blends, before PART_SORT_BACK: its position, a SpecialMesh's moved with
 /// its Offset (`fixtures/draw-order.luau` "msort" in a Roblox client: a half-transparent Brick SpecialMesh plate
@@ -480,18 +443,7 @@ impl SunPlace {
 	}
 }
 
-/// The point a view's focus is at, which the client's per-pixel lighting follows (Camera.Focus; crate::quality::
-/// Quality::lit_radius): what a look-at or orbit camera looks at, else the camera itself.
-#[doc(hidden)]
-pub fn view_focus(spec: &CameraSpec, camera: &camera::Camera, bounds: Option<(Vec3, Vec3)>) -> Vec3 {
-	match spec {
-		CameraSpec::LookAt { target, .. } => Vec3::from(*target),
-		CameraSpec::Orbit { target: Some(target), .. } => Vec3::from(*target),
-		CameraSpec::Orbit { target: None, .. } => bounds.map_or(camera.eye, |(low, high)| (low + high) * 0.5),
-		CameraSpec::Instance(instance) => instance.focus.map_or(camera.stand(), Vec3::from),
-		CameraSpec::CFrame { .. } | CameraSpec::Current => camera.stand(),
-	}
-}
+pub use r_object_scene::render::inputs::view_focus;
 
 /// Radiance of a skybox texel c: SKY_RADIANCE · c². A white texel is half of what a client's scene target holds in √light
 /// (`SCENE_STEP`), so (2.785 / 2)².
@@ -1237,10 +1189,6 @@ pub fn light_grid_enabled() -> bool {
 /// 90 and 120), and so does a SurfaceLight's from its point behind the face ([`shadow_width`]).
 #[doc(hidden)]
 pub const POINT_SHADOW_ACROSS: f32 = 1.053_780_1;
-/// From this distance surfaces start taking the lights' voxels (common.wgsl LOCAL_LIGHT_FAR_START)
-#[doc(hidden)]
-pub const LOCAL_LIGHT_FAR_START: f32 = 580.0;
-
 /// Where a shadowed light's maps are drawn from: its origin (a SurfaceLight's apex behind its face),
 /// how far they reach, and for a SpotLight or SurfaceLight of Angle up to 120 the one face aimed down its direction:
 /// (direction, the tangent of half its angle; 0 for six faces) and its near plane; `face`: how far
@@ -1322,78 +1270,7 @@ pub fn pack_maps(pack: &TexturePack) -> [Option<String>; 5] {
 	[pack.color.clone(), pack.normal.clone(), pack.metalness.clone(), pack.roughness.clone(), pack.emissive.clone()]
 }
 
-/// A content URI as the renderer's caches know it: a local file's URI with its length and modified
-/// time appended, so a file rewritten under the same path is loaded again (the render service lives on
-/// between jobs; r-object-assets re-reads such a file by the same stamp). Other URIs as they are.
-/// Whether `uri` names a local file ([`content_key`] stamps its key with the file's).
-#[doc(hidden)]
-pub fn names_local_file(uri: &str) -> bool {
-	if uri.starts_with(composite::KEY_PREFIX) {
-		return composite::has_local_file(uri);
-	}
-	let path = uri.split_once('#').map_or(uri, |(path, _)| path);
-	if let Some((scheme, _)) = path.split_once(':')
-		&& scheme.len() > 1
-		&& !scheme.contains(['/', '\\'])
-		&& !scheme.eq_ignore_ascii_case("file")
-	{
-		return false;
-	}
-	matches!(r_object_assets::ContentId::parse(path), Ok(r_object_assets::ContentId::File(_)))
-}
-
-/// If `uri` (stripped of any `#fragment`) names a local file, takes its [`r_object_assets::FileSnapshot`].
-#[doc(hidden)]
-pub fn local_snapshot_for(uri: &str) -> Option<(std::path::PathBuf, r_object_assets::FileSnapshot)> {
-	if uri.starts_with(composite::KEY_PREFIX) {
-		return None;
-	}
-	let path = uri.split_once('#').map_or(uri, |(path, _)| path);
-	if let Some((scheme, _)) = path.split_once(':')
-		&& scheme.len() > 1
-		&& !scheme.contains(['/', '\\'])
-		&& !scheme.eq_ignore_ascii_case("file")
-	{
-		return None;
-	}
-	match r_object_assets::ContentId::parse(path) {
-		Ok(r_object_assets::ContentId::File(file)) => r_object_assets::FileStamp::snapshot(&file).ok().map(|snap| (file, snap)),
-		_ => None,
-	}
-}
-
-#[doc(hidden)]
-pub fn content_key(uri: &str) -> String {
-	content_key_checked(uri).0
-}
-
-/// Like [`content_key`], also returning `true` when the file had to be hashed in full because its
-/// volume provided no trusted OS change token.
-#[doc(hidden)]
-pub fn content_key_checked(uri: &str) -> (String, bool) {
-	if uri.starts_with(composite::KEY_PREFIX) {
-		let (keyed, untrusted) = composite::stamped_key_checked(uri);
-		return (keyed, untrusted > 0);
-	}
-	let path = uri.split_once('#').map_or(uri, |(path, _)| path);
-	// a URI with a scheme other than file: (rbxassetid://, a composite's key) names no
-	// local file, and parsing a key no scheme matches looks for one on disk: 36,500 file probes in the
-	// first frame of a 5,000-part map, 220 in every frame after it
-	if let Some((scheme, _)) = path.split_once(':')
-		&& scheme.len() > 1
-		&& !scheme.contains(['/', '\\'])
-		&& !scheme.eq_ignore_ascii_case("file")
-	{
-		return (uri.to_string(), false);
-	}
-	match r_object_assets::ContentId::parse(path) {
-		Ok(r_object_assets::ContentId::File(file)) => match r_object_assets::FileStamp::of(&file) {
-			Some(stamp) => (stamp.stamp_uri(uri), stamp.is_untrusted_hash()),
-			None => (uri.to_string(), false),
-		},
-		_ => (uri.to_string(), false),
-	}
-}
+pub use r_object_scene::render::content::{names_local_file, content_key, content_key_checked, local_snapshot_for};
 
 /// The triangles a decal on `face` of a part can draw on ([`resources::DecalFaces`]), where its
 /// mesh says and the part's transform keeps that exact: `None` (every triangle) for a decal
@@ -1445,22 +1322,4 @@ pub fn transformed_bounds(transform: &Affine3A, (min, max): (Vec3, Vec3)) -> (Ve
 		high = high.max(point);
 	}
 	(low, high)
-}
-
-/// f32 → IEEE half (round to nearest, no denormal handling needed for colour data).
-#[doc(hidden)]
-pub fn half(value: f32) -> u16 {
-	let bits = value.to_bits();
-	let sign = ((bits >> 16) & 0x8000) as u16;
-	let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
-	let mantissa = bits & 0x7f_ffff;
-	if exponent <= 0 {
-		return sign;
-	}
-	if exponent >= 31 {
-		return sign | 0x7c00;
-	}
-	// (added: a mantissa that rounds up to the next power of two carries into the exponent)
-	let rounded = ((exponent as u32) << 10) + ((mantissa + 0x1000) >> 13);
-	sign | rounded.min(0x7bff) as u16
 }

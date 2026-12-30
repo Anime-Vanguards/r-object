@@ -29,6 +29,8 @@ pub mod script {
     pub use in_base::*;
 }
 pub mod service {
+    #[doc(hidden)]
+    pub mod in_draw;
     pub mod http;
     #[doc(hidden)]
     pub mod in_base;

@@ -5,7 +5,7 @@ use anyhow::Result;
 use anyhow::bail;
 use glam::Affine3A;
 use glam::Vec3;
-use rbx_dom_weak::types::Ref;
+use rbx_dom_weak::types::{Ref, Variant};
 use serde::Deserialize;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -264,4 +264,179 @@ pub enum Change {
 	Property(Ref, rbx_dom_weak::Ustr),
 	/// An instance's parent, and the parent it had
 	Parent(Ref, Ref),
+}
+
+/// What `LiveState::apply` changed in the document drawn.
+#[derive(Default, Debug)]
+#[doc(hidden)]
+pub struct Changes {
+	/// Each property set or put back
+	#[doc(hidden)]
+	pub props: Vec<(Ref, rbx_dom_weak::Ustr)>,
+	/// Each instance put under another parent, with the one it had
+	#[doc(hidden)]
+	pub parents: Vec<(Ref, Ref)>,
+	/// Each parent whose children's order changed
+	#[doc(hidden)]
+	pub orders: Vec<Ref>,
+	/// The instances that came (each new subtree's top)
+	#[doc(hidden)]
+	pub came: Vec<Ref>,
+}
+
+/// What `Resolved::apply_state` changed in a document, to put back with [`Undo::restore`]: the
+/// document then draws another moment without being read again (a video's frames).
+#[derive(Default)]
+pub struct Undo {
+	changes: Vec<Was>,
+	/// Each parent whose child list lost an instance, mapped once to its original child order before
+	/// any reparenting in this frame (avoids O(N^2) order clones and O(N^3) restores when thousands
+	/// of instances leave one container).
+	parent_orders: std::collections::HashMap<Ref, Vec<Ref>>,
+	/// First parent each reparented referent had before this frame, in first-seen order so restoring
+	/// single-move batches preserves original child order on the first pass.
+	reparented: Vec<(Ref, Ref)>,
+	reparented_seen: std::collections::HashSet<Ref>,
+	/// [`Document::attached`] before it.
+	attached: std::collections::HashMap<Ref, f32>,
+}
+
+/// One change [`Undo`] puts back.
+enum Was {
+	/// A property and what it held (None: unset).
+	Property(Ref, rbx_dom_weak::Ustr, Option<Variant>),
+	/// An instance's parent before this reparent.
+	Parent(Ref, Ref),
+}
+
+/// The original file values needed when a live playback keeps the applied frame.
+#[doc(hidden)]
+pub struct Originals {
+	pub props: std::collections::HashMap<(Ref, rbx_dom_weak::Ustr), Option<Variant>, foldhash::fast::RandomState>,
+	pub file_parent: std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState>,
+	pub file_orders: std::collections::HashMap<Ref, Vec<Ref>, foldhash::fast::RandomState>,
+}
+
+impl Undo {
+	#[doc(hidden)]
+	pub fn replace_attached(&mut self, document: &mut Document, attached: std::collections::HashMap<Ref, f32>) {
+		self.attached = std::mem::replace(&mut document.attached, attached);
+	}
+
+	#[doc(hidden)]
+	pub fn into_originals(self) -> Originals {
+		use std::collections::HashMap;
+		let mut props: HashMap<(Ref, rbx_dom_weak::Ustr), Option<Variant>, foldhash::fast::RandomState> = HashMap::default();
+		for was in self.changes {
+			if let Was::Property(referent, name, old) = was {
+				props.entry((referent, name)).or_insert(old);
+			}
+		}
+		let mut file_parent: HashMap<Ref, Ref, foldhash::fast::RandomState> = HashMap::default();
+		for (referent, orig_parent) in self.reparented {
+			file_parent.insert(referent, orig_parent);
+		}
+		let file_orders: HashMap<Ref, Vec<Ref>, foldhash::fast::RandomState> = self.parent_orders.into_iter().collect();
+		Originals { props, file_parent, file_orders }
+	}
+
+
+	/// What the state changed, in the order it changed it.
+	pub fn changes(&self) -> impl Iterator<Item = Change> + '_ {
+		self.changes.iter().map(|was| match was {
+			Was::Property(referent, name, _) => Change::Property(*referent, *name),
+			Was::Parent(referent, parent) => Change::Parent(*referent, *parent),
+		})
+	}
+
+	/// Puts every change back as it was.
+	pub fn restore(self, document: &mut Document) {
+		document.attached = self.attached;
+		for was in self.changes.into_iter().rev() {
+			if let Was::Property(referent, name, old) = was
+				&& let Some(instance) = document.dom.get_by_ref_mut(referent)
+			{
+				match old {
+					Some(value) => {
+						instance.properties.insert(name, value);
+					}
+					None => {
+						instance.properties.remove(&name);
+					}
+				}
+			}
+		}
+		// Restore reparented children in their original parent's saved child order first so bulk
+		// restores append directly in original order (O(N)) even when detaches ran in reverse order.
+		let mut original_parent: std::collections::HashMap<Ref, Ref, foldhash::fast::RandomState> =
+			self.reparented.iter().copied().collect();
+		for (parent, order) in &self.parent_orders {
+			for &child in order {
+				if original_parent.get(&child) == Some(parent) {
+					document.dom.transfer_within(child, *parent);
+					original_parent.remove(&child);
+				}
+			}
+		}
+		for (referent, parent) in self.reparented {
+			if original_parent.remove(&referent).is_some() {
+				document.dom.transfer_within(referent, parent);
+			}
+		}
+		for (parent, order) in self.parent_orders {
+			let prefix = match document.dom.get_by_ref(parent) {
+				Some(instance) => {
+					let current = instance.children();
+					if current == order.as_slice() {
+						continue;
+					}
+					current.iter().zip(&order).take_while(|(a, b)| a == b).count()
+				}
+				None => continue,
+			};
+			for child in &order[prefix..] {
+				if document.dom.get_by_ref(*child).is_some_and(|instance| instance.parent() == parent) {
+					document.dom.transfer_within(*child, parent);
+				}
+			}
+		}
+	}
+
+	/// Sets a property of `referent`, keeping what it held.
+	#[doc(hidden)]
+	pub fn set(&mut self, document: &mut Document, referent: Ref, name: &str, value: Variant) {
+		// a part moved or resized keeps the random draws of where it was loaded (Part::seed)
+		if matches!(name, "CFrame" | "Size") {
+			document.keep_seed(referent);
+		}
+		if let Some(instance) = document.dom.get_by_ref_mut(referent) {
+			let name = rbx_dom_weak::ustr(name);
+			if instance.properties.get(&name) == Some(&value) {
+				return;
+			}
+			let old = instance.properties.insert(name, value);
+			self.changes.push(Was::Property(referent, name, old));
+		}
+	}
+
+	/// Parents `referent` to `parent` (none: out of the world), keeping where it was.
+	#[doc(hidden)]
+	pub fn reparent(&mut self, document: &mut Document, referent: Ref, parent: Ref) {
+		let Some(old) = document.dom.get_by_ref(referent).map(|instance| instance.parent()) else {
+			return;
+		};
+		if old == parent || (parent.is_some() && document.dom.get_by_ref(parent).is_none()) {
+			return;
+		}
+		if old.is_some() {
+			self.parent_orders.entry(old).or_insert_with(|| {
+				document.dom.get_by_ref(old).map(|instance| instance.children().to_vec()).unwrap_or_default()
+			});
+		}
+		if self.reparented_seen.insert(referent) {
+			self.reparented.push((referent, old));
+		}
+		document.dom.transfer_within(referent, parent);
+		self.changes.push(Was::Parent(referent, old));
+	}
 }

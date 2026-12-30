@@ -26,6 +26,7 @@ rbx_dom_weak = { workspace = true }
 wgpu = { workspace = true }
 r-object-base = { path = "../r-object-base" }
 r-object-scene = { path = "../r-object-scene" }
+r-object-live = { path = "../r-object-live" }
 r-object-extract = { path = "../r-object-extract" }
 r-object-light = { path = "../r-object-light" }
 r-object-render = { path = "../r-object-render" }

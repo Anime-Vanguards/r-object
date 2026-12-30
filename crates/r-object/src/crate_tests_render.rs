@@ -56,14 +56,14 @@ pub mod render {
     }
     #[cfg(test)]
     #[allow(unused_imports)]
-    pub(crate) use r_object_light::render::blend_order;
+    pub use r_object_render::render::blend_order;
     #[cfg(test)]
     mod blend_order_tests;
     #[cfg(test)]
     mod camera_reuse_tests;
     pub mod composite {
         #[cfg(test)]
-        pub use r_object_effects::render::composite::*;
+        pub use r_object_draw::render::composite::*;
         #[cfg(test)]
         pub use r_object_render::render::composite::in_render;
     }
@@ -76,7 +76,7 @@ pub mod render {
     #[cfg(test)]
     mod decal_uv_tests;
     #[cfg(test)]
-    pub use r_object_light::render::in_light::decode_sky_face;
+    pub use r_object_render::render::in_light::decode_sky_face;
     #[cfg(test)]
     mod direct_light_tests;
     #[cfg(test)]
@@ -89,7 +89,7 @@ pub mod render {
     pub use r_object_test_kit::render::documented_tests;
     pub mod environment {
         #[cfg(test)]
-        pub use r_object_draw::render::environment::*;
+        pub use r_object_light::render::environment::*;
     }
     #[cfg(test)]
     pub use r_object_test_kit::render::fixture_state;
@@ -101,7 +101,7 @@ pub mod render {
     mod glass_tests;
     pub mod guis {
         #[cfg(test)]
-        pub use r_object_effects::render::guis::*;
+        pub use r_object_render::render::guis::*;
         #[cfg(test)]
         pub use r_object_render::render::guis::in_render;
         pub use r_object_render::render::guis::in_render::FrameGuis;
@@ -112,7 +112,7 @@ pub mod render {
     mod joint_and_fallback_tests;
     pub mod kept_shadows {
         #[cfg(test)]
-        pub use r_object_effects::render::kept_shadows::*;
+        pub use r_object_render::render::kept_shadows::*;
         #[cfg(test)]
         pub use r_object_render::render::kept_shadows::in_render;
     }
@@ -207,7 +207,7 @@ pub mod render {
     }
     pub mod prewarm {
         #[cfg(test)]
-        pub use r_object_effects::render::prewarm::*;
+        pub use r_object_render::render::prewarm::*;
     }
     #[cfg(test)]
     mod recorded_sky_alpha_tests;
@@ -241,7 +241,7 @@ pub mod render {
     mod shadow_cutout_tests;
     pub mod skinning {
         #[cfg(test)]
-        pub use r_object_effects::render::skinning::*;
+        pub use r_object_draw::render::skinning::*;
         #[cfg(test)]
         pub use r_object_render::render::skinning::in_render;
     }
@@ -306,7 +306,7 @@ pub mod render {
     mod zero_normal_tests;
     pub mod texture_files {
         #[cfg(test)]
-        pub use r_object_effects::render::texture_files::*;
+        pub use r_object_draw::render::texture_files::*;
         #[cfg(test)]
         pub use r_object_render::render::texture_files::in_render;
     }
@@ -397,7 +397,7 @@ pub mod render {
     pub(crate) use anyhow::anyhow;
     #[cfg(test)]
     #[allow(unused_imports)]
-    pub(crate) use r_object_light::render::in_light::{SKY_SHARED_TEXELS, shared_sky_size, view_quality};
+    pub(crate) use r_object_render::render::in_light::{SKY_SHARED_TEXELS, shared_sky_size, view_quality};
 }
 pub mod scene {
     #[cfg(test)]
@@ -422,7 +422,7 @@ pub mod scene {
         pub use r_object_extract::scene::legacy::*;
     }
     #[cfg(test)]
-    pub use r_object_extract::scene::live;
+    pub use r_object_live::scene::live;
     pub mod playback {
         #[cfg(test)]
         pub use r_object_playback::scene::playback::*;
@@ -437,7 +437,7 @@ pub mod scene {
         pub use r_object_playback::scene::terrain::live;
     }
     #[cfg(test)]
-    pub use r_object_extract::scene::typed_delta;
+    pub use r_object_live::scene::typed_delta;
     pub use r_object_playback::scene::playback::Playback;
 }
 #[cfg(test)]

@@ -26,26 +26,32 @@ function fakeSpawn(listing, code = 0) {
 	return { calls, spawn };
 }
 
-test("cost, compare, video and service build independently without the renderer", () => {
+test("normal workspace dependencies stay within five crates and the drawing and analysis passes build in parallel", () => {
 	const meta = spawnSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], {
 		cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8", maxBuffer: 8 * 1024 * 1024,
 	});
 	assert.equal(meta.status, 0, meta.stderr);
 	const graph = new Map(JSON.parse(meta.stdout).packages.map(({ name, dependencies }) =>
 		[name, dependencies.filter((dep) => dep.kind === null).map((dep) => dep.name)]));
-	const peers = ["r-object-cost", "r-object-compare", "r-object-video", "r-object-service"];
-	for (const root of peers) {
-		assert.ok(graph.has(root), root);
-		const seen = new Set([root]);
-		for (const from of seen) {
-			for (const to of graph.get(from) ?? []) {
-				assert.ok(!peers.includes(to) && to !== "wgpu" && to !== "r-object-render", `${root} reaches ${to} through ${from}`);
-				seen.add(to);
-			}
+	const drawing = ["draw", "light", "effects", "gui"].map((name) => `r-object-${name}`);
+	const analysis = ["cost", "compare", "video", "service"].map((name) => `r-object-${name}`);
+	for (const root of [...drawing, ...analysis]) assert.ok(graph.has(root), root);
+
+	// Visit every normal path, including inherited and target-specific dependencies. Outside
+	// libraries do not count towards workspace depth, but reaching wgpu is a failure for analysis.
+	function visit(path) {
+		assert.ok(path.length <= 5, path.join(" -> "));
+		const root = path[0];
+		for (const to of graph.get(path.at(-1))) {
+			const through = [...path, to];
+			if (drawing.includes(root)) assert.ok(!drawing.includes(to), through.join(" -> "));
+			if (analysis.includes(root)) assert.ok(!analysis.includes(to) && to !== "wgpu" && to !== "r-object-render", through.join(" -> "));
+			if (graph.has(to)) visit(through);
 		}
 	}
 	for (const [name, deps] of graph) {
 		if (name.startsWith("r-object-tests-")) assert.deepEqual(deps, [], name);
+		visit([name]);
 	}
 });
 
@@ -236,11 +242,6 @@ test("cost, video and the render service can build independently of Studio compa
 	}
 });
 
-test("the GUI helper can build independently of draw", () => {
-	const crates = path.resolve(fileURLToPath(import.meta.url), "../../../crates");
-	assert.ok(!cratesOf(path.join(crates, "r-object-gui")).has(path.join(crates, "r-object-draw")));
-});
-
 test("base can build independently of the asset store", () => {
 	// cratesOf follows path dependencies. The asset store is inherited from the workspace.
 	const base = fileURLToPath(new URL("../../crates/r-object-base", import.meta.url));
@@ -331,7 +332,7 @@ test("nothing the browser build is made of calls a clock or a thread that would 
 	const { crates, files, wrong } = webCalls(repo);
 	assert.deepEqual(wrong, []);
 	// it reads what the viewer is built from: a file of each kind of crate, one inside another module, and no program's or test's
-	for (const file of ["r-object/src/render/mod.rs", "r-object/src/render/skinning/in_render.rs", "r-object/src/scene/made.rs", "r-object-assets/src/lib.rs", "r-object-image/src/dds.rs", "r-object-web/src/viewer.rs"]) assert.ok(files.includes(`crates/${file}`), file);
+	for (const file of ["r-object/src/crate_gpu.rs", "r-object/src/render/gui_pass.rs", "r-object-assets/src/store_dirs.rs", "r-object/src/render/mod.rs", "r-object/src/render/skinning/in_render.rs", "r-object/src/scene/made.rs", "r-object-assets/src/lib.rs", "r-object-image/src/dds.rs", "r-object-web/src/viewer.rs"]) assert.ok(files.includes(`crates/${file}`), file);
 	assert.deepEqual(files.filter((file) => /tests\.rs$|main\.rs$|studio\/calibrate|video\.rs$/.test(file)), []);
 	assert.ok(cratesOf(path.join(repo, "crates/r-object-web")).size >= 13);
 	for (const folder of ["r-object", "r-object-render", "r-object-web"]) assert.ok(crates.includes(`crates/${folder}`), folder);

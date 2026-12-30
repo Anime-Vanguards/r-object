@@ -25,9 +25,10 @@ pub mod render {
         pub use r_object_scene::render::environment::in_scene;
         pub use in_scene::{moon_direction, sun_direction};
     }
-    pub mod gpu {
-        pub use r_object_base::render::in_base::own_loader_settings;
-    }
+    pub use r_object_gpu::render::{gpu, resources};
+    use r_object_scene::render::in_scene::ViewRequest;
+    pub mod chrome;
+    pub mod guis;
     #[doc(hidden)]
     pub mod gui_files;
     #[doc(hidden)]
@@ -63,8 +64,7 @@ pub mod scene {
     }
     pub mod guis {
         pub use r_object_scene::scene::guis::in_scene;
-        #[allow(unused_imports)]
-        pub(crate) use r_object_scene::scene::guis::in_scene::{GuiDom, Laid, local_file_from_uri};
+        pub(crate) use in_scene::*;
     }
     pub mod legacy {
         pub use r_object_scene::scene::legacy::in_scene;
@@ -83,7 +83,7 @@ pub use r_object_base::testing;
 #[cfg(r_object_x264)]
 pub use r_object_base::x264;
 #[allow(unused_imports)]
-pub(crate) use r_object_base::in_base::private_std_handles;
+pub(crate) use r_object_base::in_base::{private_std_handles, say};
 
 /// Marks a unit-test process before `main` (testing.rs)
 #[cfg(test)]

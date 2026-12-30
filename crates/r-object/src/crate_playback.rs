@@ -87,6 +87,12 @@ pub mod service {
     pub use r_object_base::service::token;
 }
 pub use r_object_base::testing;
+#[cfg(windows)]
+pub mod studio {
+    pub mod calibrate {
+        pub mod timeline;
+    }
+}
 pub mod video {
     #[doc(hidden)]
     pub mod in_playback;

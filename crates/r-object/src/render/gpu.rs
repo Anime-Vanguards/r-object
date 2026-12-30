@@ -529,7 +529,8 @@ impl UploadRing {
 /// `R_OBJECT_SYNC_QUEUE_WRITES=0` disables serializing `queue.write_buffer` / `queue.write_texture`
 /// against `queue.submit` (and eager megabuffer tail clearing) — kill switch for the wgpu-core
 /// `Queue::submit` vs `pending_writes` race fix.
-pub(super) fn sync_queue_writes_enabled() -> bool {
+#[doc(hidden)]
+pub fn sync_queue_writes_enabled() -> bool {
 	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	*ON.get_or_init(|| std::env::var("R_OBJECT_SYNC_QUEUE_WRITES").as_deref() != Ok("0"))
 }

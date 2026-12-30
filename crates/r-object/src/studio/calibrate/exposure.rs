@@ -161,7 +161,7 @@ fn default_edges(first: f32, end: f32) -> Vec<f32> {
 }
 
 /// `exposure[(<option>=<value>;...)]:<timeline experiment>` (the module's comment).
-pub fn experiment(spec: &str) -> Result<Experiment> {
+pub fn experiment_with(spec: &str, experiment: fn(&str) -> Result<Experiment>) -> Result<Experiment> {
 	let usage = "exposure[(plays=<n>;end=<s>;windows=<s>,...;keep=<names>;drop=<names>;bare=<n>;warm=<n>;groups=<n>;tag=<label>)]:<timeline experiment>";
 	let rest = spec.strip_prefix("exposure").context(usage)?;
 	let (options, inner_spec) = match rest.strip_prefix('(') {
@@ -186,7 +186,7 @@ pub fn experiment(spec: &str) -> Result<Experiment> {
 	if let Some(unknown) = options.keys().next() {
 		bail!("exposure: unknown option {unknown:?} ({usage})");
 	}
-	let mut inner = super::experiment(inner_spec)?;
+	let mut inner = experiment(inner_spec)?;
 	let first_run = inner.runs.first().context("exposure: the experiment has no runs")?;
 	let run = Run { label: "exposure".into(), environment: first_run.environment.clone(), camera: first_run.camera.clone() };
 	let inner_timeline = timeline::get(&inner.name, &first_run.label).with_context(|| format!("exposure: {} is not a timeline experiment", inner.name))?;

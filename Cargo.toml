@@ -1,10 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["crates/r-object", "crates/r-object-mesh", "crates/r-object-image", "crates/r-object-assets", "crates/r-object-archive", "crates/r-object-deps", "crates/r-object-base", "crates/r-object-scene", "crates/r-object-playback", "crates/r-object-extract", "crates/r-object-calibrate-scenes", "crates/r-object-calibrate", "crates/r-object-draw", "crates/r-object-light", "crates/r-object-gui", "crates/r-object-effects", "crates/r-object-render", "crates/r-object-compare", "crates/r-object-cost", "crates/r-object-video", "crates/r-object-service", "crates/r-object-test-kit", "crates/r-object-tests-scene", "crates/r-object-tests-parts", "crates/r-object-tests-docs", "crates/r-object-tests-recorded", "crates/r-object-tests-render"]
+members = ["crates/r-object", "crates/r-object-mesh", "crates/r-object-image", "crates/r-object-assets", "crates/r-object-archive", "crates/r-object-deps", "crates/r-object-base", "crates/r-object-scene", "crates/r-object-playback", "crates/r-object-live", "crates/r-object-extract", "crates/r-object-calibrate-scenes", "crates/r-object-calibrate", "crates/r-object-gpu", "crates/r-object-draw", "crates/r-object-light", "crates/r-object-gui", "crates/r-object-effects", "crates/r-object-render", "crates/r-object-compare", "crates/r-object-cost", "crates/r-object-video", "crates/r-object-service", "crates/r-object-test-kit", "crates/r-object-tests-scene", "crates/r-object-tests-parts", "crates/r-object-tests-docs", "crates/r-object-tests-recorded", "crates/r-object-tests-render"]
 # The browser build, a workspace of its own: its [patch] and profile are the browser's alone (docs/web.md)
 exclude = ["crates/r-object-web"]
 # Every crate of the library, so that clippy and `cargo test --lib` without -p take all of it
-default-members = ["crates/r-object", "crates/r-object-base", "crates/r-object-scene", "crates/r-object-playback", "crates/r-object-extract", "crates/r-object-calibrate-scenes", "crates/r-object-calibrate", "crates/r-object-draw", "crates/r-object-light", "crates/r-object-gui", "crates/r-object-effects", "crates/r-object-render", "crates/r-object-compare", "crates/r-object-cost", "crates/r-object-video", "crates/r-object-service", "crates/r-object-test-kit", "crates/r-object-tests-scene", "crates/r-object-tests-parts", "crates/r-object-tests-docs", "crates/r-object-tests-recorded", "crates/r-object-tests-render"]
+default-members = ["crates/r-object", "crates/r-object-base", "crates/r-object-scene", "crates/r-object-playback", "crates/r-object-live", "crates/r-object-extract", "crates/r-object-calibrate-scenes", "crates/r-object-calibrate", "crates/r-object-gpu", "crates/r-object-draw", "crates/r-object-light", "crates/r-object-gui", "crates/r-object-effects", "crates/r-object-render", "crates/r-object-compare", "crates/r-object-cost", "crates/r-object-video", "crates/r-object-service", "crates/r-object-test-kit", "crates/r-object-tests-scene", "crates/r-object-tests-parts", "crates/r-object-tests-docs", "crates/r-object-tests-recorded", "crates/r-object-tests-render"]
 
 [workspace.package]
 version = "0.37.0"
@@ -95,6 +95,9 @@ opt-level = 1
 [profile.iter.package.r-object-playback]
 opt-level = 1
 
+[profile.iter.package.r-object-live]
+opt-level = 1
+
 [profile.iter.package.r-object-extract]
 opt-level = 1
 
@@ -102,6 +105,9 @@ opt-level = 1
 opt-level = 1
 
 [profile.iter.package.r-object-calibrate]
+opt-level = 1
+
+[profile.iter.package.r-object-gpu]
 opt-level = 1
 
 [profile.iter.package.r-object-draw]

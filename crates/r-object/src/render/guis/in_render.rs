@@ -437,23 +437,8 @@ impl Renderer {
 					(raw, view, group)
 				}
 			};
-			{
-				let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-					label: Some("gui premultiply"),
-					color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-						view: &view,
-						depth_slice: None,
-						resolve_target: None,
-						ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-					})],
-					depth_stencil_attachment: None,
-					timestamp_writes: None,
-					occlusion_query_set: None,
-				});
-				pass.set_pipeline(pipeline);
-				pass.set_bind_group(0, &premul_group, &[if single_zero { 0 } else { (index * stride) as u32 }]);
-				pass.draw(0..3, 0..1);
-			}
+			let offset = if single_zero { 0 } else { (index * stride) as u32 };
+			GuiPipelines::draw_cell(pipeline, encoder, &view, &premul_group, offset);
 			let texture = GpuTexture::whole(raw, view, width, height, [true, false, false], u64::from(width) * u64::from(height) * 4);
 			// (where r-interface laid out its frames: said with its atlas's report, r_interface::render)
 			made.push(GuiTexture { texture, group, uv: texture_uv(key, &fit, (width, height)), fit, recycle: Some(self.gui_uploads.clone()), frames: None, letters: None });

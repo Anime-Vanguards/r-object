@@ -78,7 +78,7 @@ pub mod render {
     pub use r_object_render::render::*;
     pub mod ao {
         #[cfg(test)]
-        pub use r_object_light::render::ao::*;
+        pub use r_object_render::render::ao::*;
         #[cfg(test)]
         mod tests;
         #[cfg(test)]
@@ -112,7 +112,7 @@ pub mod render {
     }
     pub mod composite {
         #[cfg(test)]
-        pub use r_object_effects::render::composite::*;
+        pub use r_object_draw::render::composite::*;
         #[cfg(test)]
         pub use r_object_render::render::composite::in_render;
         #[cfg(test)]
@@ -128,7 +128,7 @@ pub mod render {
         mod tests;
         #[cfg(test)]
         #[allow(unused_imports)]
-        pub(crate) use r_object_effects::render::detail::in_effects::RETRY;
+        pub(crate) use r_object_draw::render::detail::in_effects::RETRY;
     }
     #[cfg(test)]
     pub use r_object_test_kit::render::docs_light_tests;
@@ -140,7 +140,7 @@ pub mod render {
     pub use r_object_test_kit::render::documented_tests;
     pub mod environment {
         #[cfg(test)]
-        pub use r_object_draw::render::environment::*;
+        pub use r_object_light::render::environment::*;
     }
     #[cfg(test)]
     pub use r_object_test_kit::render::fixture_state;
@@ -181,7 +181,7 @@ pub mod render {
     }
     pub mod guis {
         #[cfg(test)]
-        pub use r_object_effects::render::guis::*;
+        pub use r_object_gui::render::guis::*;
         #[cfg(test)]
         pub use r_object_render::render::guis::in_render;
         #[cfg(test)]
@@ -220,7 +220,7 @@ pub mod render {
     }
     pub mod highlights {
         #[cfg(test)]
-        pub use r_object_light::render::highlights::*;
+        pub use r_object_draw::render::highlights::*;
         #[cfg(test)]
         mod tests;
         #[cfg(test)]
@@ -235,7 +235,7 @@ pub mod render {
     }
     pub mod indirect {
         #[cfg(test)]
-        pub use r_object_light::render::indirect::*;
+        pub use r_object_render::render::indirect::*;
         #[cfg(test)]
         mod tests;
         #[allow(unused_imports)]
@@ -260,7 +260,7 @@ pub mod render {
     }
     pub mod kept_shadows {
         #[cfg(test)]
-        pub use r_object_effects::render::kept_shadows::*;
+        pub use r_object_render::render::kept_shadows::*;
         #[cfg(test)]
         pub use r_object_render::render::kept_shadows::in_render;
         #[cfg(test)]
@@ -268,7 +268,7 @@ pub mod render {
     }
     pub mod levels {
         #[cfg(test)]
-        pub use r_object_light::render::levels::*;
+        pub use r_object_render::render::levels::*;
         #[cfg(test)]
         mod tests;
         #[cfg(test)]
@@ -277,7 +277,7 @@ pub mod render {
     }
     pub mod light_box {
         #[cfg(test)]
-        pub use r_object_draw::render::light_box::*;
+        pub use r_object_light::render::light_box::*;
         #[cfg(test)]
         mod tests;
         #[allow(unused_imports)]
@@ -311,7 +311,7 @@ pub mod render {
         pub(crate) use r_object_scene::scene::{Geometry, Part, Scene};
         #[cfg(test)]
         #[allow(unused_imports)]
-        pub(crate) use r_object_draw::render::light_box::LightBox;
+        pub(crate) use r_object_light::render::light_box::LightBox;
         #[allow(unused_imports)]
         pub(crate) use glam::{Mat3A, Vec3, Vec3A};
         #[allow(unused_imports)]
@@ -328,10 +328,10 @@ pub mod render {
         pub(crate) use std::sync::Arc;
         #[cfg(test)]
         #[allow(unused_imports)]
-        pub(crate) use r_object_effects::render::live_gpu::in_effects::{BoundsCache, emitter_strictly_outside_frustums};
+        pub(crate) use r_object_render::render::live_gpu::in_effects::{BoundsCache, emitter_strictly_outside_frustums};
         #[cfg(test)]
         #[allow(unused_imports)]
-        pub(crate) use r_object_light::render::in_light::grid_sun_for;
+        pub(crate) use r_object_render::render::in_light::grid_sun_for;
         #[cfg(test)]
         #[allow(unused_imports)]
         pub(crate) use r_object_render::video::in_render::{clip_box, drawn, subject_box};
@@ -422,7 +422,7 @@ pub mod render {
     }
     pub mod prepared {
         #[cfg(test)]
-        pub use r_object_light::render::prepared::*;
+        pub use r_object_render::render::prepared::*;
         #[cfg(test)]
         mod clip_tests;
         #[cfg(test)]
@@ -441,7 +441,7 @@ pub mod render {
     }
     pub mod prewarm {
         #[cfg(test)]
-        pub use r_object_effects::render::prewarm::*;
+        pub use r_object_render::render::prewarm::*;
         #[cfg(test)]
         mod tests;
         #[allow(unused_imports)]
@@ -507,7 +507,7 @@ pub mod render {
         pub(crate) use r_object_render::render::Renderer;
         #[cfg(test)]
         #[allow(unused_imports)]
-        pub(crate) use r_object_effects::render::residency::in_effects::Report;
+        pub(crate) use r_object_render::render::residency::in_effects::Report;
         #[cfg(test)]
         #[allow(unused_imports)]
         pub(crate) use r_object_scene::scene::Scene;
@@ -533,7 +533,7 @@ pub mod render {
     }
     pub mod skinning {
         #[cfg(test)]
-        pub use r_object_effects::render::skinning::*;
+        pub use r_object_draw::render::skinning::*;
         #[cfg(test)]
         pub use r_object_render::render::skinning::in_render;
         #[cfg(test)]
@@ -556,7 +556,7 @@ pub mod render {
     }
     pub mod texture_files {
         #[cfg(test)]
-        pub use r_object_effects::render::texture_files::*;
+        pub use r_object_draw::render::texture_files::*;
         #[cfg(test)]
         pub use r_object_render::render::texture_files::in_render;
         #[cfg(test)]
@@ -650,7 +650,7 @@ pub mod scene {
         pub use r_object_extract::scene::legacy::*;
     }
     #[cfg(test)]
-    pub use r_object_extract::scene::live;
+    pub use r_object_live::scene::live;
     pub mod playback {
         #[cfg(test)]
         pub use r_object_playback::scene::playback::*;
@@ -665,7 +665,7 @@ pub mod scene {
         pub use r_object_playback::scene::terrain::live;
     }
     #[cfg(test)]
-    pub use r_object_extract::scene::typed_delta;
+    pub use r_object_live::scene::typed_delta;
     pub use r_object_playback::scene::playback::Playback;
 }
 #[cfg(test)]

@@ -231,6 +231,9 @@ pub fn work_from(directory: &Path) -> std::io::Result<()> {
 	std::env::set_current_dir(&plain).or_else(|_| std::env::set_current_dir(directory))
 }
 
+mod paths;
+pub use paths::*;
+
 #[cfg(test)]
 mod tests {
 	use super::*;

@@ -19,7 +19,9 @@ use super::RenderStats;
 #[doc(hidden)]
 pub use r_object_scene::render::live_gpu::in_scene;
 #[doc(hidden)]
-pub use r_object_effects::render::live_gpu::in_effects;
+pub mod in_effects;
+use super::particles;
+use crate::scene::particles::ParticleEmitter;
 pub(crate) use in_scene::{PartDiff, classify_part_diff, part_lightgrid_same, part_local_filler_same};
 pub(crate) use in_effects::{
     BoundsCache, CachedHighlights, CachedSkin, FastEffectBindings, LiveGpuCache, effect_fast_signature,

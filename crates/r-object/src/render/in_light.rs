@@ -5,60 +5,11 @@ use crate::scene::Trail;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
-use bytemuck::Pod;
-use bytemuck::Zeroable;
-use glam::{Mat4, Vec3, Vec4};
+use glam::Vec3;
 use rayon::prelude::*;
-use std::collections::HashMap;
 use std::sync::Arc;
 
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-#[doc(hidden)]
-pub struct LightData {
-	#[doc(hidden)]
-	pub position: [f32; 4],
-	#[doc(hidden)]
-	pub direction: [f32; 4],
-	#[doc(hidden)]
-	pub color: [f32; 4],
-	#[doc(hidden)]
-	pub right: [f32; 4],
-	#[doc(hidden)]
-	pub up: [f32; 4],
-	/// x: the first of its six shadow map layers (-1 without Shadows), y 1 with Shadows, z how far
-	/// behind a SurfaceLight's face its shadow is cast from, w its faces' texels a side
-	#[doc(hidden)]
-	pub shadow: [f32; 4],
-	/// What its voxels give particles, beams, trails and far surfaces (common.wgsl `voxel_light`):
-	/// rgb 1.98 · Brightness · Color², Color as `voxel_channel` has it, w how far from the light they reach
-	#[doc(hidden)]
-	pub voxel_color: [f32; 4],
-	/// x: 1 when far surfaces take its voxels, 0 for a light placed with a playback (light-latency);
-	/// y: what its shadow's depth goes over: its Range ([`shared_graze_ranges`]), a SurfaceLight's from its shadow's point
-	/// behind the face; z: the tangent of half its Angle when its map is one aimed face (0: six faces); w: the first of its
-	/// shadow's moment layers in `light_point_moments`
-	#[doc(hidden)]
-	pub extra: [f32; 4],
-	/// rgb: 1 for each channel of its Color a client cannot light with ([`light_void`]), 0 otherwise; w unused
-	#[doc(hidden)]
-	pub blackout: [f32; 4],
-}
-
-impl LightData {
-	/// Where it is and how far its voxels reach round there, a SurfaceLight's face's half extents added.
-	#[doc(hidden)]
-	pub fn voxel_reach(&self) -> (Vec3, f32) {
-		(Vec3::new(self.position[0], self.position[1], self.position[2]), self.voxel_color[3] + self.right[3] + self.up[3])
-	}
-}
-
-/// A view's four sides and its near plane (reversed Z: depth at most 1), a place in the view on the positive side of each.
-#[doc(hidden)]
-pub fn view_planes(view_projection: Mat4) -> [Vec4; 5] {
-	let rows = [view_projection.row(0), view_projection.row(1), view_projection.row(2), view_projection.row(3)];
-	[rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] - rows[2]]
-}
+pub use r_object_scene::render::inputs::{LightData, view_planes};
 
 /// Where a view's sun shadow maps reach ([`view_sun_cascades`]): its quality's, none under `RObjectNoSunShadowMaps`.
 #[doc(hidden)]
@@ -78,7 +29,7 @@ fn trail_extent(trail: &Trail) -> Option<(Vec3, Vec3)> {
 /// The boxes of the beams and trails the world lights, where they stand (before a beam's ZOffset): the sun's shade falls on them as on parts.
 #[doc(hidden)]
 pub fn lit_ribbons(scene: &Scene) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
-	let beams = scene.beams.iter().filter(|beam| beam.light_influence > 0.0).map(beams::in_draw::extent);
+	let beams = scene.beams.iter().filter(|beam| beam.light_influence > 0.0).map(beams::extent);
 	beams.chain(scene.trails.iter().filter(|trail| trail.light_influence > 0.0).filter_map(trail_extent))
 }
 
@@ -596,124 +547,22 @@ impl Weighed for EnvironmentMaps {
 	}
 }
 
-/// The effects' textures and bind groups a frame drew with ([`Renderer::effect_bindings`]): the
-/// next frame whose emitters, beams and trails name the same textures in the same order takes them as
-/// they are. A recorded fight's 368 emitters and 71 beams (145 textures) looked their textures up
-/// and made their bind groups again every frame, 1.1 ms of each frame's draw thread.
-#[derive(Clone)]
-#[doc(hidden)]
-pub struct EffectBindings {
-	/// Of the scene's effects' textures in order
-	#[doc(hidden)]
-	pub hash: u64,
-	/// The textures, and the views their groups bind
-	#[doc(hidden)]
-	pub held: Vec<(Arc<GpuTexture>, wgpu::TextureView)>,
-	#[doc(hidden)]
-	pub particles: Vec<particles::ParticleGroup>,
-	#[doc(hidden)]
-	pub beams: Vec<Option<Arc<wgpu::BindGroup>>>,
-	#[doc(hidden)]
-	pub trails: Vec<Option<Arc<wgpu::BindGroup>>>,
-	/// Missing/stand-in reports replayed when these bindings are reused
-	#[doc(hidden)]
-	pub missing: Vec<String>,
-	/// Why a beam's or a trail's texture is not drawn, or is drawn from a stand-in, by its URI
-	#[doc(hidden)]
-	pub ribbon_reasons: HashMap<String, String>,
-	/// Until when failed effect loads stand for fresh loads
-	#[doc(hidden)]
-	pub retry: Option<prepared::Retry>,
-	/// True when prepared by an offline view with missing or stand-in textures (never reused by online views)
-	#[doc(hidden)]
-	pub offline_only: bool,
-}
-
-/// A scene ready to draw from any camera.
-#[doc(hidden)]
-pub struct Prepared {
-	#[doc(hidden)]
-	pub geometry: Arc<prepared::PreparedGeometry>,
-	/// Each view's light grid, and which of them is drawn now
-	#[doc(hidden)]
-	pub view_lights: Vec<ViewLight>,
-	#[doc(hidden)]
-	pub view: usize,
-	/// While a view draws under levels of detail (`geometry` its copy, render::levels): the shared
-	/// preparation, which its shadow maps draw from, at full detail as Studio draws shadows (a
-	/// Performance mesh at its third level cast its full shadow, notes/cost.md "Levels of detail")
-	#[doc(hidden)]
-	pub casters: Option<Arc<prepared::PreparedGeometry>>,
-	#[doc(hidden)]
-	pub immutable: bool,
-	/// Every local light (each view binds those it can see, `view_lights`)
-	#[doc(hidden)]
-	pub lights: Vec<LightData>,
-	#[doc(hidden)]
-	pub environment: Arc<EnvironmentMaps>,
-	/// GlobalShadows with the sun or moon lighting: each view draws its cascades (`sun_cascades`)
-	#[doc(hidden)]
-	pub sun_shadows: bool,
-	#[doc(hidden)]
-	pub bounds: Option<(Vec3, Vec3)>,
-	/// Lighting's directional light (environment::direct_light): towards it, and its strength as a
-	/// share of Brightness
-	#[doc(hidden)]
-	pub sun_direction: Vec3,
-	#[doc(hidden)]
-	pub sun_strength: Vec3,
-	/// Each beam's texture bind group (white where its texture cannot be loaded)
-	#[doc(hidden)]
-	pub beam_textures: Vec<Option<Arc<wgpu::BindGroup>>>,
-	/// Each trail's texture bind group (as beams')
-	#[doc(hidden)]
-	pub trail_textures: Vec<Option<Arc<wgpu::BindGroup>>>,
-	/// The scene's Highlights, when any covers a drawn part.
-	#[doc(hidden)]
-	pub highlights: Option<Arc<highlights::PreparedHighlights>>,
-	/// Every emitter's particles and texture
-	#[doc(hidden)]
-	pub particles: particles::PreparedParticles,
-}
-
-/// The light grid as one view reads it.
-#[doc(hidden)]
-pub struct ViewLight {
-	#[doc(hidden)]
-	pub light_box: Option<light_box::LightBox>,
-	/// [`lightgrid::Place::sun_apart`]
-	#[doc(hidden)]
-	pub sun_apart: bool,
-	#[doc(hidden)]
-	pub grid: Option<(wgpu::TextureView, Vec3, Vec3, Option<Vec3>)>,
-}
-
-impl std::ops::Deref for Prepared {
-	type Target = prepared::PreparedGeometry;
-
-	fn deref(&self) -> &Self::Target {
-		&self.geometry
-	}
-}
-
-impl Prepared {
-	/// The light grid of the view drawn now.
-	#[doc(hidden)]
-	pub fn light(&self) -> Option<&ViewLight> {
-		self.view_lights.get(self.view)
-	}
-
-	/// What shadow maps draw (and the shadow cache keys on): the shared preparation, at full detail.
-	#[doc(hidden)]
-	pub fn casters(&self) -> &Arc<prepared::PreparedGeometry> {
-		self.casters.as_ref().unwrap_or(&self.geometry)
-	}
-}
-
 /// Roblox's colour decode: a square (gamma 2.0), measured against Studio (notes/render.md).
 #[doc(hidden)]
 pub fn linear(color: Vec3) -> Vec3 {
 	color * color
+}
+
+/// A light grid's texture, kept by the parts that fill it (`lightgrid::key`).
+#[doc(hidden)]
+pub struct PreparedGrid {
+	pub texture: wgpu::Texture,
+	pub view: wgpu::TextureView,
+	pub origin: Vec3,
+	pub size: Vec3,
+	/// The sun's direction its second channel carries (render::lightgrid::grid_sun), none without one
+	pub sun: Option<Vec3>,
+	pub bytes: u64,
 }
 
 /// The CPU state and its exact texture belong to one live clip. Neither can
@@ -723,7 +572,7 @@ pub struct LiveGrid {
 	#[doc(hidden)]
 	pub state: lightgrid::GridState,
 	#[doc(hidden)]
-	pub drawn: Arc<prepared::PreparedGrid>,
+	pub drawn: Arc<PreparedGrid>,
 	/// Light-grid key when `state` has no incremental `Detail` (built by `CpuPrewarm` with
 	/// `keep = false`): while subsequent frames produce the same key, `drawn` is reused directly;
 	/// on the first filler change, `build_live` lazily builds full `Detail`.

@@ -292,8 +292,10 @@ pub struct KeptWalk {
 	scratch_emitters: FastMap<Ref, (Option<ParticleEmitter>, Vec<String>)>,
 	scratch_marks: FastMarks,
 	/// What the last update did: slots stepped, slots moved in
-	pub(crate) stepped: usize,
-	pub(crate) moved: usize,
+	#[doc(hidden)]
+	pub stepped: usize,
+	#[doc(hidden)]
+	pub moved: usize,
 }
 
 impl KeptWalk {
@@ -464,17 +466,20 @@ impl KeptWalk {
 		&self.scene
 	}
 
-	pub(crate) fn scene_mut(&mut self) -> &mut Scene {
+	#[doc(hidden)]
+	pub fn scene_mut(&mut self) -> &mut Scene {
 		&mut self.scene
 	}
 
 	/// The playback's history is applied to the scene next: what it adds goes before the frame after ([`KeptWalk::update_seen`]).
-	pub(crate) fn before_history(&mut self) {
+	#[doc(hidden)]
+	pub fn before_history(&mut self) {
 		self.walk_warnings = Some(self.scene.warnings.len());
 	}
 
 	/// A still frame keeps its warnings. Only a walk that rebuilt the list needs this one again.
-	pub(crate) fn warn_terrain(&mut self, warning: &str) {
+	#[doc(hidden)]
+	pub fn warn_terrain(&mut self, warning: &str) {
 		if let Some(at) = self.terrain_warning_at.take() {
 			self.scene.warnings.insert(at, warning.to_owned());
 		}
@@ -482,7 +487,8 @@ impl KeptWalk {
 
 	/// Puts the terrain's parts ([`super::super::terrain::LiveTerrain::parts`]) at the end of the scene's, in place of the ones of the
 	/// frame before, and tells the frame's edits which of them are others. Called once a frame, after its update.
-	pub(crate) fn set_terrain(&mut self, parts: &[Arc<Part>]) {
+	#[doc(hidden)]
+	pub fn set_terrain(&mut self, parts: &[Arc<Part>]) {
 		let start = self.scene.parts.len() - self.terrain_parts;
 		let old = &self.scene.parts[start..];
 		let Some(edits) = self.scene.live_edits.0.as_mut() else { return };

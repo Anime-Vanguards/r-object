@@ -276,7 +276,7 @@ mod tests {
 	/// lies in it; under a turn and an even scale it keeps all but about a thousandth of the scaled radius.
 	#[test]
 	fn a_placed_hollow_holds_none_of_the_placed_triangles() {
-		let mesh = super::super::geometry::sphere(8);
+		let mesh = r_object_gpu::render::geometry::sphere(8);
 		let hollow = mesh.hollow();
 		let mut seed = 0x1234_5679u32;
 		let mut next = move || {

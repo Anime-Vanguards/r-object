@@ -83,7 +83,7 @@ pub mod render {
     }
     pub mod particles {
         #[cfg(test)]
-        pub use r_object_light::render::particles::in_light;
+        pub use r_object_render::render::particles::in_light;
         #[cfg(test)]
         pub use r_object_render::render::particles::in_render;
         #[cfg(test)]
@@ -243,13 +243,13 @@ pub mod scene {
         pub use r_object_extract::scene::legacy::*;
     }
     #[cfg(test)]
-    pub use r_object_extract::scene::live;
+    pub use r_object_live::scene::live;
     pub mod playback {
         #[cfg(test)]
         pub use r_object_scene::scene::playback::in_scene;
     }
     #[cfg(test)]
-    pub use r_object_extract::scene::typed_delta;
+    pub use r_object_live::scene::typed_delta;
 }
 #[cfg(test)]
 pub use r_object_base::script;

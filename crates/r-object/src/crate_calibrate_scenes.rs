@@ -42,32 +42,7 @@ pub mod render {
         pub use r_object_scene::render::skinning::in_scene;
     }
 }
-pub mod scene {
-    pub use r_object_scene::scene::*;
-    pub mod chrome {
-        pub use r_object_scene::scene::chrome::*;
-        pub use r_object_playback::scene::chrome::in_playback;
-        pub use r_object_playback::scene::chrome::in_playback::read;
-    }
-    pub mod extract {
-        pub use r_object_scene::scene::extract::in_scene;
-        pub use r_object_scene::scene::extract::mesh_type;
-    }
-    pub mod guis {
-        pub use r_object_scene::scene::guis::in_scene;
-    }
-    pub mod legacy {
-        pub use r_object_scene::scene::legacy::in_scene;
-    }
-    pub mod playback {
-        pub use r_object_playback::scene::playback::*;
-    }
-    pub mod terrain {
-        pub use r_object_scene::scene::terrain::*;
-        pub use r_object_playback::scene::terrain::live;
-    }
-    pub use r_object_playback::scene::playback::Playback;
-}
+pub use r_object_scene::scene;
 pub use r_object_base::script;
 pub mod service {
     pub use r_object_base::service::http;
@@ -98,10 +73,8 @@ pub mod studio {
         #[doc(hidden)]
         pub mod in_calibrate_scenes;
         #[doc(hidden)]
-        pub mod lights;
-        #[doc(hidden)]
         pub mod particles;
-        pub mod timeline;
+        pub mod measurements;
         #[allow(unused_imports)]
         pub(crate) use crate::studio::calibrate::in_calibrate_scenes::{BeamProperties, Experiment, HEAD, Probe, QUAD_MESH, Run, SKY_DARK, SKY_WHITE, add_beam, dark, flat_ambient, quad_cframe, set_mesh, sun_only};
         #[allow(unused_imports)]
@@ -127,9 +100,6 @@ pub mod studio {
     pub(crate) use anyhow::bail;
 }
 pub use r_object_base::testing;
-pub mod video {
-    pub use r_object_playback::video::in_playback;
-}
 #[cfg(r_object_x264)]
 pub use r_object_base::x264;
 

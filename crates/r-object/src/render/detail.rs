@@ -13,7 +13,7 @@ use web_time::Instant;
 #[doc(hidden)]
 pub use r_object_draw::render::detail::in_draw;
 #[doc(hidden)]
-pub use r_object_effects::render::detail::in_effects;
+pub use r_object_draw::render::detail::in_effects;
 pub(crate) use in_draw::DetailMaps;
 pub(crate) use in_effects::DetailCache;
 use in_effects::{LAYER_BYTES, LEVELS, RETRY, SIDE, flat_levels};

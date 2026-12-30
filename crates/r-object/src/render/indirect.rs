@@ -158,30 +158,7 @@ pub struct EffectGateIn {
 	pub cap_slot: u32,
 }
 
-/// Camera-independent cached beam curve row (exact bit-for-bit match to `beams::triangles`).
-#[derive(Clone, Copy)]
-pub struct CachedBeamRow {
-	pub point: Vec3,
-	pub tangent: Vec3,
-	pub half_width: f32,
-	pub u_base: f32,
-	pub color: [f32; 4],
-	pub q: f32,
-}
-
-/// Camera-independent cached beam curve (keyed by beam geometry hash + `segs`, excluding `texture_offset`/`z_offset`).
-pub struct CachedBeamCurve {
-	pub empty: bool,
-	pub y0: Vec3,
-	pub params: [f32; 4],
-	pub rows: Vec<CachedBeamRow>,
-	/// Pre-built indexed ribbon vertices (`2 * rows.len()`, `z_shift = 0`, `tex_off = 0`) for `!face_camera`.
-	pub base_verts: Vec<super::beams::BeamVertex>,
-	/// Exact min/max of `pos_a_base`/`pos_b_base` for `!face_camera` (for fast `lit` union).
-	pub lit_bounds: Option<(Vec3, Vec3)>,
-	/// Cached `(view_proj_bits, z_offset_bits, screen, screen_behind)` for `!face_camera` static screen rect.
-	pub screen_cache: Option<([u32; 16], u32, [f32; 4], bool)>,
-}
+pub use super::beams::{CachedBeamCurve, CachedBeamRow};
 
 /// Lazily-created compute pipelines for GPU-driven culling and exact-parity effect occlusion.
 pub struct IndirectPipelines {

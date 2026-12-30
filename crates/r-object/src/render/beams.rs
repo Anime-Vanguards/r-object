@@ -11,7 +11,7 @@ use super::pipelines::{DEPTH_FORMAT, HDR_FORMAT, Maker, SAMPLE_COUNTS};
 use crate::scene::{Beam, turns};
 
 #[doc(hidden)]
-pub use r_object_draw::render::beams::in_draw;
+pub mod in_draw;
 pub use r_object_scene::render::beams::*;
 pub use in_draw::BeamVertex;
 
@@ -190,7 +190,7 @@ pub fn beam_curve_hash(beam: &Beam, segs: u32) -> u64 {
 }
 
 #[doc(hidden)]
-pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect::CachedBeamCurve {
+pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> CachedBeamCurve {
 	let (a0, a1) = (&beam.attachment0, &beam.attachment1);
 	let ctrl = control(beam);
 	let (rotation0, rotation1) = (turns::rotation(a0), turns::rotation(a1));
@@ -207,7 +207,7 @@ pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect:
 	let emission = beam.brightness.max(0.0) * BEAM_RADIANCE;
 	let params = [emission, beam.light_influence.clamp(0.0, 1.0), beam.light_emission, 0.0];
 	if length < 1e-5 {
-		return super::indirect::CachedBeamCurve {
+		return CachedBeamCurve {
 			empty: true,
 			y0,
 			params,
@@ -250,7 +250,7 @@ pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect:
 			lit_min = lit_min.min(pos_a_base).min(pos_b_base);
 			lit_max = lit_max.max(pos_a_base).max(pos_b_base);
 		}
-		rows.push(super::indirect::CachedBeamRow {
+		rows.push(CachedBeamRow {
 			point,
 			tangent,
 			half_width,
@@ -260,7 +260,7 @@ pub fn build_cached_beam_curve(beam: &Beam, segments: usize) -> super::indirect:
 		});
 	}
 	let lit_bounds = (!beam.face_camera && !rows.is_empty()).then_some((lit_min, lit_max));
-	super::indirect::CachedBeamCurve { empty: false, y0, params, rows, base_verts, lit_bounds, screen_cache: None }
+	CachedBeamCurve { empty: false, y0, params, rows, base_verts, lit_bounds, screen_cache: None }
 }
 
 /// Appends a beam's triangles (a list) seen from `eye` (`back`: the camera's backward axis); returns
@@ -274,4 +274,29 @@ pub fn triangles(beam: &Beam, eye: Vec3, back: Vec3, out: &mut Vec<BeamVertex>) 
 /// behind.
 pub fn triangles_before(beam: &Beam, camera: &super::camera::Camera, out: &mut Vec<BeamVertex>) -> Vec3 {
 	triangles_seen(beam, camera.stand(), (camera.eye, camera.world.matrix3.z_axis.into()), out)
+}
+
+/// Camera-independent cached beam curve row (exact bit-for-bit match to `beams::triangles`).
+#[derive(Clone, Copy)]
+pub struct CachedBeamRow {
+	pub point: Vec3,
+	pub tangent: Vec3,
+	pub half_width: f32,
+	pub u_base: f32,
+	pub color: [f32; 4],
+	pub q: f32,
+}
+
+/// Camera-independent cached beam curve (keyed by beam geometry hash + `segs`, excluding `texture_offset`/`z_offset`).
+pub struct CachedBeamCurve {
+	pub empty: bool,
+	pub y0: Vec3,
+	pub params: [f32; 4],
+	pub rows: Vec<CachedBeamRow>,
+	/// Pre-built indexed ribbon vertices (`2 * rows.len()`, `z_shift = 0`, `tex_off = 0`) for `!face_camera`.
+	pub base_verts: Vec<BeamVertex>,
+	/// Exact min/max of `pos_a_base`/`pos_b_base` for `!face_camera` (for fast `lit` union).
+	pub lit_bounds: Option<(Vec3, Vec3)>,
+	/// Cached `(view_proj_bits, z_offset_bits, screen, screen_behind)` for `!face_camera` static screen rect.
+	pub screen_cache: Option<([u32; 16], u32, [f32; 4], bool)>,
 }

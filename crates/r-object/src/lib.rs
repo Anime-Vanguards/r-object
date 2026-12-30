@@ -100,66 +100,10 @@ pub use r_object_base::par;
 pub use r_object_scene::quality;
 pub mod render {
     pub(crate) use r_object_render::render::readback::Held;
-    pub(crate) use r_object_light::render::nv12::VideoReadback;
+    pub(crate) use r_object_render::render::nv12::VideoReadback;
     pub(crate) use r_object_scene::render::in_scene::ViewKey;
     pub(crate) use r_object_base::render::in_base::run_test_read_hook;
     pub use r_object_render::render::*;
-    pub mod beams {
-        pub use r_object_effects::render::beams::*;
-        #[doc(hidden)]
-        pub use r_object_render::render::beams::in_render;
-    }
-    pub mod composite {
-        pub use r_object_effects::render::composite::*;
-        #[doc(hidden)]
-        pub use r_object_render::render::composite::in_render;
-    }
-    pub mod environment {
-        pub use r_object_draw::render::environment::*;
-    }
-    pub mod guis {
-        pub use r_object_effects::render::guis::*;
-        #[doc(hidden)]
-        pub use r_object_render::render::guis::in_render;
-        pub use r_object_render::render::guis::in_render::FrameGuis;
-    }
-    #[doc(hidden)]
-    pub mod kept_shadows {
-        pub use r_object_effects::render::kept_shadows::*;
-        #[doc(hidden)]
-        pub use r_object_render::render::kept_shadows::in_render;
-    }
-    pub mod lightgrid {
-        pub use r_object_light::render::lightgrid::*;
-    }
-    pub mod particles {
-        pub use r_object_effects::render::particles::*;
-        #[doc(hidden)]
-        pub use r_object_render::render::particles::in_render;
-    }
-    #[doc(hidden)]
-    pub mod skinning {
-        pub use r_object_effects::render::skinning::*;
-        #[doc(hidden)]
-        pub use r_object_render::render::skinning::in_render;
-    }
-    #[doc(hidden)]
-    pub mod texels {
-        pub use r_object_draw::render::texels::*;
-        #[doc(hidden)]
-        pub use r_object_render::render::texels::in_render;
-    }
-    #[doc(hidden)]
-    pub mod texture_files {
-        pub use r_object_effects::render::texture_files::*;
-        #[doc(hidden)]
-        pub use r_object_render::render::texture_files::in_render;
-    }
-    pub mod trails {
-        pub use r_object_effects::render::trails::*;
-        #[doc(hidden)]
-        pub use r_object_render::render::trails::in_render;
-    }
 }
 pub mod scene {
     pub use r_object_scene::scene::*;
@@ -178,7 +122,7 @@ pub mod scene {
     pub mod legacy {
         pub use r_object_extract::scene::legacy::*;
     }
-    pub use r_object_extract::scene::live;
+    pub use r_object_live::scene::live;
     pub use r_object_extract::scene::made;
     pub mod playback {
         pub use r_object_playback::scene::playback::*;
@@ -189,7 +133,7 @@ pub mod scene {
         #[doc(hidden)]
         pub use r_object_playback::scene::terrain::live;
     }
-    pub use r_object_extract::scene::typed_delta;
+    pub use r_object_live::scene::typed_delta;
     pub use r_object_playback::scene::playback::Playback;
 }
 pub mod script;
@@ -224,6 +168,9 @@ pub mod studio {
         }
         pub mod exposure {
             pub use r_object_compare::studio::calibrate::exposure::*;
+            pub fn experiment(spec: &str) -> anyhow::Result<super::Experiment> {
+                experiment_with(spec, super::experiment)
+            }
             pub fn run(renderer: &crate::render::Renderer, experiment: super::Experiment, exposure: &Exposure, out: &std::path::Path) -> anyhow::Result<()> {
                 r_object_compare::studio::calibrate::exposure::run(renderer, experiment, exposure, out)
             }
@@ -237,6 +184,7 @@ pub mod studio {
         #[doc(hidden)]
         pub mod in_compare {
             pub use r_object_compare::studio::calibrate::in_compare::*;
+            pub use super::catalog::experiment;
             pub fn run(renderer: &crate::render::Renderer, experiment: super::Experiment, out: &std::path::Path) -> anyhow::Result<()> {
                 r_object_compare::studio::calibrate::in_compare::run(renderer, experiment, out)
             }
@@ -256,12 +204,14 @@ pub mod studio {
             }
         }
         pub mod timeline {
-            pub use r_object_calibrate_scenes::studio::calibrate::timeline::*;
+            pub use r_object_playback::studio::calibrate::timeline::*;
             #[doc(hidden)]
             pub use r_object_compare::studio::calibrate::timeline::in_compare;
             pub use r_object_compare::studio::calibrate::timeline::in_compare::scene;
         }
-        pub use r_object_compare::studio::calibrate::in_compare::{experiment, cap_terms};
+        mod catalog;
+        pub use catalog::experiment;
+        pub use r_object_compare::studio::calibrate::in_compare::cap_terms;
         pub fn run(renderer: &crate::render::Renderer, experiment: Experiment, out: &std::path::Path) -> anyhow::Result<()> {
             in_compare::run(renderer, experiment, out)
         }

@@ -936,7 +936,8 @@ fn content(
 /// BillboardGui with no ViewportFrame is kept by its pruned DOM's hash, without serialised bytes ([`content`]'s
 /// `direct_dom_only`), where a scene read anew serialises it. A GUI drawn as a solid fill has no DOM to hash and is
 /// compared by its fill alone.
-pub(crate) fn kept_world_form(gui: &mut Gui) {
+#[doc(hidden)]
+pub fn kept_world_form(gui: &mut Gui) {
 	if !gui.viewports.is_empty() || !matches!(gui.kind, GuiKind::Surface(_) | GuiKind::Billboard(_)) {
 		return;
 	}
@@ -2037,7 +2038,8 @@ pub struct ViewCone {
 impl ViewCone {
 	/// The cone of a camera at `cframe` (a CFrame's 12 components) and vertical field of view `fov` (degrees); `None` for
 	/// one that is not a camera.
-	pub(crate) fn of(cframe: [f32; 12], fov: f32) -> Option<Self> {
+	#[doc(hidden)]
+	pub fn of(cframe: [f32; 12], fov: f32) -> Option<Self> {
 		let c = cframe;
 		let eye = Vec3::new(c[0], c[1], c[2]);
 		// (looks down -Z)

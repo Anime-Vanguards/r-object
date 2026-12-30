@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow};
 use crate::scene::character::{Composite, Layer, Layout};
 
 #[doc(hidden)]
-pub use r_object_draw::render::composite::in_draw;
+pub use r_object_scene::render::composite::in_draw;
 use in_draw::from_key;
 pub use in_draw::{KEY_PREFIX, key};
 

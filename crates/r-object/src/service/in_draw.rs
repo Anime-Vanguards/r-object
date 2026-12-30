@@ -1,4 +1,4 @@
-//! What the crate `scene` has of `service`, which itself is in `service`
+//! What the crate `base` has of `service`, which itself is in `service`
 
 use crate::output;
 use wgpu_types as gpu_types;

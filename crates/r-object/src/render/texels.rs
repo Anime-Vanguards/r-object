@@ -3,7 +3,7 @@
 //! is, or expanded to RGBA8 where the device takes no block compression or its size is not whole
 //! blocks) and the `.tex` layout it is written in.
 //!
-//! The code deciding a kept file's bytes is this file (with its part in texels/in_render.rs) and r-object-image, with the locked versions of r-object-image's
+//! The code deciding a kept file's bytes is this file, texels/in_scene.rs, texels/in_render.rs and r-object-image, with the locked versions of r-object-image's
 //! dependencies: build.rs hashes exactly those into `R_OBJECT_TEXTURE_CODE` (tests/texture_code.rs fails
 //! when they use code it leaves out), the folder the files are kept under, so a build whose texels could differ
 //! never reads another's files, and a rebuild that changed none of them keeps every one (the hash took
@@ -301,7 +301,8 @@ pub fn uploaded_bytes(image: &r_object_image::Image, bc: bool) -> u64 {
 	(0..image.levels.len()).map(|level| texels(level) * 4).sum()
 }
 
-pub use super::in_scene::normal_mips;
+mod in_scene;
+pub use in_scene::normal_mips;
 /// [`normal_mips`] of `image`'s first level, then `format` of it (BC5 or a material's BC3; a size of whole blocks, not DXT5nm)
 /// as [`r_object_image::encode_bc5`] makes it, bit for bit, made a row at a time ([`NormalChain`]): neither
 /// the levels nor the unit normals of the first one (a 4096² map's 256 MB of floats) are held whole.

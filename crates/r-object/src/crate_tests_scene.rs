@@ -15,12 +15,12 @@ pub mod mp4 {
 
 pub mod render {
     pub use r_object_render::render::{Background, Renderer, ViewRequest, test_gpu};
-    pub use r_object_effects::render::{beams, guis, particles};
+    pub use r_object_render::render::{beams, guis, particles};
     pub use r_object_scene::render::{camera, materials};
 
     pub mod chrome {
         #[cfg(test)]
-        pub use r_object_effects::render::chrome::*;
+        pub use r_object_render::render::chrome::*;
         #[cfg(test)]
         mod tests;
         #[allow(unused_imports)]
@@ -30,7 +30,7 @@ pub mod render {
         pub(crate) use r_object_scene::scene::guis::in_scene::Gui;
         #[cfg(test)]
         #[allow(unused_imports)]
-        pub(crate) use r_object_effects::render::guis::{GuiKey, Members};
+        pub(crate) use r_object_render::render::guis::{GuiKey, Members};
         #[allow(unused_imports)]
         pub(crate) use std::collections::HashSet;
         #[cfg(test)]
@@ -112,7 +112,7 @@ pub mod scene {
         #[cfg(test)]
         pub use r_object_extract::scene::legacy::*;
     }
-    pub use r_object_extract::scene::live;
+    pub use r_object_live::scene::live;
     pub mod load {
         #[cfg(test)]
         pub use r_object_scene::scene::load::*;
@@ -173,7 +173,7 @@ pub mod scene {
         pub use r_object_playback::scene::terrain::live;
     }
     #[cfg(test)]
-    pub use r_object_extract::scene::typed_delta;
+    pub use r_object_live::scene::typed_delta;
     pub use r_object_playback::scene::playback::Playback;
 }
 

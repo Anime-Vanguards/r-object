@@ -7,12 +7,13 @@
 
 #[cfg(windows)]
 pub mod calibrate {
-    pub use r_object_calibrate::studio::calibrate::*;
+    pub use r_object_calibrate_scenes::studio::calibrate::{characters, environment, in_calibrate_scenes};
+    pub use in_calibrate_scenes::{Experiment, Probe, Run, decompose, neon_rows, sun_only};
+    pub use r_object_calibrate_scenes::studio::calibrate::measurements::*;
     #[doc(hidden)]
     pub mod attacks;
     pub mod exposure;
     pub mod guis {
-        pub use r_object_calibrate::studio::calibrate::guis::*;
         #[doc(hidden)]
         pub mod in_compare;
         #[allow(unused_imports)]
@@ -39,7 +40,7 @@ pub mod calibrate {
     #[doc(hidden)]
     pub mod sweep;
     pub mod timeline {
-        pub use r_object_calibrate_scenes::studio::calibrate::timeline::*;
+        pub use r_object_playback::studio::calibrate::timeline::*;
         #[doc(hidden)]
         pub mod in_compare;
         pub(crate) use crate::studio::calibrate::timeline::in_compare::capture;
@@ -52,7 +53,7 @@ pub mod calibrate {
         pub(crate) use anyhow::bail;
     }
     pub(crate) use crate::studio::calibrate::in_compare::project;
-    pub use crate::studio::calibrate::in_compare::{run, experiment, cap_terms};
+    pub use crate::studio::calibrate::in_compare::{run, cap_terms};
     #[allow(unused_imports)]
     pub(crate) use r_object_scene::render::camera::CameraSpec;
     #[allow(unused_imports)]

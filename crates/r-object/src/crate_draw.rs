@@ -8,7 +8,9 @@
 pub use r_object_base::apng;
 pub use r_object_base::budget;
 pub use r_object_base::clean;
-pub use r_object_scene::cost;
+pub mod cost {
+    pub use r_object_scene::cost::*;
+}
 pub use r_object_base::in_base;
 pub mod job {
     pub use r_object_scene::job::in_scene;
@@ -21,36 +23,27 @@ pub use r_object_scene::output;
 pub use r_object_base::par;
 pub use r_object_scene::quality;
 pub mod render {
-    pub mod beams {
-        #[doc(hidden)]
-        pub mod in_draw;
-    }
+    pub use r_object_gpu::render::{geometry, gpu, gpu_lost, pipelines, profile, renderdoc, residency, resources, reuse, shader_dir, software_turns, texels};
+    pub use r_object_scene::render::culling;
+    pub mod highlights;
+    pub mod skinning;
+    pub mod texture_files;
     pub use r_object_scene::render::camera;
     pub mod clouds {
         pub use r_object_scene::render::clouds::*;
         mod in_draw;
         pub use in_draw::*;
     }
-    pub mod composite {
-        #[doc(hidden)]
-        pub mod in_draw;
-        #[allow(unused_imports)]
-        pub(crate) use r_object_scene::scene::character::Composite;
-        #[allow(unused_imports)]
-        pub(crate) use crate::render::composite::in_draw::{KEY_PREFIX, has_local_file, stamped_key_checked};
-    }
-    #[doc(hidden)]
-    pub mod culling;
+    pub mod composite;
     pub mod detail {
         #[doc(hidden)]
         pub mod in_draw;
+        pub mod in_effects;
+        use in_draw::DetailMaps;
+        use super::materials;
     }
     #[doc(hidden)]
     pub mod downloads;
-    pub mod environment;
-    pub mod geometry;
-    pub mod gpu;
-    pub mod gpu_lost;
     pub mod gpu_scene;
     #[doc(hidden)]
     pub mod ids;
@@ -58,8 +51,6 @@ pub mod render {
     #[doc(hidden)]
     pub mod in_draw;
     pub use r_object_scene::render::in_scene;
-    #[doc(hidden)]
-    pub mod light_box;
     #[doc(hidden)]
     pub mod light_clusters;
     pub mod lightgrid {
@@ -78,55 +69,12 @@ pub mod render {
     pub use r_object_scene::render::own_art;
     #[doc(hidden)]
     pub use r_object_scene::render::own_sky;
-    pub mod particles {
-        #[doc(hidden)]
-        pub mod in_draw;
-        pub use r_object_scene::render::particles::in_scene;
-    }
     #[cfg(all(test, windows))]
     mod surface_size_tests;
-    #[doc(hidden)]
-    pub mod pipelines;
-    #[doc(hidden)]
-    pub use r_object_scene::render::plastic_grain;
-    #[doc(hidden)]
-    pub mod profile;
-    #[doc(hidden)]
-    pub mod renderdoc;
-    pub mod residency {
-        #[doc(hidden)]
-        pub mod in_draw;
-        #[allow(unused_imports)]
-        pub(crate) use crate::render::residency::in_draw::{give_back_id, take_id};
-    }
-    pub mod resources;
-    #[doc(hidden)]
-    pub mod reuse;
-    #[doc(hidden)]
+    pub use r_object_scene::render::{plastic_grain, surface_atlas};
     pub mod runs;
-    pub mod shader_dir;
-    pub mod software_turns;
-    pub mod skinning {
-        #[doc(hidden)]
-        pub mod in_draw;
-        pub use r_object_scene::render::skinning::in_scene;
-        #[allow(unused_imports)]
-        pub(crate) use crate::render::skinning::in_draw::VertexBufferPool;
-    }
-    #[doc(hidden)]
-    pub use r_object_scene::render::surface_atlas;
-    #[doc(hidden)]
-    pub mod texels;
-    pub mod texture_files {
-        #[doc(hidden)]
-        pub mod in_draw;
-        #[allow(unused_imports)]
-        pub(crate) use crate::render::gpu::Gpu;
-        #[allow(unused_imports)]
-        pub(crate) use crate::render::texels::{HEADER, layout};
-        #[allow(unused_imports)]
-        pub(crate) use crate::render::texture_files::in_draw::Source;
-    }
+    use in_draw::{inner_pool, content_key, local_snapshot_for};
+    use in_base::run_test_read_hook;
     pub mod texture_pack;
     #[doc(hidden)]
     pub use r_object_scene::render::wang_index;

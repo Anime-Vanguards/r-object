@@ -48,7 +48,6 @@ pub mod scene {
     pub mod legacy {
         pub use r_object_extract::scene::legacy::*;
     }
-    pub use r_object_extract::scene::live;
     pub mod playback {
         pub use r_object_playback::scene::playback::*;
     }
@@ -56,7 +55,6 @@ pub mod scene {
         pub use r_object_scene::scene::terrain::*;
         pub use r_object_playback::scene::terrain::live;
     }
-    pub use r_object_extract::scene::typed_delta;
     pub use r_object_playback::scene::playback::Playback;
 }
 pub use r_object_base::script;

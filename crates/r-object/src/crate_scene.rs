@@ -49,6 +49,14 @@ pub use r_object_base::par;
 pub mod quality;
 pub mod render {
     pub mod camera;
+    pub mod inputs;
+    pub mod culling;
+    pub mod content;
+    use content::{content_key_checked, names_local_file};
+    pub mod composite {
+        use crate::scene::character::Composite;
+        pub mod in_draw;
+    }
     pub mod r_interface {
         mod in_scene;
         pub use in_scene::*;
@@ -137,7 +145,7 @@ pub mod scene;
 pub use r_object_base::script;
 pub mod service {
     #[doc(hidden)]
-    pub mod in_draw;
+    pub use r_object_base::service::in_draw;
     pub use r_object_base::service::http;
     pub use r_object_base::service::in_base;
     pub use r_object_base::service::token;

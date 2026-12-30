@@ -55,7 +55,7 @@ pub mod render {
     mod camera_docs_tests;
     pub mod composite {
         #[cfg(test)]
-        pub use r_object_effects::render::composite::*;
+        pub use r_object_draw::render::composite::*;
         #[cfg(test)]
         pub use r_object_render::render::composite::in_render;
     }
@@ -81,7 +81,7 @@ pub mod render {
     pub use r_object_test_kit::render::documented_tests;
     pub mod environment {
         #[cfg(test)]
-        pub use r_object_draw::render::environment::*;
+        pub use r_object_light::render::environment::*;
     }
     #[cfg(test)]
     pub use r_object_test_kit::render::fixture_state;
@@ -92,14 +92,14 @@ pub mod render {
     mod gaps_tests;
     pub mod guis {
         #[cfg(test)]
-        pub use r_object_effects::render::guis::*;
+        pub use r_object_gui::render::guis::*;
         #[cfg(test)]
         pub use r_object_render::render::guis::in_render;
         pub use r_object_render::render::guis::in_render::FrameGuis;
     }
     pub mod kept_shadows {
         #[cfg(test)]
-        pub use r_object_effects::render::kept_shadows::*;
+        pub use r_object_render::render::kept_shadows::*;
         #[cfg(test)]
         pub use r_object_render::render::kept_shadows::in_render;
     }
@@ -146,7 +146,7 @@ pub mod render {
     mod recorded_stray_particles_tests;
     pub mod skinning {
         #[cfg(test)]
-        pub use r_object_effects::render::skinning::*;
+        pub use r_object_draw::render::skinning::*;
         #[cfg(test)]
         pub use r_object_render::render::skinning::in_render;
     }
@@ -162,7 +162,7 @@ pub mod render {
     }
     pub mod texture_files {
         #[cfg(test)]
-        pub use r_object_effects::render::texture_files::*;
+        pub use r_object_draw::render::texture_files::*;
         #[cfg(test)]
         pub use r_object_render::render::texture_files::in_render;
     }
@@ -220,7 +220,7 @@ pub mod scene {
         pub use r_object_extract::scene::legacy::*;
     }
     #[cfg(test)]
-    pub use r_object_extract::scene::live;
+    pub use r_object_live::scene::live;
     pub mod playback {
         #[cfg(test)]
         pub use r_object_playback::scene::playback::*;
@@ -235,7 +235,7 @@ pub mod scene {
         pub use r_object_playback::scene::terrain::live;
     }
     #[cfg(test)]
-    pub use r_object_extract::scene::typed_delta;
+    pub use r_object_live::scene::typed_delta;
     pub use r_object_playback::scene::playback::Playback;
 }
 #[cfg(test)]

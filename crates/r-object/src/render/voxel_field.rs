@@ -35,11 +35,8 @@ pub const ROUND: i32 = 8;
 /// How many voxels along X, Y and Z the chunks span that Roblox keeps the lights' voxels in (common.wgsl VOXEL_CHUNK).
 const CHUNK: [i32; 3] = [32, 16, 32];
 
-/// How far from the camera effects take the voxels' light (common.wgsl VOXEL_LIGHT_REACH), studs.
-pub const LIGHT_REACH: f32 = 493.0;
-
-/// How far towards the camera the corners of a particle read the voxels (`particles::in_light::carried`), studs.
-pub const PARTICLE_READ: f32 = 6.0;
+pub use r_object_scene::render::inputs::LIGHT_REACH;
+pub use r_object_scene::render::inputs::PARTICLE_READ;
 
 /// Where in the field a view's effects read (the first voxel's index and how many along each axis).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -425,18 +422,4 @@ pub fn grown(own: Option<Extent>, all: Option<Extent>) -> Option<Extent> {
 	}
 }
 
-/// The box `points` span, grown by `margin` (None without any).
-#[doc(hidden)]
-pub fn bounds(points: impl Iterator<Item = Vec3>, margin: f32) -> Option<(Vec3, Vec3)> {
-	points.fold(None, |bounds: Option<(Vec3, Vec3)>, point| Some(bounds.map_or((point, point), |(low, high)| (low.min(point), high.max(point))))).map(|(low, high)| (low - Vec3::splat(margin), high + Vec3::splat(margin)))
-}
-
-/// Two boxes' union.
-#[doc(hidden)]
-pub fn union(a: Option<(Vec3, Vec3)>, b: Option<(Vec3, Vec3)>) -> Option<(Vec3, Vec3)> {
-	match (a, b) {
-		(Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
-		(a, b) => a.or(b),
-	}
-}
-
+pub use r_object_scene::render::inputs::{bounds, union};

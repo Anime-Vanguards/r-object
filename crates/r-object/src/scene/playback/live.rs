@@ -236,17 +236,7 @@ pub struct FileOverlay {
 
 impl FileOverlay {
 	fn from_undo(undo: super::Undo, applied_doc: &Document) -> Self {
-		let mut props: HashMap<(Ref, rbx_dom_weak::Ustr), Option<Variant>, foldhash::fast::RandomState> = HashMap::default();
-		for was in undo.changes {
-			if let super::Was::Property(referent, name, old) = was {
-				props.entry((referent, name)).or_insert(old);
-			}
-		}
-		let mut file_parent: HashMap<Ref, Ref, foldhash::fast::RandomState> = HashMap::default();
-		for (referent, orig_parent) in undo.reparented {
-			file_parent.insert(referent, orig_parent);
-		}
-		let mut file_orders: HashMap<Ref, Vec<Ref>, foldhash::fast::RandomState> = undo.parent_orders.into_iter().collect();
+		let super::in_scene::Originals { props, file_parent, mut file_orders } = undo.into_originals();
 		// Any non-null target parent that received a moved-in child without losing any of its own
 		// file children is not in `undo.parent_orders`; derive its pristine file children by omitting
 		// children whose file parent is elsewhere.
@@ -503,23 +493,7 @@ impl FileView<'_> {
 	}
 }
 
-/// What [`LiveState::apply`] changed in the document drawn.
-#[derive(Default, Debug)]
-#[doc(hidden)]
-pub struct Changes {
-	/// Each property set or put back
-	#[doc(hidden)]
-	pub props: Vec<(Ref, rbx_dom_weak::Ustr)>,
-	/// Each instance put under another parent, with the one it had
-	#[doc(hidden)]
-	pub parents: Vec<(Ref, Ref)>,
-	/// Each parent whose children's order changed
-	#[doc(hidden)]
-	pub orders: Vec<Ref>,
-	/// The instances that came (each new subtree's top)
-	#[doc(hidden)]
-	pub came: Vec<Ref>,
-}
+pub use super::in_scene::Changes;
 
 /// File poses and overrides parallel to [`Movers::list`].
 #[derive(Clone, Copy)]
