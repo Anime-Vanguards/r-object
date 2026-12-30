@@ -381,6 +381,10 @@ impl<'d> Paths<'d> {
 		self.cache.into_inner()
 	}
 
+	fn known(&self, path: &str) -> bool {
+		super::load::trim_path(path).is_empty() || self.cache.borrow().found.contains_key(path)
+	}
+
 	/// What `path` names, as [`resolve`] finds it.
 	fn get(&self, path: &str) -> Result<Vec<Ref>> {
 		if let Some(found) = self.cache.borrow().found.get(path) {
@@ -3074,6 +3078,45 @@ pub struct StateTouched {
 }
 
 impl StateEvents {
+	/// All actions against one file. Parents take effect later and channels keep their indices,
+	/// so the same path and class switch the same channels, in the same order, every time.
+	fn from_actions(actions: &[Action], document: &Document, paths: &Paths<'_>, grid: &[f32]) -> Result<Self> {
+		let mut state = Self::default();
+		let mut switches = std::collections::HashMap::<_, Vec<usize>>::new();
+		let mut saved = 0;
+		for (index, action) in actions.iter().enumerate() {
+			state.unread.reading(Some(index));
+			if let Some(enabled) = action.enabled && action.set.is_empty() && action.parent.is_none() {
+				let key = (action.target.as_str(), action.class.as_deref());
+				if let Some(channels) = switches.get(&key) {
+					let at = quantize(grid, action.at);
+					for &channel in channels {
+						state.switch(channel, at, enabled);
+					}
+					continue;
+				}
+				// Collect on repeat visits only. Once the lists hold as many indices as
+				// there are channels, reuse them without collecting more overlapping paths.
+				if saved < state.channels.len() && paths.known(&action.target) {
+					let mut touched = StateTouched::default();
+					state.add(action, document, paths, grid, None, Some(&mut touched))?;
+					if !touched.channels.is_empty() {
+						saved += touched.channels.len();
+						switches.insert(key, touched.channels);
+					}
+					continue;
+				}
+			}
+			state.add(action, document, paths, grid, None, None)?;
+		}
+		state.unread.reading(None);
+		Ok(state)
+	}
+
+	fn switch(&mut self, index: usize, at: f32, enabled: bool) {
+		self.channels[index].events.push((at, Event::Set(serde_json::Value::Bool(enabled), None)));
+	}
+
 	/// The channel of a property of an instance, made when there is none.
 	fn channel(&mut self, document: &Document, referent: Ref, property: &str) -> usize {
 		let instance = document.dom.get_by_ref(referent);
@@ -3196,7 +3239,7 @@ impl StateEvents {
 				for &referent in reached(document, target, reach).iter() {
 					if document.dom.get_by_ref(referent).is_some_and(|instance| switches(action, instance, referent, &targets)) {
 						let index = self.channel(document, referent, "Enabled");
-						self.channels[index].events.push((at, Event::Set(serde_json::Value::Bool(enabled), None)));
+						self.switch(index, at, enabled);
 						if let Some(touched) = touched.as_deref_mut() {
 							touched.channels.push(index);
 						}
@@ -4737,12 +4780,7 @@ impl Playback {
 		}
 		// every property set, switched or tweened, and every instance parented elsewhere, their events
 		// in time order (an action's before a tween's at the same time)
-		let mut state = StateEvents::default();
-		for (index, action) in self.actions.iter().enumerate() {
-			state.unread.reading(Some(index));
-			state.add(action, document, paths, &grid, None, None)?;
-		}
-		state.unread.reading(None);
+		let mut state = StateEvents::from_actions(&self.actions, document, paths, &grid)?;
 		let tweens: Vec<std::sync::Arc<Tween>> = self.tweens.iter().cloned().map(std::sync::Arc::new).collect();
 		for tween in &tweens {
 			if tween.keys.is_empty() && tween.to.is_none() {
@@ -7437,6 +7475,111 @@ pub mod spec {
 	}
 }
 
+
+#[cfg(test)]
+mod switch_tests {
+	use super::*;
+	use rbx_dom_weak::{InstanceBuilder, WeakDom};
+	use serde_json::json;
+
+	fn one_at_a_time(actions: &[Action], document: &Document, grid: &[f32]) -> Result<StateEvents> {
+		let paths = Paths::new(document);
+		let mut state = StateEvents::default();
+		for (index, action) in actions.iter().enumerate() {
+			state.unread.reading(Some(index));
+			state.add(action, document, &paths, grid, None, None)?;
+		}
+		state.unread.reading(None);
+		Ok(state)
+	}
+
+	fn set((at, event): &(f32, Event)) -> (u32, &serde_json::Value, Option<Facet>) {
+		match event {
+			Event::Set(value, facet) => (at.to_bits(), value, *facet),
+			Event::Tween(_) => panic!("a tween before tweens were read"),
+		}
+	}
+
+	/// Compare before sorting or taking the last value at a time, so that even a repeated write counts.
+	#[test]
+	fn repeated_switches_keep_every_write_in_order() {
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let rack = dom.insert(dom.root_ref(), InstanceBuilder::new("Model").with_name("Rack"));
+		let post = || InstanceBuilder::new("TrussPart").with_name("Post")
+			.with_child(InstanceBuilder::new("Fire").with_property("Enabled", false))
+			.with_child(InstanceBuilder::new("Smoke"));
+		let first = dom.insert(rack, post());
+		dom.insert(rack, post());
+		let mut document = Document::new(dom);
+		// The empty target reaches the first post's effects twice, once through the rack.
+		document.roots.push(first);
+		let grid = [0.0, 0.25, 1.0];
+		let together = |actions: &[Action]| StateEvents::from_actions(actions, &document, &Paths::new(&document), &grid);
+		let mut actions: Vec<Action> = serde_json::from_value(json!([
+			{"at":0.9, "target":"", "enabled":false},
+			{"at":0.9, "target":"", "enabled":false},
+			{"at":0.250009, "target":"", "enabled":true},
+			{"at":0.250011, "target":"", "enabled":false},
+			{"target":"Rack.Post", "enabled":false},
+			{"target":"Rack.Post", "class":"Fire", "enabled":true},
+			{"target":"Rack.Post", "class":"Beam", "enabled":true},
+			{"target":"Rack.Post", "class":"Beam", "enabled":false},
+			{"target":"Rack.Post", "enabled":false, "parent":""},
+			{"target":"Rack.Post", "enabled":true, "set":{"Position":[1,2,3], "Style":{"add":"bad"}}},
+			{"target":"Rack", "enabled":false},
+			{"target":"Rack", "enabled":true, "set":{"PrimaryPart":"Rack.Post"}},
+			{"at":0.2, "target":"Rack.*.Fire", "enabled":false},
+			{"at":0.2, "target":"Rack.*.Fire", "enabled":true, "set":{"Enabled":false}},
+			{"at":0.21, "target":"Rack.Post", "class":"Fire", "enabled":false},
+			{"at":0.25, "target":"Rack.Post", "enabled":true, "timeScale":0.5}
+		])).unwrap();
+		// Revisit the same paths after channels have been added to the state.
+		for _ in 0..5 {
+			actions.extend_from_within(..);
+		}
+		// Start with the overlapping roots, a class filter or a wildcard so each can be reused
+		// before the saved lists have filled up.
+		for first in ["", "Rack.Post", "Rack.*.Fire"] {
+			let start = actions.iter().position(|a| a.target == first).unwrap();
+			actions.rotate_left(start);
+			let mut expected = one_at_a_time(&actions, &document, &grid).unwrap();
+			let mut actual = together(&actions).unwrap();
+			assert!(!expected.refs.is_empty() && !expected.parents.is_empty());
+			assert_eq!(actual.known, expected.known);
+			assert_eq!(actual.parents, expected.parents);
+			assert_eq!(actual.parent_by_ref, expected.parent_by_ref);
+			assert_eq!(actual.refs, expected.refs);
+			assert_eq!(actual.ref_by_key, expected.ref_by_key);
+			assert_eq!(actual.channels.len(), expected.channels.len());
+			for (a, b) in actual.channels.iter().zip(&expected.channels) {
+				assert_eq!((a.referent, a.property, a.alias, a.integer_id, a.brick_color, &a.initial), (b.referent, b.property, b.alias, b.integer_id, b.brick_color, &b.initial));
+				assert_eq!(a.events.len(), b.events.len());
+				for (i, (left, right)) in a.events.iter().zip(&b.events).enumerate() {
+					assert_eq!(set(left), set(right), "{:?}.{}, event {i}", a.referent, a.property);
+				}
+				assert!(a.keyframes.is_empty() && a.sorted_keyframes.is_empty() && a.states.is_empty() && a.done == 0 && !a.tweens);
+			}
+			expected.unread.settle();
+			actual.unread.settle();
+			assert!(!expected.unread.lines().is_empty());
+			assert_eq!(actual.unread.lines(), expected.unread.lines());
+			let kept: Vec<_> = actions.iter().enumerate().map(|(i, a)| (!a.set.contains_key("Style")).then_some(i)).collect();
+			actual.unread.forgot(&kept);
+			assert!(actual.unread.lines().is_empty());
+		}
+
+		for bad in [
+			json!({"target":"Rack.Missing", "enabled":true}),
+			json!({"target":"Rack", "enabled":true, "parent":"Rack.Post"}),
+			json!({"target":"Rack.Post", "enabled":true, "set":{"Position":2}}),
+		] {
+			actions.push(serde_json::from_value(bad).unwrap());
+			let error = one_at_a_time(&actions, &document, &grid).err().unwrap();
+			assert_eq!(format!("{:#}", together(&actions).err().unwrap()), format!("{error:#}"));
+			actions.pop();
+		}
+	}
+}
 
 #[cfg(test)]
 mod skewed_cframes {
