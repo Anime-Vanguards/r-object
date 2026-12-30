@@ -239,3 +239,6 @@ pub const SUN_SHADOWS: SunShadowQuality<'static> = SunShadowQuality {
 	squares: &[SUN_SQUARE, SUN_SQUARE, 1.0, 1.0],
 	reach: 587.5,
 };
+
+#[doc(hidden)]
+pub use super::texels::normal_mips;

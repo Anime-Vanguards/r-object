@@ -301,7 +301,7 @@ pub fn uploaded_bytes(image: &r_object_image::Image, bc: bool) -> u64 {
 	(0..image.levels.len()).map(|level| texels(level) * 4).sum()
 }
 
-pub use r_object_scene::render::texels::normal_mips;
+pub use super::in_scene::normal_mips;
 /// [`normal_mips`] of `image`'s first level, then `format` of it (BC5 or a material's BC3; a size of whole blocks, not DXT5nm)
 /// as [`r_object_image::encode_bc5`] makes it, bit for bit, made a row at a time ([`NormalChain`]): neither
 /// the levels nor the unit normals of the first one (a 4096² map's 256 MB of floats) are held whole.

@@ -166,7 +166,7 @@ fn texture_inputs(here: &Path, root: &Path) {
 	let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
 	let packages = lock_packages(&read(&lock_file));
 	let image_crates = closure(&packages, "r-object-image", &dependency_names(&read(&image_manifest)));
-	let making = ["src/render/texels.rs", "src/render/texels/in_render.rs"];
+	let making = ["src/render/texels.rs", "src/render/texels/in_scene.rs", "src/render/texels/in_render.rs"];
 	// tests/texture_code.rs reads the listed files itself. Only effects needs the two hashes.
 	if here == root {
 		rerun(here, &image_manifest);
