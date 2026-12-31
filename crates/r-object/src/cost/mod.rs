@@ -1114,7 +1114,7 @@ enum GuiTexture {
 	/// A UIStroke round a frame with an arc in a corner: only one of the same edges shares its draw.
 	Ring(String),
 	/// A gradient's UIStroke, a CanvasGroup's or a ViewportFrame's draw: it joins no other.
-	Own(usize),
+	Own,
 	/// Where a draw ends whatever follows: round a gradient's object, and on a screen round a clipping frame's content.
 	Break,
 }
@@ -1139,7 +1139,7 @@ impl GuiTexture {
 			GuiTexture::Plain | GuiTexture::Break => QuadKind::Plain,
 			GuiTexture::Image(_) | GuiTexture::ScrollBar(_) => QuadKind::Picture,
 			GuiTexture::Glyphs | GuiTexture::LargeGlyphs | GuiTexture::LargeOutlines => QuadKind::Letters,
-			GuiTexture::Ring(_) | GuiTexture::Own(_) => QuadKind::Own,
+			GuiTexture::Ring(_) | GuiTexture::Own => QuadKind::Own,
 			GuiTexture::Shadow => QuadKind::Shadow,
 			GuiTexture::Rounded(of, _) => of.kind(),
 		}
@@ -1148,8 +1148,7 @@ impl GuiTexture {
 	/// What makes a draw's look, by which one after another of the same costs little: what joins no other draw looks alike all the same, and so do
 	/// UIStrokes round frames of any size.
 	fn look(&self) -> &GuiTexture {
-		static OWN: GuiTexture = GuiTexture::Own(0);
-		if matches!(self, GuiTexture::Ring(_) | GuiTexture::Own(_)) { &OWN } else { self }
+		if matches!(self, GuiTexture::Ring(_)) { &GuiTexture::Own } else { self }
 	}
 }
 
@@ -1272,7 +1271,7 @@ fn texture_runs(quads: impl Iterator<Item = (usize, (i32, GuiTexture, Quads))>) 
 		}
 		held += texture.corners(count.all);
 		match runs.last_mut() {
-			Some((_, last, total)) if !broken && *last == texture => *total += count,
+			Some((_, last, total)) if !broken && texture != GuiTexture::Own && *last == texture => *total += count,
 			_ => runs.push((root, texture, count)),
 		}
 		broken = false;
@@ -1309,10 +1308,10 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 				let (z, reach) = (props::i32(object, "ZIndex", 1), place.reach(turned));
 				let content = texture_runs(quads.split_off(first).into_iter().map(|quad| (0, quad)));
 				for (_, _, quad_count) in content {
-					quads.push((z, GuiTexture::Own(quads.len()), quad_count));
+					quads.push((z, GuiTexture::Own, quad_count));
 				}
 				let layer = Quads::of(1, corner(document, object).is_none() && softened(turned), reach);
-				quads.push((z, GuiTexture::Own(quads.len()), layer.covering(place.covered(reach))));
+				quads.push((z, GuiTexture::Own, layer.covering(place.covered(reach))));
 				gui_strokes(document, object, false, z, &place, reach, quads);
 			}
 			GuiStep::End { before, z } => end_apart(quads, before, z),
@@ -1419,14 +1418,14 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 			// rounded, each part draws by itself (client 0.751: nine draws of two triangles)
 			parts if corner.is_some() => {
 				for _ in 0..parts {
-					quads.push((z, GuiTexture::Own(quads.len()), Quads::of(1, soft, reach).covering(pixels / f64::from(parts))));
+					quads.push((z, GuiTexture::Own, Quads::of(1, soft, reach).covering(pixels / f64::from(parts))));
 				}
 			}
 			parts => quads.push((z, GuiTexture::Image(image), Quads::of(parts, soft, reach).covering(pixels))),
 		}
 	}
 	if screen && class == "ViewportFrame" && !roomless && props::f32(object, "ImageTransparency", 0.0) < 1.0 {
-		quads.push((z, GuiTexture::Own(quads.len()), Quads { viewports: 1, pixels, ..Quads::of(1, soft, reach) }));
+		quads.push((z, GuiTexture::Own, Quads { viewports: 1, pixels, ..Quads::of(1, soft, reach) }));
 	}
 	let text_object = matches!(class, "TextLabel" | "TextButton" | "TextBox");
 	if text_object {
@@ -1443,7 +1442,7 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 		let pixels = if screen { place.letter_pixels(document, object, reach) } else { 0.0 };
 		if apart && outline > 0 {
 			let quads_drawn = Quads::of(outline, false, reach).covering(pixels * f64::from(outline));
-			quads.push((z, if shaded { GuiTexture::Own(quads.len()) } else { GuiTexture::LargeOutlines }, quads_drawn));
+			quads.push((z, if shaded { GuiTexture::Own } else { GuiTexture::LargeOutlines }, quads_drawn));
 		}
 		let copies = text_copies(object);
 		let glyphs = shown * copies + if apart { 0 } else { outline };
@@ -1623,7 +1622,7 @@ fn gui_strokes(document: &Document, object: &rbx_dom_weak::Instance, text_object
 		for run in radii.map(|radius| stroke_corner(radius, edges, join)).chunk_by(|a, b| a == b) {
 			let (edge, arc) = run[0];
 			let texture = if shaded {
-				GuiTexture::Own(quads.len())
+				GuiTexture::Own
 			} else if edge == [0.0; 2] {
 				GuiTexture::Plain
 			} else {
@@ -4673,6 +4672,16 @@ mod tests {
 			}
 		});
 		assert_eq!(two, Count { draws: 1, triangles: 4 });
+		// Each screen starts with its own render target. Equal positions in the two lists do not make them one texture.
+		for class in ["CanvasGroup", "ViewportFrame"] {
+			let targets = shown(&|model, player_gui| {
+				for order in [5, 0] {
+					let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui").with_property("DisplayOrder", order));
+					model.child(gui, InstanceBuilder::new(class).with_property("BackgroundTransparency", 1.0f32).with_property("Size", sized(60, 40)));
+				}
+			});
+			assert_eq!(targets, Count { draws: 2, triangles: 4 }, "{class}");
+		}
 		// text with a contextual UIStroke: the glyphs twice in one draw, however many strokes
 		let stroked = shown(&|model: &mut ModelBuilder, player_gui: Ref| {
 			let gui = model.child(player_gui, InstanceBuilder::new("ScreenGui"));

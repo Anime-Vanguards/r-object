@@ -225,9 +225,8 @@ impl<'a> Area<'a> {
 
 	/// Whether Roblox draws an object that stands here.
 	pub(super) fn drawn(&self) -> bool {
-		self.spans.iter().zip(self.clip).all(|(span, (from, to))| match span {
-			Some((start, length)) => *start < to - IN && start + length > from + IN,
-			None => from <= to,
+		self.spans.iter().zip(self.clip).all(|(span, (from, to))| {
+			from < to && span.is_none_or(|(start, length)| start < to - IN && start + length > from + IN)
 		})
 	}
 
@@ -503,6 +502,10 @@ mod tests {
 		assert!(!shows((0, -40), true, (0, 30)), "the holder clips it");
 		assert!(shows((100, 10), false, (-50, 0)));
 		assert!(!shows((100, 10), true, (-50, 0)));
+		// The child spans the edge of both the holder and the canvas, but their intersection is empty.
+		assert!(!shows((0, -30), true, (0, 20)));
+		assert!(!shows((0, -35), true, (0, 25)));
+		assert!(shows((0, -29), true, (0, 19)));
 	}
 
 	/// A row of icons over an enemy's bar, as games lay it out: a scaled bar, a scrolling row above it aligned to the right.
