@@ -156,5 +156,70 @@ class RecentFrameTests(unittest.TestCase):
 			predict(self.request, dict(self.control, measuredMs=1))
 
 
+class SceneCountTests(unittest.TestCase):
+	def setUp(self):
+		self.request = dict(metric="recentCounts", frame=7, profile="desktop", session="one",
+			stream="main", inventory="full", rawCounts=[10, 200, 1, 0], start=100)
+		self.history = [dict(frame=i, stream="main") for i in range(7)]
+		for i, row in enumerate(self.history[:5]):
+			# The latest errors have shrunk, changed sign, stayed large or appeared from zero.
+			row.update(rawCounts=[10, 200, 8, 0], measuredCounts=[13, 190, 5, 6] if i < 4 else [11, 202, 3, 10])
+		self.control = dict(profile="desktop", session="one", inventory="full", history=self.history, available=99)
+
+	def test_offsets_are_limited_by_the_latest_error_and_predictions_are_nonnegative(self):
+		result = predict(self.request, self.control)
+		self.assertIsNone(result["fallback"])
+		self.assertEqual(result["offsetCounts"], [1, 0, -3, 6])
+		self.assertEqual(result["forecastCounts"], [11, 200, 0, 6])
+		self.assertEqual(result["rawCounts"], [10, 200, 1, 0])
+		self.assertEqual(result["samples"], 5)
+		self.assertNotIn("forecastMs", result)
+		self.assertTrue(all(type(x) is int for x in result["forecastCounts"]))
+
+	def test_each_error_is_paired_and_the_result_survives_reusing_the_request(self):
+		for i, error in enumerate([8, 1, 4, 3, 5]):
+			self.history[i]["rawCounts"][0] = 100 - 10 * i
+			self.history[i]["measuredCounts"][0] = 100 - 10 * i + error
+		result = predict(self.request, self.control)
+		fallback = predict(self.request, None)
+		self.request["rawCounts"][0] = 300
+		self.assertEqual(result["offsetCounts"][0], 4)
+		self.assertEqual(result["forecastCounts"][0], 14)
+		self.assertEqual(result["rawCounts"][0], 10)
+		self.assertEqual(fallback["rawCounts"][0], 10)
+		self.assertEqual(fallback["forecastCounts"][0], 10)
+
+	def test_zero_counts_are_observations(self):
+		self.history[4]["measuredCounts"] = [10, 190, 8, 0]
+		self.assertEqual(predict(self.request, self.control)["forecastCounts"], [10, 190, 1, 0])
+
+	def test_ineligible_controls_leave_raw_counts_visible(self):
+		for control in (None, dict(self.control, inventory=None), dict(self.control, inventory="partial"),
+						dict(self.control, available=100), dict(self.control, session="two"),
+						dict(self.control, history=self.history[1:]), dict(self.control, profile="other")):
+			with self.subTest(control=control):
+				result = predict(self.request, control)
+				self.assertTrue(result["fallback"])
+				self.assertEqual(result["rawCounts"], result["forecastCounts"])
+		for i, change in [(1, dict(frame=2)), (4, dict(stream="other")), (6, dict(stream="panel"))]:
+			rows = self.history.copy()
+			rows[i] = dict(rows[i], **change)
+			self.assertTrue(predict(self.request, dict(self.control, history=rows))["fallback"])
+
+	def test_no_future_or_non_integer_counts(self):
+		for bad in ([1, 0, 0], [1, -1, 1, 1], [1, 2, 1.0, 0], [False, 1, 2, 3], None):
+			with self.subTest(counts=bad), self.assertRaises(ValueError):
+				predict(dict(self.request, rawCounts=bad), self.control)
+			with self.subTest(counts=bad), self.assertRaises(ValueError):
+				rows = self.history.copy()
+				rows[4] = dict(rows[4], measuredCounts=bad)
+				predict(self.request, dict(self.control, history=rows))
+		with self.assertRaises(ValueError):
+			predict(dict(self.request, measuredCounts=[1] * 4), self.control)
+		self.history[5]["measuredCounts"] = [1] * 4
+		with self.assertRaises(ValueError):
+			predict(self.request, self.control)
+
+
 if __name__ == "__main__":
 	unittest.main()

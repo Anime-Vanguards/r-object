@@ -213,6 +213,61 @@ updates later. This replay assumed all five readings were available
 by the previous frame. This leaves one update for processing. The
 recordings cannot establish that the estimates arrived in time.
 
+### Forecast scene counts
+
+Use `recentCounts` during continuous desktop replay when you can confirm
+which content loaded before playback. The four values are scene draw
+calls, scene triangles, shadow draw calls and shadow triangles, in that
+order. Use nonnegative integers, including real zeros. Make a separate
+request for timing.
+
+```json
+{"metric":"recentCounts","profile":"desktop-1","session":"b","start":1000,
+ "stream":"main","frame":10,"inventory":"full","rawCounts":[10,200,1,0]}
+```
+
+In the request, identify the asset inventory used for the simulation.
+In the control, give the inventory actually confirmed before the request.
+The caller must compare the loaded meshes, failed requests, late fields,
+exclusions and muted targets. Use the same label only if they match.
+The tool trusts the labels and the availability time. Use `null` for
+an unknown control inventory or for the whole control when running
+without earlier measurements.
+
+```json
+{"profile":"desktop-1","session":"b","available":999,"inventory":"full","history":[
+ {"frame":3,"stream":"main","rawCounts":[10,200,8,0],"measuredCounts":[13,190,5,6]},
+ {"frame":4,"stream":"main","rawCounts":[10,200,8,0],"measuredCounts":[13,190,5,6]},
+ {"frame":5,"stream":"main","rawCounts":[10,200,8,0],"measuredCounts":[13,190,5,6]},
+ {"frame":6,"stream":"main","rawCounts":[10,200,8,0],"measuredCounts":[13,190,5,6]},
+ {"frame":7,"stream":"main","rawCounts":[10,200,8,0],"measuredCounts":[11,202,3,10]},
+ {"frame":8,"stream":"main"},
+ {"frame":9,"stream":"main"}]}
+```
+
+Start a new stream after a seek or restart and whenever the camera,
+overlay state or loaded content changes.
+Pair each public reading with its original simulated frame, accounting
+for the delay in the counter. Record when the whole history became
+available. Use the same clock for `available` and `start`. Late readings,
+gaps, stream changes and unknown or mismatched inventories keep the
+original counts.
+
+For each counter, take the median of the five measured minus simulated
+differences. Limit that correction to the interval between zero and the
+most recent difference. The example has `offsetCounts` of [1, 0, -3, 6].
+Adding them and flooring at zero gives `forecastCounts` of [11, 200, 0, 6].
+The response keeps `rawCounts` for comparison. An estimated shadow count
+does not change how much the renderer charges for shadows.
+
+In two desktop recordings of one camera path with a held field of view,
+all four counts were within 5% on 2,177 of 2,624 frames before correction
+and 2,380 afterward. There were 247 gains and 44 losses. Scene triangles
+lost eight matches overall and shadow draws lost eight. These results
+used counters read two updates after each command, with the estimates
+fixed inside the client before applying the next command. They do not
+establish that a separate process can deliver its forecasts in time.
+
 ## Cost attribution
 
 Every unit of work in each view is billed back to the instance responsible (`attribute.rs`):
