@@ -1178,15 +1178,23 @@
 		}
 	}
 
+	/// Decides "particle-quad" (studio-automation automation/particles/particle-quad/20261231T163820).
+	/// In both Studio 0.751.0.7511587 client runs the centres were 12 studs (480 pixels) apart.
+	/// The opaque squares spanned 160 and 320 pixels on each axis at Size 2 and 4 respectively.
 	#[test]
 	fn quads_span_twice_the_size() {
-		let emitter = ParticleEmitter { size_keys: vec![(0.0, 4.0, 0.0), (1.0, 4.0, 0.0)], bursts: vec![(0.0, 1)], ..emitter() };
 		let camera = super::super::camera::CameraSpec::LookAt { eye: [0.0, 0.0, -40.0], target: [0.0, 0.0, 0.0], fov: 20.0 }.place(None, 100, 100);
-		let mut vertices = Vec::new();
-		quads(&emitter, &simulate(&emitter), &camera, 1.0, None, &mut vertices);
-		let xs: Vec<f32> = vertices.iter().map(|vertex| vertex.position[0]).collect();
-		let width = xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
-		assert!((width - 8.0).abs() < 1e-4, "{width}");
+		for (size, side) in [(2.0, 4.0), (4.0, 8.0)] {
+			let emitter = ParticleEmitter { size_keys: vec![(0.0, size, 0.0), (1.0, size, 0.0)], bursts: vec![(0.0, 1)], ..emitter() };
+			let mut vertices = Vec::new();
+			quads(&emitter, &simulate(&emitter), &camera, 1.0, None, &mut vertices);
+			assert_eq!(vertices.len(), 6);
+			for axis in 0..2 {
+				let coords = vertices.iter().map(|vertex| vertex.position[axis]);
+				let span = coords.clone().fold(f32::MIN, f32::max) - coords.fold(f32::MAX, f32::min);
+				assert!((span - side).abs() < 1e-4, "Size {size}, axis {axis}: {span} studs");
+			}
+		}
 	}
 
 	/// ZOffset, positive or negative, leaves a particle's quad where it is, the same size on screen, and hands the
