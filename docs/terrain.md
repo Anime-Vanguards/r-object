@@ -6,8 +6,13 @@ Where the documentation leaves a detail open, the choice below is our own and is
 
 ## Where the voxels come from
 
-- A place file keeps its terrain in `Terrain.SmoothGrid`. That format is not documented, so r-object does not read it: the
-  scene names the terrain as not drawn.
+- Binary and XML places store cells in `Terrain.SmoothGrid`. r-object reads the format starting with bytes 1 and 5,
+  using the same material slots and occupancy bytes as r-engine's recordings. A recorded `RVoxels` snapshot replaces
+  the entire saved grid, including when a script clears the terrain.
+- As in r-engine, a saved cell with both ground and water keeps only the ground. Saved custom slot assignments
+  are not read, so slots 23 to 63 draw in the unset colour. Cells outside the renderer's 32,000-cell extent on
+  any axis are omitted. An empty grid draws nothing. An unsupported header, damaged grid or more than 32,768 filled
+  chunks (16 cells per side, counting repeated blocks again) skips the whole grid with a warning.
 - A recording written by r-engine's recorder (a `.luau` script, `r-interface play --session`) carries a `Terrain` at the top of
   `scene.rbxm` with the Terrain's look (Decoration, GrassLength, MaterialColors, WaterColor, WaterReflectance, WaterTransparency,
   WaterWaveSize, WaterWaveSpeed), the Workspace's `GlobalWind`, and the voxels in `RVoxels`. Later changes are playback actions

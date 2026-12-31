@@ -49,16 +49,95 @@ fn water_shows_the_floor() {
 	assert!(water.iter().all(|(p, _)| p.y > 4.0 - 1e-3 || p.y < 0.0 || !inside(p.x) || !inside(p.z)), "water drawn on the floor");
 }
 
-/// A place file's terrain keeps its voxels in SmoothGrid, which is not read: the scene says so instead of drawing nothing quietly.
+/// A block one step west of the origin. Four rows of Grass, then Rock and a pool.
+fn saved_place() -> Document {
+	let mut grid = vec![1, 5];
+	grid.extend([255, 0, 0].repeat(4));
+	grid.extend([128 | 2, 127, 128 | 64 | 8, 170, 63, 128 | 1, 63]);
+	grid.extend([128, 255].repeat(127));
+	let xml = format!(r#"<roblox version="4"><Item class="Workspace"><Item class="Terrain"><Properties>
+		<BinaryString name="SmoothGrid">{}</BinaryString><bool name="Decoration">true</bool>
+		</Properties></Item></Item><Item class="MaterialService"><Properties>
+		<bool name="Use2022Materials">true</bool></Properties></Item></roblox>"#, base64(&grid));
+	crate::scene::load::read_bytes(xml.as_bytes()).unwrap()
+}
+
+/// Compare every part, including its mesh and materials, apart from the two files' instance IDs.
+fn same_draw(scene: &Scene, expected: &Scene) {
+	assert_eq!(scene.parts.len(), expected.parts.len());
+	for (actual, wanted) in scene.parts.iter().zip(&expected.parts) {
+		let mut part = Part::clone(actual);
+		part.referent = wanted.referent;
+		assert!(part == **wanted, "{}", part.path);
+	}
+}
+
 #[test]
-fn smooth_grid_terrain_is_named_as_not_drawn() {
-	let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
-	let root = dom.root_ref();
-	let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
-	dom.insert(workspace, InstanceBuilder::new("Terrain").with_name("Terrain").with_property(SMOOTH_GRID, Variant::BinaryString(vec![1, 5, 0, 9].into())));
-	let scene = extract(&Document::new(dom));
-	assert!(scene.warnings.iter().any(|warning| warning.contains("SmoothGrid")), "{:?}", scene.warnings);
-	assert!(scene.parts.is_empty());
+fn smooth_grid_draws_the_same_surfaces_water_and_grass_as_a_recording() {
+	let mut voxels = Voxels::default();
+	fill(&mut voxels, IVec3::new(-32, 0, 0), IVec3::new(-1, 0, 3), full(GRASS));
+	fill(&mut voxels, IVec3::new(-32, 0, 4), IVec3::new(-1, 0, 5), Cell { slot: ROCK, solid: 170, liquid: 0 });
+	fill(&mut voxels, IVec3::new(-32, 0, 6), IVec3::new(-1, 0, 7), full(WATER_SLOT));
+	let mut recorded = drawn(&voxels, vec![("Decoration", true.into())]);
+	let xml = saved_place();
+	let mut bytes = Vec::new();
+	rbx_binary::to_writer(&mut bytes, &xml.dom, xml.dom.root().children()).unwrap();
+	let binary = crate::scene::load::read_bytes(&bytes).unwrap();
+	for document in [&xml, &binary] {
+		let mut scene = extract(document);
+		assert!(scene.terrain.is_some(), "{:?}", scene.warnings);
+		assert!(!scene.warnings.iter().any(|message| message.contains(SMOOTH_GRID)));
+		for time in [0.0, 0.75] {
+			advance(&mut scene, time);
+			advance(&mut recorded, time);
+			for suffix in ["Terrain", WATER_SUFFIX, GRASS_SUFFIX] {
+				assert!(terrain_parts(&scene, suffix).next().is_some(), "{suffix}");
+			}
+			same_draw(&scene, &recorded);
+		}
+	}
+}
+
+#[test]
+fn playback_replaces_and_clears_the_saved_grid() {
+	let mut document = saved_place();
+	let before = extract(&document);
+	assert!(!before.parts.is_empty());
+	for voxels in [meadow(ROCK), Voxels::default()] {
+		let json = serde_json::json!({"time": 1.0, "actions": [{"at": 0.5, "target": "Workspace.Terrain", "set": {"RVoxels": base64(&voxels.encode())}}]});
+		let playback: crate::scene::playback::Playback = serde_json::from_value(json).unwrap();
+		let resolved = playback.resolve(&document).unwrap();
+		let undo = resolved.apply_state(&mut document).unwrap();
+		let mut scene = extract(&document);
+		resolved.apply_history(&document, &mut scene);
+		undo.restore(&mut document);
+		same_draw(&scene, &drawn(&voxels, vec![("Decoration", true.into())]));
+		same_draw(&extract(&document), &before);
+	}
+}
+
+#[test]
+fn smooth_grid_empty_is_quiet_and_broken_is_named_as_not_drawn() {
+	let air = [vec![1, 5], vec![0; 12], [128, 255].repeat(128)].concat();
+	for (bytes, broken) in [
+		(None, false),
+		(Some(vec![]), false),
+		(Some(vec![1, 5]), false),
+		(Some(air), false),
+		(Some(vec![1, 6]), true),
+		(Some(vec![1, 5, 0, 9]), true),
+	] {
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let workspace = dom.insert(dom.root_ref(), InstanceBuilder::new("Workspace"));
+		let mut terrain = InstanceBuilder::new("Terrain");
+		if let Some(bytes) = bytes {
+			terrain = terrain.with_property(SMOOTH_GRID, Variant::BinaryString(bytes.into()));
+		}
+		dom.insert(workspace, terrain);
+		let scene = extract(&Document::new(dom));
+		assert_eq!(scene.warnings.iter().any(|warning| warning.contains("SmoothGrid")), broken, "{:?}", scene.warnings);
+		assert!(scene.terrain.is_none() && scene.parts.is_empty());
+	}
 }
 
 /// A recording has no Workspace: its Terrain sits at the top of the scene, the wind on it.

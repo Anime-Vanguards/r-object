@@ -143,5 +143,5 @@ Both commands accept `--json`.
 
 ## Not rendered
 
-- **Terrain saved in a place file** uses the undocumented `SmoothGrid` format. r-object skips those voxels and reports a warning. [Terrain built by scripts or supplied as recorded voxels](terrain.md) renders with water and grass. `Terrain.Clouds` render independently.
+- **[Terrain saved in a place file](terrain.md)** renders with the same surfaces, water and grass as recorded voxels. If r-object cannot read the saved `SmoothGrid`, it reports a warning and skips the grid. `Terrain.Clouds` render independently.
 - **Layered clothing:** `WrapLayer` and `WrapTarget` meshes render as their authored mesh rather than deformed onto the character body, so an item can hide inside the body or stand off it. `summary.json`'s `warnings` says so in one line, naming the first item and counting the rest; the rest of the character draws as usual.

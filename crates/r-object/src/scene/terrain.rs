@@ -17,8 +17,7 @@
 //! (parts/materials, its 2022 maps) in its tint, 8 studs a tile as on a part. Grass is measured at the shortest and the longest GrassLength ([`grown`]); where each blade stands, how it
 //! sways and what lies between the two lengths are ours.
 //!
-//! The voxels: a Terrain in a place file keeps them in `SmoothGrid`, whose format is not documented and not read here (the
-//! scene says so). r-engine's recorder writes them in the [`VOXELS`] property instead, a format of our own ([`Voxels::encode`]).
+//! A place keeps its cells in `SmoothGrid` ([`saved`]). A recording supplies [`VOXELS`] instead, including edits made by scripts.
 
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
@@ -42,11 +41,12 @@ mod layers;
 
 #[doc(hidden)]
 pub mod old_materials;
+mod saved;
 mod surface;
 
 /// The Terrain property r-engine's recorder writes the voxels to (BinaryString, [`Voxels::encode`])
 pub const VOXELS: &str = "RVoxels";
-/// The Terrain property a place file keeps its voxels in (format not documented, not read)
+/// The Terrain property a place file keeps its voxels in
 pub const SMOOTH_GRID: &str = "SmoothGrid";
 const MAGIC: &[u8; 4] = b"RTV1";
 /// Cells per side of a chunk: one drawn part per chunk and kind
@@ -520,14 +520,21 @@ pub fn add(document: &Document, scene: &mut Scene) {
 	scene.terrain = None;
 	let Some(referent) = find(document) else { return };
 	let Some(instance) = document.dom.get_by_ref(referent) else { return };
-	let path = document.path_of(referent);
-	let Some(bytes) = recorded_bytes(instance) else {
-		if props::binary(instance, SMOOTH_GRID).is_some() {
-			scene.warnings.push(format!("{path}: its voxels are saved in SmoothGrid, a format whose layout is not documented: the terrain is not drawn"));
+	// A snapshot replaces the whole grid, even when a script cleared every cell.
+	let (bytes, decoded) = if let Some(bytes) = recorded_bytes(instance) {
+		let decoded = Voxels::decode(&bytes);
+		(bytes, decoded)
+	} else if let Some(bytes) = props::binary(instance, SMOOTH_GRID) {
+		let decoded = saved::decode(&bytes);
+		if matches!(&decoded, Ok(voxels) if voxels.chunks.is_empty()) {
+			return;
 		}
+		(bytes, decoded)
+	} else {
 		return;
 	};
-	let voxels = match Voxels::decode(&bytes) {
+	let path = document.path_of(referent);
+	let voxels = match decoded {
 		Ok(voxels) => voxels,
 		Err(error) => {
 			scene.warnings.push(decode_warning(&path, &error));
