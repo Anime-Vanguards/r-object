@@ -272,7 +272,10 @@
 	}
 
 	fn link_vertex(scene: &crate::scene::Scene) -> Vec3 {
-		let part = named_link(scene, "Root");
+		tip_vertex(named_link(scene, "Root"))
+	}
+
+	fn tip_vertex(part: &crate::scene::Part) -> Vec3 {
 		let point = 2.0 * Vec3::Y;
 		let Some(skeleton) = &part.skeleton else { return point };
 		let source = chain(Vec::new(), Vec::new(), Vec::new());
@@ -310,6 +313,96 @@
 				assert!(std::sync::Arc::ptr_eq(still.get_or_insert_with(|| current.clone()), current));
 				undo.restore(&mut document);
 			}
+		}
+	}
+
+	#[test]
+	fn joined_mesh_parts_follow_retargeted_endpoints_on_seeks() {
+		use crate::scene::{build::cframe, extract, playback::Playback};
+		use rbx_dom_weak::{InstanceBuilder, types::{ContentId, Variant, Vector3}};
+
+		for (endpoint, explicit) in [("Part0", false), ("Part0", true), ("Part1", false)] {
+			let (mut document, joint) = workspace_links("Motor6D", Some("Folder"), false);
+			let tip = document.dom.get_by_ref(joint).unwrap().parent();
+			let root = named_link(&extract::extract(&document), "Root").referent.unwrap();
+			let folder = document.dom.get_by_ref(root).unwrap().parent();
+			if endpoint == "Part1" {
+				// Reverse the joint and leave one end unset until the first action.
+				let properties = &mut document.dom.get_by_ref_mut(joint).unwrap().properties;
+				properties.insert("Part0".into(), Variant::Ref(tip));
+				properties.remove(&rbx_dom_weak::ustr("Part1"));
+				properties.insert("C0".into(), cframe(Affine3A::from_translation(-Vec3::Y)).into());
+				properties.insert("C1".into(), cframe(Affine3A::from_translation(Vec3::Y)).into());
+			}
+			document.dom.insert(folder, InstanceBuilder::new("ObjectValue").with_property("Value", Variant::Ref(tip)));
+			let other = document.dom.insert(folder, InstanceBuilder::new("MeshPart")
+				.with_name("Other")
+				.with_property("CFrame", cframe(Affine3A::IDENTITY))
+				.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+				.with_property("MeshId", ContentId::from("rbxasset://links.mesh"))
+				.with_property("HasSkinnedMesh", true));
+			if explicit {
+				document.dom.insert(other, InstanceBuilder::new("Bone").with_name("Tip").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::new(4.0, 1.0, 0.0)))));
+			}
+			let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [
+				{"at": 1, "target": document.path_of(joint), "set": {(endpoint): document.path_of(other)}},
+				{"at": 1, "target": document.path_of(tip), "set": {"CFrame": [-1, 1, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1]}},
+				{"at": 2, "target": document.path_of(tip), "set": {"CFrame": [1, 1, 0, 0, 1, 0, -1, 0, 0, 0, 0, 1]}},
+				{"at": 3, "target": document.path_of(joint), "set": {(endpoint): document.path_of(root)}}
+			]})).unwrap();
+			let mut reuse = None;
+			let mut still = None;
+			for time in [0.0, 1.5, 2.5, 3.5, 2.25, 1.25, 0.5, 3.25] {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				assert!(resolved.touched().iter().all(|&id| id == joint || id == tip));
+				let reuse = reuse.get_or_insert_with(|| extract::RootReuse::new(&document, &resolved.touched()));
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let scene = extract::extract_reusing(&document, reuse, &undo);
+				let fresh = extract::extract(&document);
+				let rest = Vec3::Y * 2.0;
+				let bent = Vec3::new(if time < 2.0 { -1.0 } else { 1.0 }, 1.0, 0.0);
+				let expected = if explicit { Vec3::new(4.0, 2.0, 0.0) } else if (1.0..3.0).contains(&time) { bent } else { rest };
+				assert_eq!(tip_vertex(named_link(&fresh, "Other")), expected);
+				assert_eq!(tip_vertex(named_link(&scene, "Other")), expected, "at {time}, explicit {explicit}");
+				assert_eq!(link_vertex(&scene), if time >= 3.0 { bent } else { rest });
+				assert!(scene == fresh, "at {time}, explicit {explicit}");
+				let current = named_link(&scene, "Still");
+				assert!(std::sync::Arc::ptr_eq(still.get_or_insert_with(|| current.clone()), current));
+				undo.restore(&mut document);
+			}
+		}
+	}
+
+	#[test]
+	fn joined_mesh_parts_follow_a_joint_under_an_undrawn_camera() {
+		use crate::scene::{build::cframe, extract, load::Document, playback::Playback};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let (document, joint) = workspace_links("Motor6D", None, false);
+		let mut dom = document.dom;
+		let tip = dom.get_by_ref(joint).unwrap().parent();
+		let camera = dom.insert(dom.get_by_ref(tip).unwrap().parent(), InstanceBuilder::new("Camera").with_name("View"));
+		dom.transfer_within(joint, camera);
+		dom.get_by_ref_mut(tip).unwrap().properties.insert("CFrame".into(), cframe(Affine3A::from_translation(Vec3::new(2.0, 2.0, 0.0))).into());
+		let mut document = Document::new(dom);
+		assert!(!document.roots.contains(&camera));
+		let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [
+			{"at": 1, "target": document.path_of(joint), "set": {"Enabled": false}},
+			{"at": 2, "target": document.path_of(joint), "set": {"Enabled": true}}
+		]})).unwrap();
+		let mut reuse = None;
+		for time in [0.0, 1.5, 2.5, 1.25, 0.5] {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			assert_eq!(resolved.touched(), [joint]);
+			let reuse = reuse.get_or_insert_with(|| extract::RootReuse::new(&document, &resolved.touched()));
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let scene = extract::extract_reusing(&document, reuse, &undo);
+			let fresh = extract::extract(&document);
+			let x = if (1.0..2.0).contains(&time) { 0.0 } else { 2.0 };
+			assert_eq!(link_vertex(&fresh), Vec3::new(x, 2.0, 0.0));
+			assert_eq!(link_vertex(&scene), link_vertex(&fresh), "at {time}");
+			assert!(scene == fresh, "at {time}");
+			undo.restore(&mut document);
 		}
 	}
 

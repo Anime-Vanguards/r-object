@@ -168,6 +168,9 @@ struct LeafPiece {
 
 struct FrameChanges {
 	units: FastMap<usize, Signature>,
+	/// A retargeted joint can connect stretches whose file references were entirely local.
+	/// Their poses now depend on changes outside their signatures.
+	joined_units: FastSet<usize>,
 	leaves: FastMap<Ref, Signature>,
 	/// Containers whose Name or Parent changed this frame (invalidates cached ancestor paths).
 	dirty_ancestors: FastSet<Ref>,
@@ -225,6 +228,8 @@ struct Stretches {
 	humanoid_parents: FastSet<Ref>,
 	/// The base document's joints, for the skinned parts of moments that change none
 	joints: super::bones::Joints,
+	/// Joints in document order, including ones whose first endpoint arrives during playback.
+	joint_order: Vec<Ref>,
 }
 
 impl RootReuse {
@@ -246,18 +251,18 @@ impl RootReuse {
 				current = document.dom.get_by_ref(current).map(|instance| instance.parent()).unwrap_or_else(Ref::none);
 			}
 		}
-		// An untouched root can read a moving one through a joint stored on the moving part.
-		// Index incoming references once for both whole roots and stretches within them.
+		// A joint can be under an undrawn Camera even when none of the drawn roots is
+		// touched. Index incoming references and Humanoid parents once before splitting.
 		let mut named_by: FastMap<Ref, Vec<Ref>> = Default::default();
+		let mut humanoid_parents: FastSet<Ref> = Default::default();
 		let any_dirty_root = document.roots.iter().any(|root| dirty.contains(root));
-		if any_dirty_root {
-			for instance in document.dom.descendants() {
-				for value in instance.properties.values() {
-					if let rbx_dom_weak::types::Variant::Ref(target) = value
-						&& target.is_some()
-					{
-						named_by.entry(*target).or_default().push(instance.referent());
-					}
+		for instance in document.dom.descendants() {
+			if instance.class == "Humanoid" {
+				humanoid_parents.insert(instance.parent());
+			}
+			for value in instance.properties.values() {
+				if let Variant::Ref(target) = value && target.is_some() {
+					named_by.entry(*target).or_default().push(instance.referent());
 				}
 			}
 		}
@@ -276,7 +281,7 @@ impl RootReuse {
 			let kept = !above && !touched_root && self_contained(document, root, &named_by);
 			// A single joined part need not cost the other Models in its folder their cached pieces.
 			if touched_root || (!above && !kept && document.dom.get_by_ref(root).is_some_and(|instance| instance.class == "Folder")) {
-				expand(document, root, &dirty, &named_by, above, &mut units);
+				expand(document, root, &dirty, &named_by, &humanoid_parents, above, &mut units);
 			} else {
 				units.push(Unit::Tree { root, kept });
 			}
@@ -289,14 +294,8 @@ impl RootReuse {
 		}
 		let mut leaf_parts: FastMap<Ref, Option<(Ref, Signature, LeafPiece)>> = Default::default();
 		let mut leaf_of: FastMap<Ref, Ref> = Default::default();
-		let mut humanoid_parents: FastSet<Ref> = Default::default();
 		let has_uncached_tree = units.iter().any(|unit| matches!(unit, Unit::Tree { kept: false, .. }));
 		if any_dirty_root && !any_above && has_uncached_tree {
-			for instance in document.dom.descendants() {
-				if instance.class == "Humanoid" {
-					humanoid_parents.insert(instance.parent());
-				}
-			}
 			for instance in document.dom.descendants() {
 				let referent = instance.referent();
 				if unit_of.contains_key(&referent) {
@@ -315,7 +314,8 @@ impl RootReuse {
 			}
 		}
 		let pieces = vec![None; units.len()];
-		Self { stretches: Arc::new(Stretches { units, unit_of, leaf_of, humanoid_parents, joints: super::bones::Joints::new(document) }), pieces, leaf_parts }
+		let (joints, joint_order) = r_object_scene::scene::extract::clip_joints(document);
+		Self { stretches: Arc::new(Stretches { units, unit_of, leaf_of, humanoid_parents, joints, joint_order }), pieces, leaf_parts }
 	}
 
 	/// The base document's joints ([`super::bones::Joints`]).
@@ -329,6 +329,7 @@ impl RootReuse {
 	fn changes(&self, document: &Document, undo: &super::playback::Undo) -> FrameChanges {
 		let mut out = FrameChanges {
 			units: Default::default(),
+			joined_units: Default::default(),
 			leaves: Default::default(),
 			dirty_ancestors: Default::default(),
 			extra_humanoid_parents: Default::default(),
@@ -340,6 +341,18 @@ impl RootReuse {
 		for change in undo.changes() {
 			match change {
 				super::playback::Change::Property(referent, name) => {
+					// The file's incoming-reference index knows the original endpoints only.
+					// While retargeted, neither endpoint may reuse or replace its file pose.
+					if !out.joints_hold && matches!(name.as_str(), "Part0" | "Part1")
+						&& let Some(joint) = document.dom.get_by_ref(referent)
+						&& (props::is_a(joint, "JointInstance") || joint.class == "WeldConstraint")
+					{
+						for endpoint in ["Part0", "Part1"].into_iter().filter_map(|key| props::reference(joint, key)) {
+							if let Some(&unit) = self.stretches.unit_of.get(&endpoint) {
+								out.joined_units.insert(unit);
+							}
+						}
+					}
 					if let Some(&unit) = self.stretches.unit_of.get(&referent) {
 						let value = document.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name).cloned());
 						out.units.entry(unit).or_default().push((referent, name, value));
@@ -476,17 +489,17 @@ fn has_child_parts(document: &Document, referent: Ref) -> bool {
 }
 
 /// The stretches of the walk under a root that cannot be kept whole ([`RootReuse::new`]).
-fn expand(document: &Document, root: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, above: bool, units: &mut Vec<Unit>) {
+fn expand(document: &Document, root: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, humanoid_parents: &FastSet<Ref>, above: bool, units: &mut Vec<Unit>) {
 	let mut stack = vec![root];
 	while let Some(referent) = stack.pop() {
-		if let Some(children) = expand_one(document, referent, dirty, named_by, above, units) {
+		if let Some(children) = expand_one(document, referent, dirty, named_by, humanoid_parents, above, units) {
 			stack.extend(children.iter().rev());
 		}
 	}
 }
 
 /// The stretch at `referent`, and what it holds when that has stretches of its own.
-fn expand_one<'a>(document: &'a Document, referent: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, above: bool, units: &mut Vec<Unit>) -> Option<&'a [Ref]> {
+fn expand_one<'a>(document: &'a Document, referent: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, humanoid_parents: &FastSet<Ref>, above: bool, units: &mut Vec<Unit>) -> Option<&'a [Ref]> {
 	let instance = document.dom.get_by_ref(referent)?;
 	let class = instance.class.as_str();
 	// a part that is no character's limb (its look reads its model's Humanoid, clothing and body
@@ -494,10 +507,10 @@ fn expand_one<'a>(document: &'a Document, referent: Ref, dirty: &FastSet<Ref>, n
 	// dirty container BasePart holding other BaseParts (e.g. a ground part holding thousands of
 	// animated grass parts), whose leaf children are cached individually instead.
 	let part = props::class_is_a(class, "BasePart");
-	let limb = || document.dom.get_by_ref(instance.parent()).is_some_and(|parent| parent.children().iter().any(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "Humanoid")));
 	if part {
+		let limb = humanoid_parents.contains(&instance.parent());
 		let container_dirty = dirty.contains(&referent) && has_child_parts(document, referent);
-		units.push(Unit::Tree { root: referent, kept: !above && !container_dirty && !limb() && self_contained(document, referent, named_by) });
+		units.push(Unit::Tree { root: referent, kept: !above && !container_dirty && !limb && self_contained(document, referent, named_by) });
 		return None;
 	}
 	if !dirty.contains(&referent) {
@@ -590,15 +603,17 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	};
 	let unchanged: Signature = Vec::new();
 	let signature_of = |index: usize| changes.as_ref().and_then(|c| c.units.get(&index)).unwrap_or(&unchanged);
+	let joined_elsewhere = |index: usize| changes.as_ref().is_some_and(|c| c.joined_units.contains(&index));
 	let mut scene = Scene { environment: environment(document).unwrap_or_default(), setting: document.setting.as_deref().map(super::load::path_segment), play: document.play, ..Default::default() };
 	scene.folder = document.relative_to.clone();
 	scene.materials = match document.material_service.and_then(|service| document.dom.get_by_ref(service)) {
 		Some(service) => read_material_service(document, service),
 		None => without_material_service(document),
 	};
-	// (the joints a clip's base document has, while the moment changes none)
+	// A new endpoint changes connections but only a reparent can change joint order.
 	let mut own = match (&reuse, &changes) {
 		(Some(reuse), Some(changes)) if changes.joints_hold => Skeletons::with_joints(&reuse.stretches.joints),
+		(Some(reuse), Some(changes)) if !changes.reparented => r_object_scene::scene::extract::retargeted_skeletons(document, &reuse.stretches.joint_order),
 		_ => Skeletons::default(),
 	};
 	let (skeletons, parts_only) = match shared {
@@ -658,7 +673,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			.as_ref()
 			.and_then(|reuse| reuse.pieces.get(index))
 			.and_then(Option::as_ref)
-			.is_some_and(|(signature, piece)| signature == signature_of(index) && (piece.in_player_gui.is_none() || piece.in_player_gui == placed(unit)));
+			.is_some_and(|(signature, piece)| !joined_elsewhere(index) && signature == signature_of(index) && (piece.in_player_gui.is_none() || piece.in_player_gui == placed(unit)));
 		if !kept {
 			let start = order.len();
 			match unit {
@@ -721,7 +736,7 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			Some(reuse) => reuse.stretches.units[index],
 			None => fallback_units[index],
 		};
-		let keep = matches!(unit, Unit::Tree { kept: true, .. });
+		let keep = matches!(unit, Unit::Tree { kept: true, .. }) && !joined_elsewhere(index);
 		let before = (scene.parts.len(), scene.lights.len(), scene.beams.len(), scene.particles.len(), scene.trails.len(), scene.guis.len(), scene.skipped_guis.len(), scene.materials.variants.len(), scene.warnings.len(), highlights.len());
 		let mut met: Vec<Ref> = Vec::new();
 		let use_leaves = !keep && reuse.as_ref().is_some_and(|r| !r.leaf_parts.is_empty());
@@ -2955,6 +2970,25 @@ mod reuse_tests {
 
 	use super::{RootReuse, extract, extract_reusing};
 	use crate::scene::build::{ModelBuilder, PartSpec};
+
+	#[test]
+	fn flat_folder_with_an_external_reference_keeps_independent_parts() {
+		let mut model = ModelBuilder::new("World");
+		let folder = model.child(model.model, InstanceBuilder::new("Folder"));
+		let outside = model.part(&PartSpec::default());
+		for i in 0..10_000 {
+			let part = model.child(folder, InstanceBuilder::new("Part"));
+			if i == 0 {
+				model.child(part, InstanceBuilder::new("ObjectValue").with_property("Value", Variant::Ref(outside)));
+			}
+		}
+		let mut document = model.into_document();
+		document.roots = vec![folder, outside];
+		let reuse = RootReuse::new(&document, &[outside]);
+		assert_eq!(reuse.count(), 9_999);
+		document.dom.insert(folder, InstanceBuilder::new("Humanoid"));
+		assert_eq!(RootReuse::new(&document, &[outside]).count(), 0);
+	}
 
 	#[test]
 	fn untouched_roots_extract_once_and_the_scene_is_the_whole_one() {

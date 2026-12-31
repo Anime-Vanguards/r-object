@@ -18,6 +18,8 @@ pub mod constraints;
 pub mod environment;
 pub mod extract {
     #[doc(hidden)]
+    pub use super::bones::clip::{clip_joints, retargeted_skeletons};
+    #[doc(hidden)]
     pub mod in_scene;
     /// `Enum.MeshType` values
     pub mod mesh_type;

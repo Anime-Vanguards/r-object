@@ -158,11 +158,15 @@ pub struct Joints {
 	pub holders: std::collections::HashSet<Ref, foldhash::fast::RandomState>,
 }
 
-impl Joints {
-	pub fn new(document: &Document) -> Self {
+/// Shared by the two internal scene crates. A clip can change endpoints without
+/// changing document order, even for joints initially missing an endpoint.
+pub(crate) mod clip {
+	use super::*;
+
+	pub fn clip_joints(document: &Document) -> (Joints, Vec<Ref>) {
 		let (joined, found) = joints(document);
 		let mut holders: std::collections::HashSet<Ref, foldhash::fast::RandomState> = Default::default();
-		for mut current in found {
+		for mut current in found.iter().copied() {
 			while let Some(instance) = document.dom.get_by_ref(current) {
 				if !holders.insert(current) {
 					break;
@@ -170,7 +174,17 @@ impl Joints {
 				current = instance.parent();
 			}
 		}
-		Self { joined: Arc::new(joined), holders }
+		(Joints { joined: Arc::new(joined), holders }, found)
+	}
+
+	pub fn retargeted_skeletons(document: &Document, order: &[Ref]) -> Skeletons {
+		Skeletons { joined: Some(Arc::new(connections(document, order))), ..Default::default() }
+	}
+}
+
+impl Joints {
+	pub fn new(document: &Document) -> Self {
+		clip::clip_joints(document).0
 	}
 
 	/// The parts joined to `part` (scene::extract::kept: what its skeleton reads).
@@ -244,7 +258,6 @@ impl Skeletons {
 /// Which parts are joined to which: every JointInstance (Motor6D, Weld, ...) and WeldConstraint
 /// with both parts set, in precedence order. And every joint, one with a part unset too.
 fn joints(document: &Document) -> (HashMap<Ref, Vec<Joined>>, Vec<Ref>) {
-	let mut joined: HashMap<Ref, Vec<Joined>> = HashMap::new();
 	let mut found = Vec::new();
 	let mut stack = vec![document.dom.root_ref()];
 	while let Some(referent) = stack.pop() {
@@ -253,18 +266,26 @@ fn joints(document: &Document) -> (HashMap<Ref, Vec<Joined>>, Vec<Ref>) {
 		};
 		if is_joint(instance) {
 			found.push(referent);
-			if let (Some(part0), Some(part1)) = (props::reference(instance, "Part0"), props::reference(instance, "Part1")) {
-				joined.entry(part0).or_default().push(Joined { part: part1, joint: referent });
-				joined.entry(part1).or_default().push(Joined { part: part0, joint: referent });
-			}
 		}
 		stack.extend(instance.children().iter().rev().copied());
+	}
+	(connections(document, &found), found)
+}
+
+fn connections(document: &Document, order: &[Ref]) -> HashMap<Ref, Vec<Joined>> {
+	let mut joined: HashMap<Ref, Vec<Joined>> = HashMap::new();
+	for &joint in order {
+		let Some(instance) = document.dom.get_by_ref(joint) else { continue };
+		if let (Some(part0), Some(part1)) = (props::reference(instance, "Part0"), props::reference(instance, "Part1")) {
+			joined.entry(part0).or_default().push(Joined { part: part1, joint });
+			joined.entry(part1).or_default().push(Joined { part: part0, joint });
+		}
 	}
 	// Stable within a rank: later joints win. Both extraction paths read this same order.
 	for list in joined.values_mut() {
 		list.sort_by_key(|entry| joint_rank(document.dom.get_by_ref(entry.joint).unwrap().class.as_str()));
 	}
-	(joined, found)
+	joined
 }
 
 fn partners<'a>(document: &'a Document, joined: &'a HashMap<Ref, Vec<Joined>>, part: Ref) -> impl Iterator<Item = Joined> + 'a {
