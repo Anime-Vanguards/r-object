@@ -44,7 +44,7 @@ use crate::scene::extract::{GLASS, Undrawn, blank_decals, mesh_type};
 use crate::scene::load::Document;
 use crate::scene::playback::StreamShare;
 use crate::scene::{Geometry, Part, Scene, props};
-use canvas::{Area, Reach, both};
+use canvas::{Area, Measurements, Reach, both};
 use cull::{Culler, world_box};
 use meshes::Meshes;
 use slices::Pictures;
@@ -1309,13 +1309,17 @@ fn texture_runs(screen: bool, quads: impl Iterator<Item = (usize, (i32, GuiTextu
 
 /// The children in drawing order and one place per GuiObject, including the hidden ones. Use the same layout for what
 /// draws and what the client makes again on a change.
-fn gui_children<'a, 'p>(document: &'a Document, instance: &'a rbx_dom_weak::Instance, global: bool, area: &Area<'p>) -> (Vec<&'a rbx_dom_weak::Instance>, std::vec::IntoIter<Area<'p>>) {
+fn gui_children<'a, 'p>(document: &'a Document, instance: &'a rbx_dom_weak::Instance, global: bool, area: &Area<'p>, sizes: &mut Measurements) -> (Vec<&'a rbx_dom_weak::Instance>, std::vec::IntoIter<Area<'p>>) {
 	let mut children: Vec<_> = instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).collect();
-	if !global {
+	let objects: Vec<_> = children.iter().copied().filter(|child| props::class_is_a(child.class.as_str(), "GuiObject")).collect();
+	let mut places = area.place_with(document, &children, &objects, sizes);
+	// Equal layout keys follow tree order, independently of sibling paint order.
+	if !global && !children.is_sorted_by_key(|child| props::i32(child, "ZIndex", 1)) {
+		let mut pairs: Vec<_> = objects.into_iter().zip(places).collect();
+		pairs.sort_by_key(|(object, _)| props::i32(object, "ZIndex", 1));
+		places = pairs.into_iter().map(|(_, place)| place).collect();
 		children.sort_by_key(|child| props::i32(child, "ZIndex", 1));
 	}
-	let objects: Vec<_> = children.iter().copied().filter(|child| props::class_is_a(child.class.as_str(), "GuiObject")).collect();
-	let places = area.place(document, &children, &objects);
 	(children, places.into_iter())
 }
 
@@ -1325,11 +1329,12 @@ fn gui_children<'a, 'p>(document: &'a Document, instance: &'a rbx_dom_weak::Inst
 /// CanvasGroup on a screen draws one quad alone: the client keeps its picture. `turned`: how far the parents turn them, in degrees.
 /// `area`: where they are placed.
 fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bool, screen: bool, turned: f32, area: &Area, quads: &mut Vec<(i32, GuiTexture, Quads)>) {
+	let mut sizes = Measurements::default();
 	let mut steps = vec![GuiStep::Under { holder: referent, global, turned, area: *area }];
 	while let Some(step) = steps.pop() {
 		let left = steps.len();
 		match step {
-			GuiStep::Under { holder, global, turned, area } => under(document, holder, global, turned, &area, &mut steps),
+			GuiStep::Under { holder, global, turned, area } => under(document, holder, global, turned, &area, &mut steps, &mut sizes),
 			GuiStep::Object { object, at } => object_quads(document, object, screen, at, quads, &mut steps),
 			GuiStep::Quads(more) => quads.extend(more),
 			GuiStep::Group { object, turned, place, first } => {
@@ -1370,9 +1375,9 @@ struct GuiPlace<'a> {
 }
 
 /// The steps of what `holder` holds, in the order it draws.
-fn under<'a>(document: &'a Document, holder: rbx_dom_weak::types::Ref, global: bool, turned: f32, area: &Area<'a>, steps: &mut Vec<GuiStep<'a>>) {
+fn under<'a>(document: &'a Document, holder: rbx_dom_weak::types::Ref, global: bool, turned: f32, area: &Area<'a>, steps: &mut Vec<GuiStep<'a>>, sizes: &mut Measurements) {
 	let Some(instance) = document.dom.get_by_ref(holder) else { return };
-	let (children, mut places) = gui_children(document, instance, global, area);
+	let (children, mut places) = gui_children(document, instance, global, area, sizes);
 	let laid_out = children.iter().any(|child| matches!(child.class.as_str(), "UIGridLayout" | "UITableLayout"));
 	for object in children {
 		if !props::class_is_a(object.class.as_str(), "GuiObject") {
@@ -1391,7 +1396,7 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 	let GuiPlace { global, turned, place, laid_out } = at;
 	let class = object.class.as_str();
 	let z = props::i32(object, "ZIndex", 1);
-	let turned = turned + props::f32(object, "Rotation", 0.0);
+	let turned = turned + place.rotation(object);
 	let within = place.within(document, object, turned != 0.0);
 	let reach = place.reach(turned);
 	if class == "CanvasGroup" {
@@ -1431,7 +1436,7 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 	if shaded {
 		quads.push((z, GuiTexture::Break, Quads::default()));
 	}
-	let roomless = !laid_out && takes_no_room(document, object);
+	let roomless = !laid_out && takes_no_room(document, object) && !place.lengths().iter().all(|v| v.is_some_and(|l| l > 0.0));
 	if props::f32(object, "BackgroundTransparency", 0.0) < 1.0 && !roomless {
 		let border = if props::i32(object, "BorderSizePixel", 1) > 0 { 4 } else { 0 };
 		quads.push((z, drawn(GuiTexture::Plain), Quads::of(1 + border, soft, reach).covering(pixels)));
@@ -1492,7 +1497,7 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 		quads.push((z, GuiTexture::Break, Quads::default()));
 	}
 	steps.push(GuiStep::Under { holder: object.referent(), global, turned, area: within });
-	let bars = if roomless { 0 } else { scroll_bars(object) };
+	let bars = if roomless { 0 } else { scroll_bars(object, &place) };
 	if bars > 0 {
 		steps.push(GuiStep::Quads((0..bars).flat_map(|_| ["top", "middle", "bottom"]).map(|piece| (z, GuiTexture::ScrollBar(piece), Quads::of(1, false, reach))).collect()));
 	}
@@ -1522,11 +1527,13 @@ fn shadows(document: &Document, object: &rbx_dom_weak::Instance) -> usize {
 }
 
 /// The scroll bars a ScrollingFrame shows, an image each for the top, middle and bottom of one (client 0.751: three draws of a quad a
-/// bar): one for each way it scrolls in which its canvas outgrows its window. A canvas its content sizes, and one that outgrows the
-/// window only at some size of the window's parent, are taken to fit: no layout is worked out here.
-fn scroll_bars(object: &rbx_dom_weak::Instance) -> u32 {
+/// bar): one for each way it scrolls in which its canvas outgrows its window. Automatic canvases use the window computed during layout.
+fn scroll_bars(object: &rbx_dom_weak::Instance, place: &Area) -> u32 {
 	if object.class != "ScrollingFrame" || !props::bool(object, "ScrollingEnabled", true) || props::i32(object, "ScrollBarThickness", 12) <= 0 || props::f32(object, "ScrollBarImageTransparency", 0.0) >= 1.0 {
 		return 0;
+	}
+	if let Some(bars) = place.bars() {
+		return bars;
 	}
 	// Enum.ScrollingDirection: X 1, Y 2, XY 4; Enum.AutomaticSize: X 1, Y 2, XY 3
 	let (direction, automatic) = (props::enum_value(object, "ScrollingDirection", 4), props::enum_value(object, "AutomaticCanvasSize", 0));
@@ -1727,10 +1734,11 @@ fn share_looks(screens: &mut HashMap<rbx_dom_weak::types::Ref, prices::GuiConten
 fn gui_content(document: &Document, gui: rbx_dom_weak::types::Ref, area: &Area, changed: &HashSet<rbx_dom_weak::types::Ref>) -> prices::GuiContent {
 	let mut content = prices::GuiContent::default();
 	let global = document.dom.get_by_ref(gui).is_some_and(|gui| props::enum_value(gui, "ZIndexBehavior", 1) == 0);
+	let mut sizes = Measurements::default();
 	let mut stack = vec![(gui, *area, 0.0f32)];
 	while let Some((holder, area, turned)) = stack.pop() {
 		let Some(holder) = document.dom.get_by_ref(holder) else { continue };
-		let (children, mut places) = gui_children(document, holder, global, &area);
+		let (children, mut places) = gui_children(document, holder, global, &area, &mut sizes);
 		// Moving a frame beside a list of plain frames took more than sizing one of the list itself.
 		let steady = holder.class == "Frame" && places.len() > 1 && !children.iter().any(|child| changed.contains(&child.referent()));
 		for object in children {
@@ -1743,7 +1751,7 @@ fn gui_content(document: &Document, gui: rbx_dom_weak::types::Ref, area: &Area, 
 			if !props::bool(object, "Visible", true) {
 				continue;
 			}
-			let turned = turned + props::f32(object, "Rotation", 0.0);
+			let turned = turned + place.rotation(object);
 			stack.push((object.referent(), place.within(document, object, turned != 0.0), turned));
 			let clear = |name: &str| props::f32(object, name, 0.0) >= 1.0;
 			let picture = if matches!(class, "ImageLabel" | "ImageButton") && !clear("ImageTransparency") { slices::image(object) } else { None };
