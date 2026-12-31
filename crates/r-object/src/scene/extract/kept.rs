@@ -649,6 +649,14 @@ impl KeptWalk {
 				self.bone_host.clear();
 			}
 			self.mark_property(document, referent, name_str, &mut marks.marked, &mut environment);
+			// Bind offsets affect both endpoints without changing the joint index.
+			if matches!(name_str, "C0" | "C1") && props::is_a(inst, "JointInstance") {
+				for target in ["Part0", "Part1"].into_iter().filter_map(|name| props::reference(inst, name)) {
+					if self.index(target).is_some_and(|index| self.slots[index].skinned) {
+						marks.skeleton_only.insert(target);
+					}
+				}
+			}
 			if matches!(name_str, "Part0" | "Part1") && self.joints.as_ref().is_some_and(|kept| !kept.hold(std::iter::once(super::super::playback::Change::Property(referent, name)))) {
 				joints = false;
 			}

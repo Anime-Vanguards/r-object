@@ -99,6 +99,139 @@
 		assert!(bone_matrices(&source.bones, &bones, &part, UNSCALED).iter().all(is_identity));
 	}
 
+	/// A pair of skinned links. The shared joint sits three studs above Root's centre and
+	/// one below Tip's. Compare with a rig that poses the same joint by an explicit Bone.
+	#[test]
+	fn joined_mesh_parts_bend_at_their_joint() {
+		use crate::scene::build::{ModelBuilder, cframe};
+		use crate::scene::extract::{self, kept::KeptWalk};
+		use crate::scene::playback::Changes;
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{ContentId, Variant, Vector3};
+
+		let mut model = ModelBuilder::new("Links");
+		let root = model.model;
+		let base = Affine3A::from_translation(Vec3::new(8.0, 4.0, -2.0));
+		let offset = |y| Affine3A::from_translation(Vec3::Y * y);
+		let mut link = |name, frame| model.child(root, InstanceBuilder::new("MeshPart")
+			.with_name(name)
+			.with_property("CFrame", cframe(frame))
+			.with_property("Size", Vector3::new(4.0, 6.0, 2.0))
+			.with_property("InitialSize", Vector3::new(2.0, 4.0, 2.0))
+			.with_property("MeshId", ContentId::from("rbxasset://links.mesh"))
+			.with_property("HasSkinnedMesh", true));
+		let upper = link("Root", base);
+		let lower = link("Tip", base * offset(4.0));
+		let axis = Affine3A::from_rotation_x(0.5);
+		let motor = model.child(root, InstanceBuilder::new("Motor6D")
+			.with_property("Part0", Variant::Ref(upper))
+			.with_property("Part1", Variant::Ref(lower))
+			.with_property("C0", cframe(offset(3.0) * axis))
+			.with_property("C1", cframe(offset(-1.0) * axis)));
+		let mut document = model.into_document();
+		let mut walk = KeptWalk::new(&document, false);
+		let source = chain(
+			vec![vertex([0.0, 2.0, 0.0], [1.0, 0.0, 0.0]); 3],
+			vec![[0; 4], [1, 0, 0, 0], [0, 1, 0, 0]],
+			vec![[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0]],
+		);
+		let local = Affine3A::from_scale(Vec3::new(2.0, 1.5, 1.0)) * offset(1.0);
+		let scale = MeshScale::of(&local).unwrap();
+		// The same seam in the other mesh uses coordinates relative to Tip's centre.
+		let mut seam = chain(vec![vertex([0.0, 0.5, 0.0], [1.0, 0.0, 0.0])], vec![[0, 1, 0, 0]], vec![[0.5, 0.5, 0.0, 0.0]]);
+		seam.bones[0].bind = offset(-2.5);
+		seam.bones[1].bind = offset(-1.0);
+		let mut previous = None;
+		let mut vertices = source.vertices.clone();
+		for turn in [1.0, -1.0, 0.0] {
+			let pivot = base * offset(3.0) * Affine3A::from_rotation_z(turn * std::f32::consts::FRAC_PI_2);
+			let frame = pivot * offset(1.0);
+			let key = rbx_dom_weak::ustr("CFrame");
+			document.dom.get_by_ref_mut(lower).unwrap().properties.insert(key, cframe(frame).into());
+			walk.update_seen(&document, &Changes { props: vec![(lower, key)], ..Default::default() }, None);
+			let scene = extract::extract(&document);
+			let part = |id| scene.parts.iter().find(|p| p.referent == Some(id)).unwrap();
+			let retained = walk.scene().parts.iter().find(|p| p.referent == Some(upper)).unwrap();
+			assert_eq!(retained.skeleton, part(upper).skeleton);
+			let bones = retained.skeleton.as_ref().expect("the connected links drive the mesh");
+			let explicit = skeleton(&[("Root", base * offset(1.5)), ("Tip", pivot)]);
+			let expected = bone_matrices(&source.bones, &explicit, &base, scale);
+			let actual = bone_matrices(&source.bones, bones, &base, scale);
+			let posed = skin(&source, &actual, scale, Vec3A::ZERO);
+			let reference = skin(&source, &expected, scale, Vec3A::ZERO);
+			match super::skin_live_pose_into(&source, bones, &base, &local, previous, false, &mut vertices) {
+				super::SkinLiveOutcome::Updated { pose, .. } if turn != 0.0 => previous = Some(pose),
+				super::SkinLiveOutcome::BindPose if turn == 0.0 => vertices.clone_from(&source.vertices),
+				_ => panic!("stale pose at turn {turn}"),
+			}
+			for (i, weight) in [0.0, 1.0, 0.5].into_iter().enumerate() {
+				let world = (base * local).transform_point3(posed[i].position.into());
+				assert!(close(world.into(), [8.0 - 1.5 * turn * weight, 8.5 - 1.5 * turn.abs() * weight, -2.0]), "{world:?}");
+				assert!(close(posed[i].position, reference[i].position));
+				assert!(close(vertices[i].position, reference[i].position));
+			}
+			// From the other side Root moves, but Tip must not inherit that motion.
+			let reverse = bone_matrices(&seam.bones, part(lower).skeleton.as_ref().unwrap(), &frame, UNSCALED);
+			assert!(is_identity(&reverse[1]));
+			let other = skin(&seam, &reverse, UNSCALED, Vec3A::ZERO);
+			let upper_edge = (base * local).transform_point3(posed[2].position.into());
+			let lower_edge = frame.transform_point3(other[0].position.into());
+			assert!(close(upper_edge.into(), lower_edge.into()), "{upper_edge:?} vs {lower_edge:?}");
+		}
+		// Editing the rest offset must also reach the retained reader.
+		let key = rbx_dom_weak::ustr("C1");
+		document.dom.get_by_ref_mut(motor).unwrap().properties.insert(key, cframe(axis).into());
+		walk.update_seen(&document, &Changes { props: vec![(motor, key)], ..Default::default() }, None);
+		let retained = walk.scene().parts.iter().find(|p| p.referent == Some(upper)).unwrap();
+		let matrices = bone_matrices(&source.bones, retained.skeleton.as_ref().unwrap(), &base, scale);
+		assert!(close(matrices[1].translation.into(), [0.0, 1.0, 0.0]));
+	}
+
+	#[test]
+	fn joined_mesh_parts_obey_scope_and_bone_precedence() {
+		use crate::scene::build::{ModelBuilder, cframe};
+		use crate::scene::extract;
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{ContentId, Variant, Vector3};
+
+		let mut model = ModelBuilder::new("Rig");
+		let root = model.model;
+		let nested = model.child(root, InstanceBuilder::new("Model"));
+		let mut link = |parent, name, x, skinned| model.child(parent, InstanceBuilder::new("MeshPart")
+			.with_name(name)
+			.with_property("CFrame", cframe(Affine3A::from_translation(Vec3::X * x)))
+			.with_property("Size", Vector3::new(1.0, 1.0, 1.0))
+			.with_property("MeshId", ContentId::from("rbxasset://links.mesh"))
+			.with_property("HasSkinnedMesh", skinned));
+		let body = link(root, "Root", 0.0, true);
+		let tip = link(root, "Tip", 1.0, true);
+		let sibling = link(root, "Tip", 2.0, true);
+		let other = link(nested, "Tip", 3.0, true);
+		let rigid = link(root, "Tip", 4.0, false);
+		let mut join = |a, b| model.child(root, InstanceBuilder::new("Motor6D").with_property("Part0", Variant::Ref(a)).with_property("Part1", Variant::Ref(b)));
+		join(body, tip);
+		join(tip, sibling);
+		join(body, other);
+		join(body, rigid);
+		let source = chain(Vec::new(), Vec::new(), Vec::new());
+		let check = |document: &crate::scene::load::Document, x: f32| {
+			let scene = extract::extract(document);
+			let part = |id| scene.parts.iter().find(|p| p.referent == Some(id)).unwrap();
+			assert!(part(rigid).skeleton.is_none());
+			let bones = part(body).skeleton.as_ref().unwrap();
+			let matrices = bone_matrices(&source.bones, bones, &Affine3A::IDENTITY, UNSCALED);
+			assert!(close(matrices[1].translation.into(), [x, 0.0, 0.0]));
+		};
+		let mut document = model.into_document();
+		check(&document, 1.0);
+		let bone = |x| InstanceBuilder::new("Bone").with_name("Tip").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::new(x, 1.0, 0.0))));
+		document.dom.insert(body, bone(5.0));
+		check(&document, 5.0);
+		document.dom.insert(tip, bone(6.0));
+		document.dom.insert(tip, bone(7.0));
+		check(&document, 7.0);
+	}
+
 	#[test]
 	fn rotated_tip_bends_its_vertices_about_the_joint() {
 		let part = Affine3A::from_translation(Vec3::new(5.0, 0.0, 0.0));

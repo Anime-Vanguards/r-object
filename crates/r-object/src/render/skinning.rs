@@ -346,6 +346,18 @@ fn fill_bone_matrices(bones: &[SkinBone], skeleton: &Skeleton, part: &Affine3A, 
 			let position = mesh_scale.scale * (bone.bind.translation - mesh_scale.centre);
 			let bind_inv = Affine3A { matrix3: bone.bind_rot_inv, translation: -(bone.bind_rot_inv * position) };
 			to_part * *world * bind_inv
+		}).or_else(|| {
+			// A MeshPart frame maps the whole scaled bind space (scene::bones::part_frames).
+			// Its joint's local bind cancels the inverse above. Explicit Bones always win.
+			thread_local! {
+				static KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+			}
+			KEY.with_borrow_mut(|key| {
+				key.clear();
+				key.push('\0');
+				key.push_str(&bone.name);
+				skeleton.bones.get(key.as_str()).map(|world| to_part * *world)
+			})
 		});
 		found.push(m);
 	}

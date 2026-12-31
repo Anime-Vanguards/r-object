@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Affine3A;
-use rbx_dom_weak::types::{Ref, Variant};
+use rbx_dom_weak::types::Ref;
 
 use super::load::Document;
 use super::props;
@@ -30,7 +30,9 @@ use super::props;
 /// The Bones a skinned MeshPart can use, and the face its FaceControls asks for.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Skeleton {
-	/// World CFrame of each Bone by name.
+	/// World CFrame of each Bone by name. A NUL prefix (impossible in a mesh's terminated
+	/// joint names) distinguishes a MeshPart's frame for the whole bind space from a Bone's
+	/// frame for one joint. Both participate in pose comparisons and prepared scene keys.
 	pub bones: HashMap<Arc<str>, Affine3A, foldhash::fast::RandomState>,
 	/// The part's FaceControls values in [`FACE_CONTROLS`] order ([`face_controls`]); `None` without
 	/// one, or with every value 0 (the neutral face, as without one).
@@ -119,8 +121,7 @@ pub fn face_controls(document: &Document, part: Ref) -> Option<[f32; FACE_CONTRO
 #[doc(hidden)]
 pub struct Joined {
 	part: Ref,
-	rank: u8,
-	order: usize,
+	joint: Ref,
 }
 
 /// A joint's precedence among the parts joined to a skinned MeshPart: a WeldConstraint's Bones win
@@ -194,31 +195,27 @@ impl Skeletons {
 		Self { joined: Some(joints.joined.clone()), ..Default::default() }
 	}
 
-	/// The skeleton of a MeshPart: the Bones under it, overridden by those under the parts joined
-	/// to it, and the face its FaceControls asks for ([`face_controls`]). `None` when there are
-	/// neither.
+	/// The skeleton of a MeshPart: explicit Bones, joined MeshPart frames and FaceControls.
 	pub fn for_part(&mut self, document: &Document, part: Ref) -> Option<Arc<Skeleton>> {
-		let bones = self.bones_for_part(document, part);
-		let Some(face) = face_controls(document, part) else {
-			return bones;
-		};
-		let mut skeleton = bones.as_deref().cloned().unwrap_or_default();
-		skeleton.face = Some(face);
-		Some(Arc::new(skeleton))
+		fn edit(bones: &mut Option<Arc<Skeleton>>) -> &mut Skeleton {
+			Arc::make_mut(bones.get_or_insert_with(Default::default))
+		}
+
+		let joined = self.joined.get_or_insert_with(|| Arc::new(joints(document).0));
+		let partners: Vec<_> = partners(document, joined, part).collect();
+		let sources = std::iter::once(part).chain(partners.iter().map(|other| other.part));
+		let with_bones: Vec<Ref> = sources.filter(|&source| self.bones_under(document, source).is_some()).collect();
+		let mut bones = self.merge(document, with_bones);
+		if let Some(face) = face_controls(document, part) {
+			edit(&mut bones).face = Some(face);
+		}
+		part_frames(document, part, &partners, &mut String::new(), |name, world| {
+			edit(&mut bones).bones.insert(Arc::from(name), world);
+		});
+		bones
 	}
 
-	fn bones_for_part(&mut self, document: &Document, part: Ref) -> Option<Arc<Skeleton>> {
-		let joined = self.joined.get_or_insert_with(|| Arc::new(joints(document).0));
-		// lowest precedence first: the MeshPart's own Bones, then its joined parts of the same Model:
-		// Motor6Ds, then welds, then WeldConstraints, each kind in joint order
-		let mut sources = vec![part];
-		if let Some(others) = joined.get(&part) {
-			let model = nearest_model(document, part);
-			let mut others: Vec<Joined> = others.iter().copied().filter(|other| other.part != part && nearest_model(document, other.part) == model).collect();
-			others.sort_by_key(|other| (other.rank, other.order));
-			sources.extend(others.iter().map(|other| other.part));
-		}
-		let with_bones: Vec<Ref> = sources.into_iter().filter(|&source| self.bones_under(document, source).is_some()).collect();
+	fn merge(&mut self, document: &Document, with_bones: Vec<Ref>) -> Option<Arc<Skeleton>> {
 		match with_bones.len() {
 			0 => None,
 			1 => self.bones_under(document, with_bones[0]),
@@ -245,11 +242,10 @@ impl Skeletons {
 }
 
 /// Which parts are joined to which: every JointInstance (Motor6D, Weld, ...) and WeldConstraint
-/// with both parts set, in document order. And every joint, one with a part unset too.
+/// with both parts set, in precedence order. And every joint, one with a part unset too.
 fn joints(document: &Document) -> (HashMap<Ref, Vec<Joined>>, Vec<Ref>) {
 	let mut joined: HashMap<Ref, Vec<Joined>> = HashMap::new();
 	let mut found = Vec::new();
-	let mut order = 0;
 	let mut stack = vec![document.dom.root_ref()];
 	while let Some(referent) = stack.pop() {
 		let Some(instance) = document.dom.get_by_ref(referent) else {
@@ -257,20 +253,61 @@ fn joints(document: &Document) -> (HashMap<Ref, Vec<Joined>>, Vec<Ref>) {
 		};
 		if is_joint(instance) {
 			found.push(referent);
-			let part = |name: &str| match instance.properties.get(&rbx_dom_weak::ustr(name)) {
-				Some(Variant::Ref(reference)) if reference.is_some() => Some(*reference),
-				_ => None,
-			};
-			if let (Some(part0), Some(part1)) = (part("Part0"), part("Part1")) {
-				let rank = joint_rank(instance.class.as_str());
-				joined.entry(part0).or_default().push(Joined { part: part1, rank, order });
-				joined.entry(part1).or_default().push(Joined { part: part0, rank, order });
-				order += 1;
+			if let (Some(part0), Some(part1)) = (props::reference(instance, "Part0"), props::reference(instance, "Part1")) {
+				joined.entry(part0).or_default().push(Joined { part: part1, joint: referent });
+				joined.entry(part1).or_default().push(Joined { part: part0, joint: referent });
 			}
 		}
 		stack.extend(instance.children().iter().rev().copied());
 	}
+	// Stable within a rank: later joints win. Both extraction paths read this same order.
+	for list in joined.values_mut() {
+		list.sort_by_key(|entry| joint_rank(document.dom.get_by_ref(entry.joint).unwrap().class.as_str()));
+	}
 	(joined, found)
+}
+
+fn partners<'a>(document: &'a Document, joined: &'a HashMap<Ref, Vec<Joined>>, part: Ref) -> impl Iterator<Item = Joined> + 'a {
+	let others = joined.get(&part);
+	let model = others.and_then(|_| nearest_model(document, part));
+	others.into_iter().flatten().copied().filter(move |other| other.part != part && nearest_model(document, other.part) == model)
+}
+
+/// A named MeshPart drives its joint (Roblox's "Skinned MeshParts are live!"). At rest
+/// A * C0 = B * C1, so B * C1 * inverse(C0) carries A's bind space with B. This moves
+/// the scaled joint about the pivot, even when neither part is centred there. A's own
+/// joint stays fixed in A, breaking inheritance from a moving parent in the mesh.
+fn part_frames(document: &Document, part: Ref, partners: &[Joined], key: &mut String, mut put: impl FnMut(&str, Affine3A)) {
+	if partners.is_empty() {
+		return;
+	}
+	let Some(own) = document.dom.get_by_ref(part) else { return };
+	key.clear();
+	for entry in partners {
+		let Some(other) = document.dom.get_by_ref(entry.part) else { continue };
+		let Some(joint) = document.dom.get_by_ref(entry.joint) else { continue };
+		if other.class != "MeshPart" || !props::bool(other, "HasSkinnedMesh", false)
+			|| other.name == own.name || !matches!(joint.class.as_str(), "Motor6D" | "Weld" | "ManualWeld")
+		{
+			continue;
+		}
+		let Some(frame) = props::cframe(other, "CFrame") else { continue };
+		let (here, there) = if props::reference(joint, "Part0") == Some(part) { ("C0", "C1") } else { ("C1", "C0") };
+		let local = props::cframe(joint, here).unwrap_or(Affine3A::IDENTITY);
+		let remote = props::cframe(joint, there).unwrap_or(Affine3A::IDENTITY);
+		let world = frame * remote * local.inverse();
+		if world.is_finite() {
+			key.clear();
+			key.push('\0');
+			key.push_str(&other.name);
+			put(key, world);
+		}
+	}
+	if !key.is_empty() && let Some(frame) = props::cframe(own, "CFrame") {
+		key.truncate(1);
+		key.push_str(&own.name);
+		put(key, frame);
+	}
 }
 
 /// Whether an instance joins two parts ([`joints`]).
@@ -307,7 +344,7 @@ fn collect(document: &Document, part: Ref) -> Option<Skeleton> {
 			continue;
 		}
 		let world = parent * props::cframe(instance, "CFrame").unwrap_or(Affine3A::IDENTITY);
-		if !skeleton.bones.contains_key(instance.name.as_str()) {
+		if !instance.name.contains('\0') && !skeleton.bones.contains_key(instance.name.as_str()) {
 			skeleton.bones.insert(Arc::from(instance.name.as_str()), world);
 		}
 		for &child in instance.children().iter().rev() {
@@ -324,7 +361,8 @@ fn collect(document: &Document, part: Ref) -> Option<Skeleton> {
 pub fn update_skeleton_in_place(document: &Document, joints: &Joints, part: Ref, skeleton: &mut Skeleton) -> bool {
 	thread_local! {
 		static STACK: std::cell::RefCell<Vec<(Ref, Affine3A)>> = const { std::cell::RefCell::new(Vec::new()) };
-		static SOURCES: std::cell::RefCell<Vec<Ref>> = const { std::cell::RefCell::new(Vec::new()) };
+		static SOURCES: std::cell::RefCell<Vec<Joined>> = const { std::cell::RefCell::new(Vec::new()) };
+		static KEY: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 	}
 	let expected = skeleton.bones.len();
 	if expected == 0 {
@@ -341,21 +379,23 @@ pub fn update_skeleton_in_place(document: &Document, joints: &Joints, part: Ref,
 	SOURCES.with(|sources_cell| {
 		let mut sources = sources_cell.borrow_mut();
 		sources.clear();
-		sources.push(part);
-		if let Some(others) = joints.joined.get(&part)
-			&& !others.is_empty()
-		{
-			let model = nearest_model(document, part);
-			let mut joined_same: Vec<Joined> = others.iter().copied().filter(|other| other.part != part && nearest_model(document, other.part) == model).collect();
-			joined_same.sort_by_key(|other| (other.rank, other.order));
-			for other in joined_same {
-				sources.push(other.part);
-			}
-		}
+		sources.extend(partners(document, &joints.joined, part));
 		STACK.with(|cell| {
 			let mut stack = cell.borrow_mut();
 			let mut seen = 0usize;
-			for &source in sources.iter() {
+			let mut missing = false;
+			KEY.with_borrow_mut(|key| part_frames(document, part, &sources, key, |name, world| {
+				if let Some(slot) = skeleton.bones.get_mut(name) {
+					*slot = world;
+					seen += 1;
+				} else {
+					missing = true;
+				}
+			}));
+			if missing {
+				return false;
+			}
+			for source in std::iter::once(part).chain(sources.iter().map(|other| other.part)) {
 				let Some(instance) = document.dom.get_by_ref(source) else {
 					continue;
 				};
@@ -372,6 +412,9 @@ pub fn update_skeleton_in_place(document: &Document, joints: &Joints, part: Ref,
 					};
 					if inst.class != "Bone" {
 						continue;
+					}
+					if inst.name.contains('\0') {
+						return false;
 					}
 					seen += 1;
 					if seen > expected {
