@@ -960,7 +960,7 @@ pub fn run(
 	let (recorded, streams_set) = (owned_playback.frames.clone(), owned_playback.streams.is_some());
 	// (a long fight's actions and tweens as the file has them: tens of MB nothing reads once they are resolved)
 	let holds = resolved.holds_to(times.iter().copied().fold(f64::NEG_INFINITY, f64::max) as f32);
-	let mut mem_collector = (options.memory || desktop).then(|| MemoryCollector::preloading(&owned_playback.preloaded));
+	let mut mem_collector = (options.memory || desktop).then(|| MemoryCollector::preloading(&owned_playback.preloaded).excluding(&options.excluded_textures));
 	let mut unresolved = Some(owned_playback);
 	let read_again = |playback: &Option<crate::scene::playback::Playback>, document: &Document, at: f32| {
 		playback.as_ref().with_context(|| format!("the playback was resolved for every moment, but not for {at} s"))?.resolve_holding_transparency(document, at, &hold)

@@ -230,6 +230,10 @@ struct CostArgs {
 	/// Meshes deliberately left out of a replay, as a JSON list of decimal asset id strings.
 	#[arg(long, value_name = "FILE")]
 	excluded_meshes: Option<PathBuf>,
+	/// Image and texture pack IDs unavailable to the target client, as a JSON list of decimal strings.
+	/// Affects client residency and loading only. The authored asset inventory stays intact.
+	#[arg(long, value_name = "FILE", requires = "memory")]
+	excluded_textures: Option<PathBuf>,
 	/// Keep loaded MeshParts invisible in a timeline. JSON pairs of decimal mesh ID strings and host counts.
 	#[arg(long)]
 	hold_hidden_meshes: Option<PathBuf>,
@@ -1939,6 +1943,14 @@ fn validate_cost_timeline_args(args: &CostArgs, view_count: Option<usize>) -> Re
 	Ok(())
 }
 
+fn excluded_assets(file: Option<&std::path::Path>, flag: &str) -> Result<std::collections::BTreeSet<String>> {
+	let Some(file) = file else { return Ok(Default::default()) };
+	let text = std::fs::read_to_string(file).with_context(|| format!("{flag} {}", file.display()))?;
+	let ids: std::collections::BTreeSet<String> = serde_json::from_str(&text).with_context(|| format!("{flag} {}: a list of decimal asset id strings", file.display()))?;
+	anyhow::ensure!(ids.iter().all(|id| !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok()), "{flag} {}: expected positive decimal asset ids", file.display());
+	Ok(ids)
+}
+
 fn cost(mut args: CostArgs) -> Result<()> {
 	validate_cost_timeline_args(&args, None)?;
 	if let Some(studio) = &args.studio {
@@ -2135,12 +2147,8 @@ fn cost(mut args: CostArgs) -> Result<()> {
 			// detail (studio::compare::FULL_DETAIL), so r-object counts at full detail too
 			full_detail: args.full_detail || (args.check && checked_at.is_none()),
 			studio: args.check,
-			excluded_meshes: args.excluded_meshes.as_ref().map(|file| -> Result<std::collections::BTreeSet<String>> {
-				let text = std::fs::read_to_string(file).with_context(|| format!("--excluded-meshes {}", file.display()))?;
-				let ids: std::collections::BTreeSet<String> = serde_json::from_str(&text).with_context(|| format!("--excluded-meshes {}: a list of decimal asset id strings", file.display()))?;
-				anyhow::ensure!(ids.iter().all(|id| !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok()), "--excluded-meshes {}: expected positive decimal asset ids", file.display());
-				Ok(ids)
-			}).transpose()?.unwrap_or_default(),
+			excluded_meshes: excluded_assets(args.excluded_meshes.as_deref(), "--excluded-meshes")?,
+			excluded_textures: excluded_assets(args.excluded_textures.as_deref(), "--excluded-textures")?,
 			hold_hidden_meshes: args.hold_hidden_meshes.as_ref().map(|file| -> Result<Vec<(String, usize)>> {
 				let text = std::fs::read_to_string(file).with_context(|| format!("--hold-hidden-meshes {}", file.display()))?;
 				let groups: Vec<(String, usize)> = serde_json::from_str(&text)
@@ -2753,6 +2761,8 @@ mod tests {
 		assert!(parse_cost(&["--times", "0,0.2", "--every-frame"]).every_frame);
 		assert!(!parse_cost(&["--times", "0,0.2"]).every_frame);
 		assert!(parse_cost(&[]).excluded_meshes.is_none());
+		assert!(Cli::try_parse_from(["r-object", "cost", "fx.rbxmx", "--excluded-textures", "skip.json"]).is_err());
+		assert_eq!(parse_cost(&["--memory", "--excluded-textures", "skip.json"]).excluded_textures, Some(PathBuf::from("skip.json")));
 		assert!(validate_cost_timeline_args(&parse_cost(&["--hold-hidden-meshes", "groups.json"]), None).is_err());
 		let held = parse_cost(&["--times", "0,0.2", "--hold-hidden-meshes", "groups.json"]);
 		assert_eq!(held.hold_hidden_meshes.as_deref(), Some(std::path::Path::new("groups.json")));

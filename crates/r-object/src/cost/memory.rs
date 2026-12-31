@@ -14,7 +14,7 @@
 //! Beside them [`ClientTextures`] says what a desktop client has loaded of the textures: the maps of a SurfaceAppearance
 //! or a MaterialVariant as one set, metalness and roughness together, each in the version its size on the screen asks for.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::Vec3;
@@ -120,8 +120,8 @@ fn default_unmodeled() -> Vec<MemoryUnmodeled> {
 	vec![
 		MemoryUnmodeled {
 			kind: "builtInMaterialPacks",
-			reason: "Only MaterialVariant maps/packs and authored SurfaceAppearance/part/decal/effect/custom-sky textures are counted; built-in Roblox material texture packs are omitted.",
-			settle_with: "Add built-in material pack resolution from MaterialService if full-place material residency is needed.",
+			reason: "Authored totals omit built-in material maps. The client estimate includes their base maps when available.",
+			settle_with: "Check the client's built-in map versions and detail textures in a place using the same materials.",
 		},
 		MemoryUnmodeled {
 			kind: "primitivePartGeometry",
@@ -232,6 +232,15 @@ pub struct ClientTextures {
 	pub world_bytes: u64,
 	/// The most a client keeps beside them of what has left the world.
 	pub kept_limit_bytes: u64,
+	/// Image and processed pack IDs requested before excluding unavailable content.
+	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
+	pub requested_asset_ids: BTreeSet<String>,
+	/// Subset known to be unavailable for this client.
+	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
+	pub excluded_asset_ids: BTreeSet<String>,
+	/// Built-in maps whose dimensions were unavailable, outside the authored inventory.
+	#[serde(skip_serializing_if = "Vec::is_empty")]
+	pub missing_builtin_maps: Vec<String>,
 	pub basis: BasisNote,
 }
 
@@ -453,6 +462,44 @@ impl MapSet {
 	}
 }
 
+/// Packs with different colours can share a normal or a metalness/roughness texture. Keep
+/// images unique to one look together for eviction, and give shared images their own lifetime.
+fn resident_images(sets: Vec<(MapSet, f32)>, moments: Moments) -> (Vec<(MapSet, f32)>, Moments) {
+	let mut owners = HashMap::<MapSet, Vec<usize>>::new();
+	for (id, (set, _)) in sets.iter().enumerate() {
+		for channels in [0..1, 1..2, 2..4, 4..5] {
+			if set.maps[channels.clone()].iter().any(Option::is_some) {
+				let maps = std::array::from_fn(|i| if channels.contains(&i) { set.maps[i].clone() } else { None });
+				owners.entry(MapSet { maps, ..*set }).or_default().push(id);
+			}
+		}
+	}
+	if owners.values().all(|ids| ids.len() == 1) {
+		return (sets, moments);
+	}
+	// Group by the sorted list of looks that use the image. Keep indices deterministic for the eviction queue.
+	let mut groups = BTreeMap::<Vec<usize>, MapSet>::new();
+	for (image, ids) in owners {
+		let group = groups.entry(ids).or_insert_with(|| MapSet { maps: Default::default(), ..image });
+		for (target, key) in group.maps.iter_mut().zip(image.maps) {
+			if key.is_some() {
+				*target = key;
+			}
+		}
+	}
+	let mut images = vec![Vec::new(); sets.len()];
+	let mut resident = Vec::with_capacity(groups.len());
+	for (ids, set) in groups {
+		let mut pixels = 0.0f32;
+		for id in ids {
+			images[id].push(resident.len());
+			pixels = pixels.max(sets[id].1);
+		}
+		resident.push((set, pixels));
+	}
+	(resident, moments.by_image(&images))
+}
+
 /// A client loads the smallest version of a picture that is this many times as large as one of it stands on the screen (client 0.751: 1.527 to 1.543,
 /// of Decals, Textures, meshes and beams in three window sizes; notes/cost.md "What a client has loaded of the textures").
 const MARGIN: f32 = 1.535;
@@ -531,9 +578,10 @@ fn effect_picture(analysis: &Analysis, item: usize, eye: Vec3) -> Option<(f32, f
 		const PARTICLES: f32 = 0.32;
 		let emitter = &held.emitter;
 		let (columns, rows) = emitter.flipbook_grid();
-		// from where they leave; a flipbook's sheet counts whole
-		let (from, half) = (emitter.cframe.inverse().transform_point3(eye), emitter.size.abs() * 0.5);
-		return Some((PARTICLES * 2.0 * emitter.largest_size() * columns.max(rows) as f32, from.distance(from.clamp(-half, half))));
+		// A particle passing near the camera can promote the entire sheet even when its emitter stays far away.
+		let from = emitter.cframe.inverse().transform_point3(eye);
+		let (low, high) = emitter.flight_centers();
+		return Some((PARTICLES * 2.0 * emitter.largest_size() * columns.max(rows) as f32, from.distance(from.clamp(low, high))));
 	}
 	if let Some(beam) = analysis.beams.get(&item) {
 		let width = beam.width0.abs().max(beam.width1.abs());
@@ -603,7 +651,11 @@ pub fn measure(scene: &Scene, meshes: &Meshes, assets: &Assets) -> MemoryReport 
 
 /// [`measure`], with what a client loads for the views `seen` is of.
 pub fn measure_seen(scene: &Scene, meshes: &Meshes, assets: &Assets, seen: &Seen) -> MemoryReport {
-	let mut collector = MemoryCollector::default();
+	measure_client(scene, meshes, assets, &BTreeSet::new(), seen)
+}
+
+pub(super) fn measure_client(scene: &Scene, meshes: &Meshes, assets: &Assets, excluded: &BTreeSet<String>, seen: &Seen) -> MemoryReport {
+	let mut collector = MemoryCollector::default().excluding(excluded);
 	collector.add_scene(scene, assets);
 	collector.add_seen(0.0, scene, seen);
 	collector.finish(&meshes.stats, assets)
@@ -613,6 +665,7 @@ pub fn measure_seen(scene: &Scene, meshes: &Meshes, assets: &Assets, seen: &Seen
 /// (allows multi-frame timeline runs to accumulate memory without retaining every frame's `Scene`).
 #[derive(Default)]
 pub struct MemoryCollector {
+	delivery: Delivery,
 	mesh_instances: BTreeMap<String, u64>,
 	wanted: BTreeMap<String, TextureWanted>,
 	pack_cache: HashMap<String, Option<PackMaps>>,
@@ -635,6 +688,12 @@ impl MemoryCollector {
 	/// One for a world whose instances at `paths` the game preloads.
 	pub fn preloading(paths: &[String]) -> Self {
 		Self { preloaded: paths.to_vec(), ..Self::default() }
+	}
+
+	/// Apply delivery constraints before deduplicating the looks and tracking what leaves the world.
+	pub fn excluding(mut self, excluded: &BTreeSet<String>) -> Self {
+		self.delivery.excluded = excluded.clone();
+		self
 	}
 
 	/// Records one scene's mesh and texture references into the collector.
@@ -687,7 +746,7 @@ impl MemoryCollector {
 		let mut shown: BTreeMap<usize, f32> = BTreeMap::new();
 		// Once an effect has used its texture, switching it off alone does not take the texture out of the world.
 		let loaded = |set: &MapSet| self.set_ids.get(set).is_some_and(|id| self.of_effects.contains(id) && self.moments.shows(*id));
-		for Shown { set, pixels, effect } in map_sets(scene, &self.pack_cache, seen, &self.preloaded, loaded) {
+		for Shown { set, pixels, effect } in map_sets(scene, &self.pack_cache, seen, &self.preloaded, &mut self.delivery, loaded) {
 			let id = match self.set_ids.get(&set) {
 				Some(&id) => id,
 				None => {
@@ -719,7 +778,7 @@ impl MemoryCollector {
 
 	/// [`Self::finish`], and what the moments given to [`Self::add_seen`] load again.
 	pub fn finish_timeline(self, mesh_stats: &HashMap<String, Arc<MeshStats>>, assets: &Assets) -> (MemoryReport, LoadingReport) {
-		let Self { mesh_instances, wanted, sets, moments, .. } = self;
+		let Self { mesh_instances, wanted, sets, moments, delivery, .. } = self;
 		let offline_assets = assets.with_offline(true);
 
 		let mut mesh_mem = MeshMemory { unique: mesh_instances.len() as u64, ..Default::default() };
@@ -846,8 +905,26 @@ impl MemoryCollector {
 			desktop_bc: mesh_total + tex_mem.desktop_bc_mip_bytes,
 			mobile_etc2: mesh_total + tex_mem.mobile_etc2_mip_bytes,
 		};
+		// Built-ins are separate from authored assets. Read each map once even when many parts use it.
+		let mut missing_builtin_maps = Vec::new();
+		for key in delivery.builtins {
+			if infos.entry(key.clone()).or_insert_with(|| inspect(&key, assets)).is_none() {
+				missing_builtin_maps.push(key);
+			}
+		}
+		let look_count = sets.len() as u64;
+		let seen_looks = sets.iter().filter(|(_, pixels)| *pixels > 0.0).count() as u64;
+		let (sets, moments) = resident_images(sets, moments);
 		let bytes: Vec<u64> = sets.iter().map(|(set, _)| set.bytes(&infos, f32::INFINITY)).collect();
-		let client = moments.peak(&bytes).map(|(_, world_bytes)| client_textures(&sets, world_bytes, &infos));
+		let client = moments.peak(&bytes).map(|(_, total)| total).or_else(|| (!delivery.requested.is_empty()).then_some(0)).map(|world_bytes| {
+			let mut client = client_textures(&sets, world_bytes, &infos);
+			client.sets = look_count;
+			client.seen_sets = seen_looks;
+			client.excluded_asset_ids = delivery.requested.intersection(&delivery.excluded).cloned().collect();
+			client.requested_asset_ids = delivery.requested;
+			client.missing_builtin_maps = missing_builtin_maps;
+			client
+		});
 		// (what a GUI's image does when it leaves was not measured)
 		let named: Vec<Loaded> = sets
 			.iter()
@@ -874,9 +951,12 @@ pub fn client_textures(sets: &[(MapSet, f32)], world_bytes: u64, infos: &Texture
 		seen_bytes: sets.iter().map(|(set, pixels)| set.bytes(infos, *pixels)).sum(),
 		world_bytes,
 		kept_limit_bytes: loading::KEPT_BYTES,
+		requested_asset_ids: BTreeSet::new(),
+		excluded_asset_ids: BTreeSet::new(),
+		missing_builtin_maps: Vec::new(),
 		basis: BasisNote {
 			basis: "derived",
-			detail: "from the uploads' sizes and a client's GraphicsTexture memory: BC1/BC3 mip chains, metalness and roughness in one. Of each picture the smallest version 1.535 times as large as one of it stands on the screen, by how a mesh spreads it, its nearest point and the window's area; a third of that for particles. What no view draws loads its smallest version, an effect out of view nothing. seenBytes assumes every requested version has arrived. A client still loading images can hold less. Use worldBytes for all sets at full size.",
+			detail: "from the uploads' sizes and a client's GraphicsTexture memory: BC1/BC3 mip chains shared across looks, metalness and roughness in one. Of each picture the smallest version 1.535 times as large as one of it stands on the screen, by how a mesh spreads it, its nearest point and the window's area; a third of that for particles at the closest point of their flight bounds. What no view draws loads its smallest version, an effect out of view nothing. Built-in base maps count when available. seenBytes assumes delivery except for the IDs in excludedAssetIds. A client still loading images can hold less. Use worldBytes for all sets at full size.",
 			settle_with: Some("Stats:GetMemoryUsageMbForTag(GraphicsTexture) of a client that has the place's images, at the same views."),
 		},
 	}
@@ -1175,6 +1255,43 @@ fn collect_scene_textures(
 	}
 }
 
+/// A cached component can be readable even though the client cannot fetch its processed pack.
+/// Conversely a pack can be served without granting access to the individual uploads.
+#[derive(Default)]
+struct Delivery {
+	requested: BTreeSet<String>,
+	excluded: BTreeSet<String>,
+	builtins: BTreeSet<String>,
+}
+
+impl Delivery {
+	fn available(&mut self, uri: &str) -> bool {
+		let Ok(ContentId::Asset { id, version: None }) = ContentId::parse(uri) else { return true };
+		let id = id.to_string();
+		let available = !self.excluded.contains(&id);
+		self.requested.insert(id);
+		available
+	}
+
+	fn maps(&mut self, maps: [Option<&str>; 5], pack: Option<&str>, packs: &HashMap<String, Option<PackMaps>>, uncompressed: bool) -> Option<MapSet> {
+		let Some(pack) = pack else {
+			return MapSet::new(maps.map(|uri| uri.filter(|uri| self.available(uri))), uncompressed);
+		};
+		if !self.available(pack) {
+			return None;
+		}
+		if maps.iter().flatten().any(|map| !map.is_empty()) {
+			return MapSet::new(maps, uncompressed);
+		}
+		let pack = packs.get(&meshes::canonical(pack))?.as_ref()?;
+		MapSet::new([&pack.color, &pack.normal, &pack.metalness, &pack.roughness, &pack.emissive].map(Option::as_deref), uncompressed)
+	}
+
+	fn image(&mut self, uri: &str) -> Option<MapSet> {
+		MapSet::new([Some(uri), None, None, None, None], false).filter(|_| self.available(uri))
+	}
+}
+
 /// A set of maps the world shows.
 struct Shown {
 	set: MapSet,
@@ -1185,16 +1302,8 @@ struct Shown {
 }
 
 /// The sets of maps `scene` shows. Skies and GUIs count whole, and what the parts under the paths `preloaded` wear.
-fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &Seen, preloaded: &[String], loaded: impl Fn(&MapSet) -> bool) -> Vec<Shown> {
-	fn packed(maps: [&Option<String>; 5], pack: Option<&str>, packs: &HashMap<String, Option<PackMaps>>, uncompressed: bool) -> Option<MapSet> {
-		let explicit = maps.map(Option::as_deref);
-		if explicit.iter().any(Option::is_some) {
-			return MapSet::new(explicit, uncompressed);
-		}
-		let pack = packs.get(&meshes::canonical(pack?))?.as_ref()?;
-		MapSet::new([&pack.color, &pack.normal, &pack.metalness, &pack.roughness, &pack.emissive].map(Option::as_deref), false)
-	}
-	let image = |uri: &str| MapSet::new([Some(uri), None, None, None, None], false);
+fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &Seen, preloaded: &[String], delivery: &mut Delivery, loaded: impl Fn(&MapSet) -> bool) -> Vec<Shown> {
+	let mut materials = BTreeMap::<u32, f32>::new();
 	let mut out = Vec::new();
 	for (index, part) in scene.parts.iter().enumerate() {
 		let sight = seen.parts.get(&index);
@@ -1213,7 +1322,7 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 				Some(tiling) => tiling.studs_per_tile_u * tiling.studs_per_tile_v,
 				None => face_size(size, decal.face).iter().zip(decal.uv_scale).map(|(studs, pictures)| studs / pictures.abs().max(1e-3)).product(),
 			};
-			wear(MapSet::new(maps, surface.pixelated), area.abs().sqrt());
+			wear(delivery.maps(maps, decal.drawn_pack().map(String::as_str), packs, surface.pixelated), area.abs().sqrt());
 		}
 		if part.transparency >= 1.0 || part.shadow_only {
 			continue;
@@ -1222,18 +1331,30 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 		let on_mesh = sight.and_then(|sight| sight.spans).unwrap_or(longest);
 		if let Some(look) = &part.surface_appearance {
 			let maps = [&look.color_map, &look.normal_map, &look.metalness_map, &look.roughness_map, &look.emissive_mask];
-			wear(packed(maps, look.texture_pack.as_deref(), packs, look.pixelated), on_mesh);
-		} else {
-			wear(part.texture.as_deref().and_then(image), on_mesh);
+			wear(delivery.maps(maps.map(Option::as_deref), look.texture_pack.as_deref(), packs, look.pixelated), on_mesh);
+		} else if let Some(texture) = &part.texture {
+			wear(delivery.image(texture), on_mesh);
+		} else if part.composite.is_none() && crate::render::materials::shows_material(part) {
 			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
 				let maps = [&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask];
-				wear(packed(maps, variant.texture_pack.as_deref(), packs, false), variant.studs_per_tile);
+				wear(delivery.maps(maps.map(Option::as_deref), variant.texture_pack.as_deref(), packs, false), variant.studs_per_tile);
+			} else {
+				let most = materials.entry(part.material).or_default();
+				*most = most.max(sight.map_or(0.0, |s| s.pixels));
 			}
 		}
 		if let Some(composite) = &part.composite {
 			for layer in composite.layers() {
-				wear(image(&layer.image), longest);
+				wear(delivery.image(&layer.image), longest);
 			}
+		}
+	}
+	for (material, pixels) in materials {
+		let Some(base) = crate::render::materials::built_in_textures(material, scene.materials.use_2022) else { continue };
+		let [color, normal, metalness, roughness] = base.maps;
+		if let Some(set) = MapSet::new([color, normal, metalness, roughness, None], false) {
+			delivery.builtins.extend(set.maps.iter().flatten().cloned());
+			out.push(Shown { set, pixels: pixels * base.studs_per_tile, effect: false });
 		}
 	}
 	let whole = |set: MapSet| Shown { set, pixels: f32::INFINITY, effect: false };
@@ -1244,8 +1365,9 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 		let active = pixels.is_some() && (emitter.enabled || emitter.births.as_ref().is_some_and(|births| !births.is_empty()) || emitter.bursts.iter().any(|&(_, count)| count > 0));
 		let (detail, warp) = emitter.layer_textures();
 		for texture in emitter.texture.as_deref().into_iter().chain(detail).chain(warp) {
-			if let Some(set) = image(texture)
+			if let Some(set) = MapSet::new([Some(texture), None, None, None, None], false)
 				&& (active || loaded(&set))
+				&& delivery.available(texture)
 			{
 				out.push(Shown { set, pixels: pixels.unwrap_or(0.0), effect: true });
 			}
@@ -1253,22 +1375,23 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 	}
 	let beams = scene.beams.iter().filter_map(|beam| Some((&beam.path, beam.texture.as_deref()?)));
 	for (path, texture) in beams.chain(scene.trails.iter().filter_map(|trail| Some((&trail.path, trail.texture.as_deref()?)))) {
-		if let Some(set) = image(texture)
+		if let Some(set) = MapSet::new([Some(texture), None, None, None, None], false)
 			&& (seen.effects.contains_key(path) || loaded(&set))
+			&& delivery.available(texture)
 		{
 			out.push(Shown { set, pixels: seen.effects.get(path).copied().unwrap_or(0.0), effect: true });
 		}
 	}
 	if let Some(sky) = &scene.environment.sky {
 		for texture in sky.skybox.iter().chain([&sky.sun_texture, &sky.moon_texture]).filter(|texture| !is_default_sky_texture(texture)) {
-			out.extend(image(texture).map(whole));
+			out.extend(delivery.image(texture).map(whole));
 		}
 	}
 	let mut images = BTreeMap::new();
 	for gui in scene.guis.iter().filter_map(|gui| gui.dom.as_ref()) {
 		add_gui_images(&mut images, &gui.dom, gui.root);
 	}
-	out.extend(images.into_keys().map(|key| whole(MapSet { maps: [Some(key), None, None, None, None], uncompressed: true, gui: true })));
+	out.extend(images.into_iter().filter(|(_, item)| delivery.available(&item.uri)).map(|(key, _)| whole(MapSet { maps: [Some(key), None, None, None, None], uncompressed: true, gui: true })));
 	out
 }
 

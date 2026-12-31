@@ -314,6 +314,17 @@ pub struct FarTiling {
 /// is 0.001 to 0.007, where a depth of 122 would leave 0.016.
 const FAR_DEPTH: f32 = 120.0;
 
+/// Whether a part without a texture of its own shows its Material's maps: all do but one drawn by a SpecialMesh of MeshType FileMesh
+/// or Head, or of one that draws nothing. The other MeshTypes, a BlockMesh and a CylinderMesh (turned its own way:
+/// geometry::cylinder_mesh) show them tiled in studs over the shape as drawn, whatever Scale and Size make it that large
+/// (render::recorded_mesh_material_tests).
+#[doc(hidden)]
+pub fn shows_material(part: &crate::scene::Part) -> bool {
+	use crate::scene::extract::mesh_type::{FILE_MESH, HEAD, draws_nothing};
+
+	!matches!(part.geometry, crate::scene::Geometry::Special { mesh_type: FILE_MESH | HEAD, .. }) && !draws_nothing(&part.geometry)
+}
+
 /// A material's maps as asset ids: colour, normal, metalness, roughness.
 pub type Maps = [Option<&'static str>; 4];
 

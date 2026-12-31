@@ -1,4 +1,5 @@
 	use super::*;
+	use std::collections::{BTreeSet, HashMap};
 	use crate::render::camera::Camera;
 	use crate::scene::Scene;
 	use crate::scene::build::{ModelBuilder, PartSpec};
@@ -453,6 +454,118 @@
 		scene.particles[0].enabled = true;
 		memory.add_seen(5.0, &scene, &seen);
 		assert!(memory.moments.shows(0));
+	}
+
+	#[test]
+	fn shared_normal_and_roughness_load_once_at_the_largest_demand() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-shared-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let [a, b, normal, rough] = ["a", "b", "normal", "rough"].map(|name| {
+			let path = dir.join(format!("{name}.png"));
+			write_png(&path, 128, 128, false);
+			format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+		});
+		let mut model = ModelBuilder::new("Mem");
+		for (name, color) in [("A", a), ("B", b)] {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.child(part, InstanceBuilder::new("SurfaceAppearance")
+				.with_property("ColorMap", ContentId::from(color.as_str()))
+				.with_property("NormalMap", ContentId::from(normal.as_str()))
+				.with_property("RoughnessMap", ContentId::from(rough.as_str())));
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let mut collector = MemoryCollector::default();
+		collector.add_scene(&scene, &assets);
+		collector.add_seen(0.0, &scene, &parts([(0, 100.0), (1, 0.0)]));
+		std::sync::Arc::make_mut(&mut scene.parts[0]).transparency = 1.0;
+		collector.add_seen(1.0, &scene, &parts([(1, 0.0)]));
+		let (report, loading) = collector.finish_timeline(&HashMap::new(), &assets);
+		let client = report.client.unwrap();
+		assert_eq!((client.sets, client.seen_sets), (2, 1));
+		assert_eq!(client.world_bytes, 3 * 10_936 + 21_872);
+		assert_eq!(client.seen_bytes, 2 * 10_936 + 21_872 + 2_744);
+		assert_eq!(loading.held.last().unwrap().bytes, client.seen_bytes);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn a_moving_particle_can_promote_a_distant_flipbook() {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec::default());
+		model.child(host, InstanceBuilder::new("ParticleEmitter"));
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let emitter = &mut scene.particles[0];
+		emitter.size = Vec3::splat(0.1);
+		emitter.lifetime = (1.0, 1.0);
+		emitter.emission_direction = 2;
+		emitter.speed = (0.0, 0.0);
+		let eye = Vec3::Z * 26.0;
+		let distance = |(min, max)| eye.distance(eye.clamp(min, max));
+		assert!((distance(emitter.flight_centers()) - 25.95).abs() < 0.001);
+		emitter.speed = (25.0, 25.0);
+		assert!((distance(emitter.flight_centers()) - 0.95).abs() < 0.001);
+	}
+
+	#[test]
+	fn delivery_gates_a_pack_before_its_maps_are_shared_with_another_look() {
+		let mut model = ModelBuilder::new("Mem");
+		for id in ["10", "20"] {
+			let host = model.part(&PartSpec { name: id.into(), class: "MeshPart", ..Default::default() });
+			model.child(host, InstanceBuilder::new("SurfaceAppearance")
+				.with_property("TexturePack", ContentId::from(format!("rbxassetid://{id}")))
+				.with_property("ColorMap", ContentId::from("rbxassetid://1")));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let near = scene.parts.iter().position(|part| part.path.ends_with(".10")).unwrap();
+		let mut collector = MemoryCollector::default().excluding(&BTreeSet::from(["10".into(), "1".into()]));
+		collector.add_seen(0.0, &scene, &parts([(near, 600.0), (1 - near, 50.0)]));
+		assert_eq!(collector.sets.len(), 1);
+		assert_eq!(collector.sets[0].1, 50.0, "the denied pack cannot promote the delivered one");
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..Default::default() });
+		let client = collector.finish(&HashMap::new(), &assets).client.unwrap();
+		assert_eq!(client.requested_asset_ids, BTreeSet::from(["10".into(), "20".into()]));
+	}
+
+	#[test]
+	fn excluded_images_stay_in_the_authored_inventory_and_do_not_load_again() {
+		let scene = pictured("Decal");
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..Default::default() });
+		let mut collector = MemoryCollector::default().excluding(&BTreeSet::from(["1".into()]));
+		collector.add_scene(&scene, &assets);
+		for time in [0.0, 1.0] {
+			collector.add_seen(time, &scene, &parts([(0, 1000.0)]));
+		}
+		assert!(collector.sets.is_empty());
+		let report = collector.finish(&HashMap::new(), &assets);
+		assert_eq!(report.textures.unique, 1);
+		let client = report.client.unwrap();
+		assert_eq!((client.seen_bytes, client.world_bytes), (0, 0));
+		assert_eq!(client.excluded_asset_ids, BTreeSet::from(["1".into()]));
+	}
+
+	#[test]
+	fn built_in_materials_share_one_tile_chain_at_the_largest_projection() {
+		let mut model = ModelBuilder::new("Mem");
+		for name in ["Near", "Far"] {
+			model.part(&PartSpec { material: 528, name: name.into(), ..Default::default() });
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		scene.materials.use_2022 = false;
+		let mut memory = MemoryCollector::default();
+		memory.add_seen(0.0, &scene, &parts([(0, 26.625), (1, 5.0)]));
+		assert_eq!(memory.sets.len(), 1);
+		let (set, pixels) = &memory.sets[0];
+		assert_eq!(*pixels, 213.0);
+		let mut infos = TextureInfos::new();
+		for (channel, key) in set.maps.iter().enumerate() {
+			if let Some(key) = key {
+				let side = if channel == 2 { 4 } else { 1024 };
+				infos.insert(key.clone(), Some(TextureInfo { source: TextureSource::Upload, width: side, height: side, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha: channel == 0, file_bytes: 0 }));
+			}
+		}
+		let far = client_textures(&[(set.clone(), 0.0)], 0, &infos);
+		assert_eq!(client_textures(&memory.sets, 0, &infos).seen_bytes - far.seen_bytes, 868_352);
 	}
 
 	/// Two battles' maps swapped in one moment: the second one's parts have come, though the world has no more of them than before.

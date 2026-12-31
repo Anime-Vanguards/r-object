@@ -313,6 +313,9 @@ pub struct CostOptions {
 	/// Decimal asset ids explicitly omitted from playback. Their parts still move and have bounds.
 	#[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
 	pub excluded_meshes: std::collections::BTreeSet<String>,
+	/// Images and texture packs the target client cannot load, even if the local asset cache has them.
+	#[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+	pub excluded_textures: std::collections::BTreeSet<String>,
 	/// Timeline only. Loaded mesh IDs and expected host counts to keep at Transparency 1.
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
 	pub hold_hidden_meshes: Vec<(String, usize)>,
@@ -3650,7 +3653,7 @@ pub fn run(
 		let analysis = Analysis::new(scene, document, renderer.assets(), options);
 		// each view on every core (a map's 20-stud grid, 440 views: 4.6 s one after another)
 		let costs: Vec<ViewCost> = views.par_iter().zip(shots.par_iter()).map(|(view, (camera, width, height))| analysis.view(&view.name, camera, *width as f32 / (*height).max(1) as f32, options)).collect();
-		let memory = options.memory.then(|| memory::measure_seen(scene, &analysis.meshes, renderer.assets(), &memory::seen(scene, &analysis, shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
+		let memory = options.memory.then(|| memory::measure_client(scene, &analysis.meshes, renderer.assets(), &options.excluded_textures, &memory::seen(scene, &analysis, shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
 		(analysis, costs, memory, Vec::new(), 0)
 	};
 	let mut grid_lines = Vec::new();

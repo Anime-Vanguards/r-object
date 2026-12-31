@@ -650,22 +650,28 @@ impl ParticleEmitter {
 
 	/// The flights' part of [`reach`](Self::reach), along the emitter's own axes from where it emits.
 	pub fn flights(&self) -> (Vec3, Vec3) {
-		self.flights_of(self.largest_size())
+		self.flights_of(self.largest_size(), LEAST)
 	}
 
 	/// The box along the world's axes, from where it emits, that holds the flights of particles of a largest Size of `largest`.
 	#[doc(hidden)]
 	pub fn flown(&self, largest: f32) -> (Vec3, Vec3) {
-		self.turned(self.flights_of(largest))
+		self.turned(self.flights_of(largest, LEAST))
 	}
 
-	fn flights_of(&self, largest: f32) -> (Vec3, Vec3) {
+	/// The bounds of the particle centers in local space, without the card radius or minimum culling extent.
+	#[doc(hidden)]
+	pub fn flight_centers(&self) -> (Vec3, Vec3) {
+		self.flights_of(0.0, 0.0)
+	}
+
+	fn flights_of(&self, largest: f32, minimum: f32) -> (Vec3, Vec3) {
 		const STEPS: usize = 5;
 		// (a negative Drag speeds a flight up past what an f32 holds)
 		const FAR: f32 = 1e15;
 		let half = self.size * 0.5;
 		let grown = half + largest;
-		let (mut low, mut high) = (-half.max(Vec3::splat(LEAST)), half.max(Vec3::splat(LEAST)));
+		let (mut low, mut high) = (-half.max(Vec3::splat(minimum)), half.max(Vec3::splat(minimum)));
 		// the directions' box: each angle's least cosine and largest sine
 		let turned = |angle: f32| (angle.abs().min(180.0).to_radians().cos(), angle.abs().min(90.0).to_radians().sin());
 		let ((least_x, side_x), (least_y, side_y)) = (turned(self.spread_angle.x), turned(self.spread_angle.y));

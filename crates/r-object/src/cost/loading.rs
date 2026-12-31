@@ -181,6 +181,24 @@ impl Moments {
 		}
 	}
 
+	/// Replace each look with its resident images. A shared image stays while any owner remains
+	/// and takes the largest demand from any owner, even if a smaller one appears later.
+	pub(super) fn by_image(self, images: &[Vec<usize>]) -> Self {
+		let mut out = Self::default();
+		for (time, look, pixels) in self.sizes {
+			for &image in &images[look] {
+				out.size(time, image, pixels);
+			}
+		}
+		for (time, looks, came) in self.at {
+			let mut shown: Vec<_> = looks.into_iter().flat_map(|look| images[look].iter().copied()).collect();
+			shown.sort_unstable();
+			shown.dedup();
+			out.add(time, shown, came);
+		}
+		out
+	}
+
 	/// Whether the world still shows this texture at the latest moment.
 	#[doc(hidden)]
 	pub fn shows(&self, texture: usize) -> bool {

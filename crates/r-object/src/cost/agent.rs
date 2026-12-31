@@ -253,7 +253,7 @@ pub fn cost(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene
 		.zip(pixels.par_iter())
 		.map(|((cost, (camera, _, _)), counted)| attribute::view(scene, &analysis, &owners, ids, cost, camera, counted.as_ref(), &setup.preset, &setup.quality))
 		.collect();
-	let memory = measure_memory.then(|| memory::measure_seen(scene, &analysis.meshes, setup.renderer.assets(), &memory::seen(scene, &analysis, setup.shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
+	let memory = measure_memory.then(|| memory::measure_client(scene, &analysis.meshes, setup.renderer.assets(), &options.excluded_textures, &memory::seen(scene, &analysis, setup.shots.iter().zip(&costs).map(|((camera, width, height), cost)| (camera, (*width, *height), cost)))));
 	Ok(Costed { analysis, owners, costs, pixels, works, frames, shown, memory })
 }
 
