@@ -232,6 +232,110 @@
 		check(&document, 7.0);
 	}
 
+	// The stationary part has no references of its own. Its only connection is stored on Tip.
+	fn workspace_links(class: &str, holder: Option<&str>, explicit: bool) -> (crate::scene::load::Document, rbx_dom_weak::types::Ref) {
+		use crate::scene::build::cframe;
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		use rbx_dom_weak::types::{ContentId, Variant, Vector3};
+
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let workspace = dom.insert(dom.root_ref(), InstanceBuilder::new("Workspace").with_name("Workspace"));
+		let mut parent = workspace;
+		if let Some(class) = holder {
+			parent = dom.insert(parent, InstanceBuilder::new(class).with_name("Holder"));
+			parent = dom.insert(parent, InstanceBuilder::new("Folder").with_name("Inner"));
+		}
+		let link = |name, position| InstanceBuilder::new("MeshPart")
+			.with_name(name)
+			.with_property("CFrame", cframe(Affine3A::from_translation(position)))
+			.with_property("Size", Vector3::new(2.0, 2.0, 2.0))
+			.with_property("MeshId", ContentId::from("rbxasset://links.mesh"))
+			.with_property("HasSkinnedMesh", true);
+		let root = dom.insert(parent, link("Root", Vec3::ZERO));
+		let tip = dom.insert(workspace, link("Tip", 2.0 * Vec3::Y));
+		let joint = dom.insert(tip, InstanceBuilder::new(class)
+			.with_property("Part0", Variant::Ref(root))
+			.with_property("Part1", Variant::Ref(tip))
+			.with_property("C0", cframe(Affine3A::from_translation(Vec3::Y)))
+			.with_property("C1", cframe(Affine3A::from_translation(-Vec3::Y))));
+		if explicit {
+			dom.insert(root, InstanceBuilder::new("Bone").with_name("Tip").with_property("CFrame", cframe(Affine3A::from_translation(Vec3::new(4.0, 1.0, 0.0)))));
+		}
+		// In the Folder case the unrelated model shares a root with the stationary link.
+		let still = dom.insert(if holder == Some("Folder") { parent } else { workspace }, InstanceBuilder::new("Model").with_name("Separate"));
+		dom.insert(still, link("Still", Vec3::X));
+		(crate::scene::load::Document::new(dom), joint)
+	}
+
+	fn named_link<'a>(scene: &'a crate::scene::Scene, name: &str) -> &'a std::sync::Arc<crate::scene::Part> {
+		scene.parts.iter().find(|part| part.path.ends_with(name)).unwrap()
+	}
+
+	fn link_vertex(scene: &crate::scene::Scene) -> Vec3 {
+		let part = named_link(scene, "Root");
+		let point = 2.0 * Vec3::Y;
+		let Some(skeleton) = &part.skeleton else { return point };
+		let source = chain(Vec::new(), Vec::new(), Vec::new());
+		bone_matrices(&source.bones, skeleton, &part.cframe, UNSCALED)[1].transform_point3(point)
+	}
+
+	#[test]
+	fn joined_mesh_parts_follow_motion_across_workspace_roots() {
+		use crate::scene::{extract, playback::Playback};
+		let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [
+			{"at": 1, "target": "Workspace.Tip", "set": {"CFrame": [-1, 1, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1]}},
+			{"at": 2, "target": "Workspace.Tip", "set": {"CFrame": [1, 1, 0, 0, 1, 0, -1, 0, 0, 0, 0, 1]}}
+		]})).unwrap();
+		for (holder, explicit) in [(None, false), (Some("Folder"), false), (Some("Model"), false), (None, true)] {
+			let (mut document, _) = workspace_links("Motor6D", holder, explicit);
+			let mut reuse = None;
+			let mut still = None;
+			for time in [0.0, 1.5, 2.5, 0.5, 2.25, 1.25] {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				let reuse = reuse.get_or_insert_with(|| extract::RootReuse::new(&document, &resolved.touched()));
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let scene = extract::extract_reusing(&document, reuse, &undo);
+				let fresh = extract::extract(&document);
+				let expected = if explicit {
+					Vec3::new(4.0, 2.0, 0.0)
+				} else if holder == Some("Model") || time < 1.0 {
+					2.0 * Vec3::Y
+				} else {
+					Vec3::new(if time < 2.0 { -1.0 } else { 1.0 }, 1.0, 0.0)
+				};
+				assert_eq!(link_vertex(&fresh), expected);
+				assert_eq!(link_vertex(&scene), expected, "{holder:?} at {time}");
+				assert!(scene == fresh, "{holder:?} at {time}, explicit {explicit}");
+				let current = named_link(&scene, "Still");
+				assert!(std::sync::Arc::ptr_eq(still.get_or_insert_with(|| current.clone()), current));
+				undo.restore(&mut document);
+			}
+		}
+	}
+
+	#[test]
+	fn joined_mesh_parts_follow_enabled_changes_at_both_ends() {
+		use crate::scene::{build::cframe, extract, playback::Changes};
+		for class in ["Motor6D", "Weld", "ManualWeld"] {
+			for explicit in [false, true] {
+				let (mut document, joint) = workspace_links(class, None, explicit);
+				let tip = document.dom.get_by_ref(joint).unwrap().parent();
+				document.dom.get_by_ref_mut(tip).unwrap().properties.insert("CFrame".into(), cframe(Affine3A::from_translation(Vec3::new(2.0, 2.0, 0.0))).into());
+				let mut walk = extract::kept::KeptWalk::new(&document, false);
+				for enabled in [false, true, false, true] {
+					document.dom.get_by_ref_mut(joint).unwrap().properties.insert("Enabled".into(), enabled.into());
+					walk.update_seen(&document, &Changes { props: vec![(joint, "Enabled".into())], ..Default::default() }, None);
+					let fresh = extract::extract(&document);
+					let x = if explicit { 4.0 } else if enabled { 2.0 } else { 0.0 };
+					assert_eq!(link_vertex(&fresh), Vec3::new(x, 2.0, 0.0), "{class} enabled {enabled}");
+					for name in ["Root", "Tip"] {
+						assert_eq!(named_link(walk.scene(), name).skeleton, named_link(&fresh, name).skeleton, "{class} {name} enabled {enabled}");
+					}
+				}
+			}
+		}
+	}
+
 	#[test]
 	fn rotated_tip_bends_its_vertices_about_the_joint() {
 		let part = Affine3A::from_translation(Vec3::new(5.0, 0.0, 0.0));

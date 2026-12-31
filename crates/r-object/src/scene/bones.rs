@@ -288,6 +288,7 @@ fn part_frames(document: &Document, part: Ref, partners: &[Joined], key: &mut St
 		let Some(joint) = document.dom.get_by_ref(entry.joint) else { continue };
 		if other.class != "MeshPart" || !props::bool(other, "HasSkinnedMesh", false)
 			|| other.name == own.name || !matches!(joint.class.as_str(), "Motor6D" | "Weld" | "ManualWeld")
+			|| !props::bool(joint, "Enabled", true)
 		{
 			continue;
 		}

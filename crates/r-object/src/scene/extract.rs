@@ -228,13 +228,10 @@ struct Stretches {
 }
 
 impl RootReuse {
-	/// The stretches of `document`'s walk and those whose entries are kept: its roots no instance a
-	/// playback touches (`touched`: `Resolved::touched`) is above and none of whose instances names (a
-	/// Ref property) an instance outside it; and inside a root something touched is in, cut at the
-	/// touched instances' ancestors, each Model and each part (not a character's limb: its look reads
-	/// its model's Humanoid, clothing and body colours) that names nothing outside it and that nothing
-	/// outside names (a joint elsewhere poses a skinned part by its bones, a Highlight elsewhere
-	/// colours it). A kept stretch is walked again only at a moment whose state changes something in
+	/// Keep self-contained roots unless a playback touches an ancestor (`touched`: `Resolved::touched`).
+	/// Inside a touched root or a folder with external references, keep self-contained Models
+	/// and parts (except character limbs, which read their model's Humanoid, clothing and body
+	/// colours). A kept stretch is walked again only at a moment whose state changes something in
 	/// it otherwise than at its last walk ([`Signature`]): a cutscene's map, its grass and its parts at
 	/// rest are walked once, its animated pieces every frame. A walk through one reads only its own
 	/// instances (and the document's names and services, which a clip's playback changes alike for
@@ -249,7 +246,8 @@ impl RootReuse {
 				current = document.dom.get_by_ref(current).map(|instance| instance.parent()).unwrap_or_else(Ref::none);
 			}
 		}
-		// what names each instance (only needed inside a touched root)
+		// An untouched root can read a moving one through a joint stored on the moving part.
+		// Index incoming references once for both whole roots and stretches within them.
 		let mut named_by: FastMap<Ref, Vec<Ref>> = Default::default();
 		let any_dirty_root = document.roots.iter().any(|root| dirty.contains(root));
 		if any_dirty_root {
@@ -274,10 +272,13 @@ impl RootReuse {
 				current = instance.parent();
 			}
 			any_above |= above;
-			if dirty.contains(&root) {
+			let touched_root = dirty.contains(&root);
+			let kept = !above && !touched_root && self_contained(document, root, &named_by);
+			// A single joined part need not cost the other Models in its folder their cached pieces.
+			if touched_root || (!above && !kept && document.dom.get_by_ref(root).is_some_and(|instance| instance.class == "Folder")) {
 				expand(document, root, &dirty, &named_by, above, &mut units);
 			} else {
-				units.push(Unit::Tree { root, kept: !above && self_contained(document, root, None) });
+				units.push(Unit::Tree { root, kept });
 			}
 		}
 		let mut unit_of: FastMap<Ref, usize> = Default::default();
@@ -474,7 +475,7 @@ fn has_child_parts(document: &Document, referent: Ref) -> bool {
 	false
 }
 
-/// The stretches of the walk at and under `referent`, inside a touched root ([`RootReuse::new`]).
+/// The stretches of the walk under a root that cannot be kept whole ([`RootReuse::new`]).
 fn expand(document: &Document, root: Ref, dirty: &FastSet<Ref>, named_by: &FastMap<Ref, Vec<Ref>>, above: bool, units: &mut Vec<Unit>) {
 	let mut stack = vec![root];
 	while let Some(referent) = stack.pop() {
@@ -496,12 +497,12 @@ fn expand_one<'a>(document: &'a Document, referent: Ref, dirty: &FastSet<Ref>, n
 	let limb = || document.dom.get_by_ref(instance.parent()).is_some_and(|parent| parent.children().iter().any(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "Humanoid")));
 	if part {
 		let container_dirty = dirty.contains(&referent) && has_child_parts(document, referent);
-		units.push(Unit::Tree { root: referent, kept: !above && !container_dirty && !limb() && self_contained(document, referent, Some(named_by)) });
+		units.push(Unit::Tree { root: referent, kept: !above && !container_dirty && !limb() && self_contained(document, referent, named_by) });
 		return None;
 	}
 	if !dirty.contains(&referent) {
 		if class == "Model" {
-			units.push(Unit::Tree { root: referent, kept: !above && self_contained(document, referent, Some(named_by)) });
+			units.push(Unit::Tree { root: referent, kept: !above && self_contained(document, referent, named_by) });
 			return None;
 		}
 		if class != "Folder" {
@@ -516,14 +517,13 @@ fn expand_one<'a>(document: &'a Document, referent: Ref, dirty: &FastSet<Ref>, n
 	Some(instance.children())
 }
 
-/// Whether nothing at or under `root` names an instance outside it, nor (with `named_by`) does
-/// anything outside it name one inside.
-fn self_contained(document: &Document, root: Ref, named_by: Option<&FastMap<Ref, Vec<Ref>>>) -> bool {
+/// Whether references stay inside this tree in both directions.
+fn self_contained(document: &Document, root: Ref, named_by: &FastMap<Ref, Vec<Ref>>) -> bool {
 	let inside: FastSet<Ref> = walk_all(document, root).into_iter().collect();
 	let outward = inside.iter().filter_map(|&referent| document.dom.get_by_ref(referent)).any(|instance| {
 		instance.properties.values().any(|value| matches!(value, rbx_dom_weak::types::Variant::Ref(target) if target.is_some() && !inside.contains(target)))
 	});
-	let inward = named_by.is_some_and(|named_by| inside.iter().any(|referent| named_by.get(referent).is_some_and(|sources| sources.iter().any(|source| !inside.contains(source)))));
+	let inward = inside.iter().any(|referent| named_by.get(referent).is_some_and(|sources| sources.iter().any(|source| !inside.contains(source))));
 	!outward && !inward
 }
 

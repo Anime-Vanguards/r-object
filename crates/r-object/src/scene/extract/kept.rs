@@ -649,11 +649,16 @@ impl KeptWalk {
 				self.bone_host.clear();
 			}
 			self.mark_property(document, referent, name_str, &mut marks.marked, &mut environment);
-			// Bind offsets affect both endpoints without changing the joint index.
-			if matches!(name_str, "C0" | "C1") && props::is_a(inst, "JointInstance") {
+			// Both endpoints read the bind offsets and Enabled through the same joint index.
+			if matches!(name_str, "C0" | "C1" | "Enabled") && props::is_a(inst, "JointInstance") {
 				for target in ["Part0", "Part1"].into_iter().filter_map(|name| props::reference(inst, name)) {
 					if self.index(target).is_some_and(|index| self.slots[index].skinned) {
-						marks.skeleton_only.insert(target);
+						if name_str == "Enabled" {
+							// The set of drivers can change, so the in-place pose update cannot assume fixed names.
+							marks.marked.insert(target);
+						} else {
+							marks.skeleton_only.insert(target);
+						}
 					}
 				}
 			}
