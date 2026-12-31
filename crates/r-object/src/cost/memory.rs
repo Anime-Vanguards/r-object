@@ -1410,7 +1410,7 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 			wear(set.map(|set| MapSet { packed: look.texture_pack.is_some(), ..set }), on_mesh);
 		} else if let Some(texture) = &part.texture {
 			wear(delivery.image(texture), on_mesh);
-		} else if part.composite.is_none() && crate::render::materials::shows_material(part) {
+		} else if part.composite.is_none() && crate::scene::extract::mesh_type::shows_material(part) {
 			if let Some(variant) = scene.materials.variant(part.material, &part.material_variant) {
 				let maps = [&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask];
 				wear(delivery.maps(maps.map(Option::as_deref), variant.texture_pack.as_deref(), packs, false), variant.studs_per_tile);

@@ -804,7 +804,7 @@ pub struct MaterialBinding {
 	pub group: Mutex<Option<([u32; 5], wgpu::BindGroup)>>,
 }
 
-pub use crate::render::materials::shows_material;
+pub use crate::scene::extract::mesh_type::shows_material;
 
 /// A part's draw: which mesh and index range, its instance slot and material bind group.
 #[derive(Clone)]

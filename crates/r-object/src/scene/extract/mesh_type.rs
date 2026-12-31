@@ -32,3 +32,12 @@
 	pub fn draws_nothing(geometry: &crate::scene::Geometry) -> bool {
 		matches!(geometry, crate::scene::Geometry::Special { mesh_type: PRISM | PYRAMID | PARALLEL_RAMP | RIGHT_ANGLE_RAMP | HEAD_WITHOUT_MESH, .. })
 	}
+
+	/// Whether a part without a texture of its own shows its Material's maps: all do but one drawn by a SpecialMesh of MeshType FileMesh
+	/// or Head, or of one that draws nothing. The other MeshTypes, a BlockMesh and a CylinderMesh (turned its own way:
+	/// geometry::cylinder_mesh) show them tiled in studs over the shape as drawn, whatever Scale and Size make it that large
+	/// (render::recorded_mesh_material_tests).
+	#[doc(hidden)]
+	pub fn shows_material(part: &crate::scene::Part) -> bool {
+		!matches!(part.geometry, crate::scene::Geometry::Special { mesh_type: FILE_MESH | HEAD, .. }) && !draws_nothing(&part.geometry)
+	}
