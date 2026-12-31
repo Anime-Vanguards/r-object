@@ -71,7 +71,7 @@ The cost model enables sun shadows at quality 12+, per-pixel local lights at 16+
 
 Only `--preset desktop` applies desktop pricing: its CPU ms is the time a desktop client's render CPU takes for the frame, from prices measured and fitted with Roblox's own `Stats.RenderCPUFrameTime` over 77 views of five maps and twelve recordings, played and held still, on one PC (3.2 % off a view and 3.1 % off half a second of a recording at the median, 4.1 % and 4.8 % where the map or recording is left out of the fit; `prices`, `fidelity.cpuFit`): about 1.04 ms whatever is drawn, 0.1 more under a sun or a moon with shadows, and more for each emitter and its particles, each beam and trail and each group of like parts in the view, whether a wall hides them or not, for each emitter that runs beside the view, for what occlusion culling tests (0.15 ms times the root of its millions of pixels), for each part in the place and each draw (0.9 us), and nothing for the world's triangles. In a timeline every part that moves takes 2.3 us, in the view or not, and every `Decal` or `Texture` on it 2 more. It holds the file's screen GUIs too, where it has a PlayerGui: 0.03 ms once any draws, 0.5 us a draw as any but 0.08 us one that looks like one of the two before it (the same picture, letters, corners of the same size), and 0.05 to 0.13 us a triangle by what it shows (a glyph has two); 8 % off at the median over 35 screens of a game, 3 % over grids of one kind; their draws and triangles stay out of a view's totals, as Roblox counts them apart. A `BillboardGui` or `SurfaceGui` in the view takes 0.7 us beside its draws and 0.09 us a triangle. So a wall in front of emitters and beams saves their draws, not their CPU time.
 
-Desktop `gpuMs` estimates `Stats.RenderGPUFrameTime` at full clock on one fast card. The window costs 0.035 ms plus 0.090 ms per million pixels. `gpuSolidPass` adds 0.007 ms when solids draw and `gpuShadingPass` adds 0.0035 ms once per active kind of shading, shared across the view. The original map fit averaged 4.7 % error over 78 views at 1280 x 720, 5.3 % with one map left out and 6.9 % over 48 views at 1920 x 1080. With the current prices, median error over ten recorded scenes was 7.7 % per frame (8,341 of 23,700 within 5 %) and 6.3 % per half second pooled across takes (139 of 335). A card with little to do can slow its clock and take several times as long. It stands beside `ms`, which holds CPU time alone (how much of the GPU a desktop frame waits for is not known: `gpuToFrame` `value: null`), and is `null` with `--no-pixels`. The preset also reports shader and overdraw work in `gpuUnits`, and ranks findings by combined CPU + `gpuUnits` share so GPU findings are not hidden behind smaller CPU savings. `analysis.json` includes `fidelity` and `unmodeled` sections on every preset so callers know which costs are calibrated versus unmodeled and what measurement settles each gap.
+Desktop `gpuMs` estimates `Stats.RenderGPUFrameTime` at full clock on one fast card. The window costs 0.035 ms plus 0.090 ms per million pixels. `gpuSolidPass` adds 0.007 ms when solids draw and `gpuShadingPass` adds 0.0035 ms once per active kind of shading, shared across the view. The original map fit averaged 4.7 % error over 78 views at 1280 x 720, 5.3 % with one map left out and 6.9 % over 48 views at 1920 x 1080. With pricing recorded at `8cff11d8d8`, median error over ten recorded scenes was 7.7 % per frame (8,341 of 23,700 within 5 %) and 6.3 % per half second pooled across takes (139 of 335). A card with little to do can slow its clock and take several times as long. It stands beside `ms`, which holds CPU time alone (how much of the GPU a desktop frame waits for is not known: `gpuToFrame` `value: null`), and is `null` with `--no-pixels`. The preset also reports shader and overdraw work in `gpuUnits`, and ranks findings by combined CPU + `gpuUnits` share so GPU findings are not hidden behind smaller CPU savings. `analysis.json` includes `fidelity` and `unmodeled` sections on every preset so callers know which costs are calibrated versus unmodeled and what measurement settles each gap.
 
 ### Desktop estimates with earlier measurements
 
@@ -166,6 +166,52 @@ the number of whole-frame medians within 5% from 62 to 69 of 93 and from
 25 to 45 of 50. The second test still matched only 24 of 48 blur increments.
 The host clock alignment was reconstructed after capture. Performance on
 another card, changing loads or delayed readings can differ.
+
+For **one GPU frame in a running session**, `recentGpu` uses five earlier
+measurements paired with estimates of those same frames. It adds the median
+of the five errors (measured minus predicted) to the current estimate and
+floors the result at zero. Use the same camera stream, desktop settings and
+overlay state throughout. Give each stream a new ID at a cut, seek or restart.
+Use whole-frame estimates without other corrections.
+
+An example request for frame 10
+
+```json
+{"metric":"recentGpu","profile":"desktop-1","session":"b","start":1000,
+ "stream":"game","frame":10,"rawMs":[1.0]}
+```
+
+The control covers the seven preceding frames in order. The two most recent
+frames establish continuity while their timings may still be pending.
+
+```json
+{"profile":"desktop-1","session":"b","available":999,"history":[
+ {"frame":3,"stream":"game","rawMs":1,"measuredMs":0.97},
+ {"frame":4,"stream":"game","rawMs":1,"measuredMs":1.24},
+ {"frame":5,"stream":"game","rawMs":1,"measuredMs":1.06},
+ {"frame":6,"stream":"game","rawMs":1,"measuredMs":1.05},
+ {"frame":7,"stream":"game","rawMs":1,"measuredMs":2},
+ {"frame":8,"stream":"game"},
+ {"frame":9,"stream":"game"}]}
+```
+
+The forecast here is 1.06 ms. Use the time the complete control became
+available to the caller. A gap, a different stream, a zero control time
+or a late control leaves the original estimate in place. Use a null
+control if this is a standalone estimate.
+
+In 40 recorded desktop runs, estimates at `547919a06` without an overlay
+matched 8,461 of 23,700 frames within 5%. The earlier measurements alone
+matched 12,852 using their median and the same fallback. Adjusting the
+current estimate matched 13,509. With a fixed overlay the adjusted
+estimate matched 5,834 of 12,047, only 21 more than the earlier median.
+The correction also lost 2,173 previously correct frames without the
+panel and 690 with it.
+Mean absolute error with the overlay was higher than with a separate
+opening measurement. The GPU reading for a frame was recorded two
+updates later. This replay assumed all five readings were available
+by the previous frame. This leaves one update for processing. The
+recordings cannot establish that the estimates arrived in time.
 
 ## Cost attribution
 

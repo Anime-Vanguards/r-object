@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+from decimal import Decimal
 from pathlib import Path
 from statistics import median
 
@@ -15,6 +16,7 @@ INPUTS = {
 	"uiCpu": {"family", "rawMs"},
 	"overlayGpu": {"overlay", "gameMs", "overlayMs"},
 	"clockGpu": {"rawMs"},
+	"recentGpu": {"stream", "frame", "rawMs"},
 }
 
 
@@ -36,10 +38,49 @@ def label(value):
 	return value
 
 
+def frame_number(value):
+	if type(value) is not int or value < 0:
+		raise ValueError("expected a nonnegative integer frame number")
+	return value
+
+
+def recent_gpu(request, control, raw, result):
+	"""Use the five earlier errors ending three updates before this frame."""
+	if set(control) != {"profile", "session", "available", "history"}:
+		raise ValueError("expected a frame history and its context")
+	if control["session"] != request["session"]:
+		return result("need earlier frames in this session")
+	history = control["history"]
+	if not isinstance(history, list):
+		raise ValueError("expected a list of earlier frames")
+	if len(history) != 7:
+		return result("need the seven preceding frames")
+	errors = []
+	for index, entry in enumerate(history):
+		# The two newest updates only establish continuity. Their timings may still be pending.
+		fields = {"frame", "stream"}
+		if index < 5:
+			fields.update(("rawMs", "measuredMs"))
+		if not isinstance(entry, dict) or set(entry) != fields:
+			raise ValueError("expected times only on the first five frames")
+		if frame_number(entry["frame"]) != request["frame"] - 7 + index:
+			return result("gap in frame history")
+		if label(entry["stream"]) != request["stream"]:
+			return result("frame stream changed")
+		if index < 5:
+			expected, measured = number(entry["rawMs"]), number(entry["measuredMs"])
+			if not expected or not measured:
+				return result("zero GPU time in frame history")
+			errors.append(Decimal(str(measured)) - Decimal(str(expected)))
+	offset = median(errors)
+	forecast = number(float(max(0, Decimal(str(raw[0])) + offset)))
+	return result(None, [forecast], offsetMs=float(offset), samples=len(errors))
+
+
 def predict(request, control):
 	"""Use the chosen control only if it was available before this estimate was needed."""
 	if not isinstance(request, dict) or not isinstance(request.get("metric"), str) or request["metric"] not in INPUTS:
-		raise ValueError("expected uiCpu, overlayGpu or clockGpu")
+		raise ValueError("expected uiCpu, overlayGpu, clockGpu or recentGpu")
 	metric = request["metric"]
 	if set(request) != INPUTS[metric] | {"metric", "profile", "session", "start"}:
 		raise ValueError("supply only the simulated times and their context")
@@ -55,6 +96,11 @@ def predict(request, control):
 		raw = times(request["rawMs"])
 		if metric == "uiCpu":
 			family = label(request["family"])
+		elif metric == "recentGpu":
+			frame_number(request["frame"])
+			label(request["stream"])
+			if len(raw) != 1:
+				raise ValueError("expected one whole-frame estimate")
 
 	def result(reason, forecast=None, **details):
 		return dict(metric=request["metric"], session=session, profile=profile, rawMs=raw,
@@ -70,6 +116,8 @@ def predict(request, control):
 	if available >= start:
 		return result("control was not ready before the start")
 	same = label(control["session"]) == session
+	if metric == "recentGpu":
+		return recent_gpu(request, control, raw, result)
 	if metric == "clockGpu":
 		if set(control) != {"profile", "session", "sampled", "available", "graphicsMHz"}:
 			raise ValueError("expected only the graphics clock reading and its context")
