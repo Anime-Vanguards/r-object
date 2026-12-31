@@ -473,21 +473,44 @@
 		}
 	}
 
+	fn direct_bytes(scene: &Scene, width: u32, height: u32, pixels: f32) -> u64 {
+		let mut memory = MemoryCollector::default();
+		memory.add_seen(0.0, scene, &parts([(0, pixels)]));
+		let key = memory.sets[0].0.maps[0].clone().unwrap();
+		let info = TextureInfo { source: TextureSource::Upload, width, height, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha: true, file_bytes: 0 };
+		client_textures(&memory.sets, 0, &TextureInfos::from([(key, Some(info))])).seen_bytes
+	}
+
 	#[test]
 	fn direct_uploads_stream_the_processed_mips_at_their_own_thresholds() {
 		let scene = pictured("Decal");
 		for (side, processed) in [(400, 384), (800, 768), (1000, 896), (1024, 1024)] {
-			let bytes = |pixels| {
-				let mut memory = MemoryCollector::default();
-				memory.add_seen(0.0, &scene, &parts([(0, pixels)]));
-				let key = memory.sets[0].0.maps[0].clone().unwrap();
-				let info = TextureInfo { source: TextureSource::Upload, width: side, height: side, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha: true, file_bytes: 0 };
-				client_textures(&memory.sets, 0, &TextureInfos::from([(key, Some(info))])).seen_bytes
-			};
+			let bytes = |pixels| direct_bytes(&scene, side, side, pixels);
 			let threshold = processed as f32 / (2.0 * 1.535);
 			let full = bytes(1000.0);
 			assert_eq!(full - bytes(threshold * 0.99), processed * processed);
 			assert_eq!(bytes(threshold * 1.01), full);
+		}
+	}
+
+	#[test]
+	fn direct_mips_align_both_axes_at_the_resident_tail() {
+		let scene = pictured("Decal");
+		// Bytes added by successive promotions on client 0.751, smallest first.
+		for (width, height, first, count) in [
+			(360, 360, 7_744, 3), (420, 420, 10_816, 3), (406, 406, 9_216, 3),
+			(210, 420, 4_992, 3), (280, 420, 6_656, 3), (512, 256, 8_192, 3),
+			(521, 1018, 7_680, 4), (750, 512, 5_632, 4), (1000, 1000, 3_136, 5),
+			(800, 800, 9_216, 4), (400, 400, 9_216, 3), (128, 128, 4_096, 2),
+		] {
+			let bytes = |pixels| direct_bytes(&scene, width, height, pixels);
+			let mut previous = bytes(0.0);
+			for i in 0..count {
+				let next = bytes(width.max(height) as f32 / (1u32 << (count - i)) as f32);
+				assert_eq!(next - previous, first * 4u64.pow(i), "{width} x {height}, promotion {i}");
+				previous = next;
+			}
+			assert_eq!(previous, bytes(f32::INFINITY));
 		}
 	}
 

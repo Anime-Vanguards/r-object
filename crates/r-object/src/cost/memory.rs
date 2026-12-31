@@ -400,6 +400,16 @@ pub struct TextureInfo {
 	pub file_bytes: u64,
 }
 
+impl TextureInfo {
+	fn desktop_block(&self, is_normal: bool) -> (u64, &'static str) {
+		match self.format.block_bytes() {
+			Some(bytes) => (bytes as u64, format_name(self.format)),
+			None if !self.has_alpha && !is_normal => (8, "bc1"),
+			None => (16, "bc3"),
+		}
+	}
+}
+
 /// What was read of each texture, by its key; `None` for one that did not load.
 #[doc(hidden)]
 pub type TextureInfos = HashMap<String, Option<TextureInfo>>;
@@ -435,59 +445,77 @@ impl MapSet {
 		maps.iter().any(Option::is_some).then_some(Self { maps, packed: false, uncompressed, gui: false })
 	}
 
-	// Processed packs use the power of two below the upload. Direct compressed uploads
-	// keep finer steps: a square of 400, 800 or 1000 loaded as 384, 768 or 896 respectively.
-	fn dimensions(&self, info: &TextureInfo) -> (u32, u32) {
-		let side = |pixels: u32| {
-			let power = pixels.max(1).ilog2();
-			if self.packed {
-				1 << power
-			} else if info.source == TextureSource::Upload && !self.gui && !self.uncompressed && info.width == info.height {
-				let shift = power.saturating_sub(2);
-				(pixels >> shift) << shift
-			} else {
-				pixels
+	// Processed packs use the power of two below the upload. For direct uploads the
+	// first resident mip aligns both axes to whole BC blocks. Client 0.751 promoted
+	// 420 x 420 through 104, 208 and 416, and 521 x 1018 through 64 x 120 to 512 x 960.
+	fn dimensions(&self, info: &TextureInfo, is_normal: bool) -> (u32, u32) {
+		let (w, h) = (info.width, info.height);
+		if self.packed {
+			let power = |side: u32| 1 << side.max(1).ilog2();
+			return (power(w), power(h));
+		}
+		if info.source != TextureSource::Upload || self.gui || self.uncompressed || (w.is_power_of_two() && h.is_power_of_two()) {
+			return (w, h);
+		}
+		let (block, _) = info.desktop_block(is_normal);
+		for level in 0..=16 {
+			let bytes = mip_chain_bytes(w >> level, h >> level, info.depth, info.layers, |x, y| block_bytes_for(x, y, 4, 4, block));
+			if bytes <= TAIL_BYTES {
+				// Don't shrink an axis below one block, or resize an image with no promotions.
+				let quantum = 4 << level;
+				let align = |side: u32| if level == 0 || side < quantum { side } else { side / quantum * quantum };
+				return (align(w), align(h));
 			}
-		};
-		(side(info.width), side(info.height))
+		}
+		(w, h)
+	}
+
+	// Use the same dimensions for mip thresholds and charges, without changing the upload inventory.
+	fn processed(&self, infos: &TextureInfos) -> [Option<TextureInfo>; 5] {
+		std::array::from_fn(|channel| {
+			let mut info = infos.get(self.maps[channel].as_ref()?)?.clone()?;
+			if matches!(channel, 2 | 3) {
+				info.has_alpha = false;
+			}
+			(info.width, info.height) = self.dimensions(&info, channel == 1);
+			Some(info)
+		})
 	}
 
 	/// The bytes of each of its textures on a desktop where one picture stands `pixels` large on the screen (infinity: whole, 0: no view draws it).
 	/// Metalness and roughness share one opaque texture.
-	fn images(&self, infos: &TextureInfos, pixels: f32) -> [u64; 4] {
-		let bytes = |key: &Option<String>, is_normal: bool, opaque: bool| {
-			let Some(info) = key.as_ref().and_then(|key| infos.get(key)?.as_ref()) else { return 0 };
+	fn images(&self, processed: &[Option<TextureInfo>; 5], pixels: f32) -> [u64; 4] {
+		let bytes = |channel: usize| {
+			let Some(info) = &processed[channel] else { return 0 };
+			let is_normal = channel == 1;
 			let wanted = TextureWanted { uri: String::new(), is_normal, uncompressed: self.uncompressed, gui: self.gui, references: 1 };
-			let (width, height) = self.dimensions(info);
+			let (width, height) = (info.width, info.height);
 			let from = |level: u32| {
-				let info = TextureInfo { width: (width >> level).max(1), height: (height >> level).max(1), has_alpha: info.has_alpha && !opaque, ..info.clone() };
+				let info = TextureInfo { width: (width >> level).max(1), height: (height >> level).max(1), ..info.clone() };
 				build_texture_entry(String::new(), &wanted, &info).desktop_bc_mip_bytes
 			};
 			let level = level(width.max(height), pixels);
 			(0..level).map(from).find(|&bytes| bytes <= TAIL_BYTES).unwrap_or_else(|| from(level))
 		};
-		let [color, normal, metalness, roughness, emissive] = &self.maps;
-		[bytes(color, false, false), bytes(normal, true, false), bytes(metalness, false, true).max(bytes(roughness, false, true)), bytes(emissive, false, false)]
+		[bytes(0), bytes(1), bytes(2).max(bytes(3)), bytes(4)]
 	}
 
 	/// All of [`Self::images`].
 	fn bytes(&self, infos: &TextureInfos, pixels: f32) -> u64 {
-		self.images(infos, pixels).iter().sum()
+		self.images(&self.processed(infos), pixels).iter().sum()
 	}
 
 	/// [`Self::images`] at every size of a picture that changes them: from more than how many pixels on, the smallest first.
 	fn steps(&self, infos: &TextureInfos) -> Vec<(f32, Vec<u64>)> {
-		let sides = self.maps.iter().flatten().filter_map(|key| infos.get(key)?.as_ref()).map(|info| {
-			let (width, height) = self.dimensions(info);
-			width.max(height)
-		});
+		let processed = self.processed(infos);
+		let sides = processed.iter().flatten().map(|info| info.width.max(info.height));
 		// (where `level` goes from one version to the next)
 		let mut from: Vec<f32> = sides.flat_map(|side| (1..=16).map(move |level| side as f32 / (MARGIN * (1u32 << level) as f32))).collect();
 		from.sort_by(f32::total_cmp);
 		from.dedup();
-		let mut out = vec![(0.0, self.images(infos, 0.0).to_vec())];
+		let mut out = vec![(0.0, self.images(&processed, 0.0).to_vec())];
 		for from in from {
-			let images = self.images(infos, from * 1.0001).to_vec();
+			let images = self.images(&processed, from * 1.0001).to_vec();
 			if out.last().is_some_and(|(_, last)| *last != images) {
 				out.push((from, images));
 			}
@@ -1571,11 +1599,7 @@ fn build_texture_entry(id: String, wanted: &TextureWanted, info: &TextureInfo) -
 	let TextureWanted { is_normal, uncompressed, gui, references, .. } = *wanted;
 	let rgba8_base_bytes = u64::from(info.width.max(1)) * u64::from(info.height.max(1)) * 4 * u64::from(info.depth.max(1)) * u64::from(info.layers.max(1));
 	let rgba8_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| u64::from(w) * u64::from(h) * 4);
-	let (bc_block_bytes, desktop_bc_format) = match info.format.block_bytes() {
-		Some(bytes) => (bytes as u64, format_name(info.format)),
-		None if !info.has_alpha && !is_normal => (8, "bc1"),
-		None => (16, "bc3"),
-	};
+	let (bc_block_bytes, desktop_bc_format) = info.desktop_block(is_normal);
 	let desktop_bc_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| block_bytes_for(w, h, 4, 4, bc_block_bytes));
 	let (etc2_block_bytes, mobile_etc2_format) = if info.has_alpha { (16u64, "etc2_rgba8") } else { (8u64, "etc2_rgb8") };
 	let mobile_etc2_mip_bytes = mip_chain_bytes(info.width, info.height, info.depth, info.layers, |w, h| block_bytes_for(w, h, 4, 4, etc2_block_bytes));
