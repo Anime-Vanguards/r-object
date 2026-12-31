@@ -981,6 +981,12 @@ pub fn wind_on(document: &Document, emitter: &Instance) -> Vec3 {
 	if props::bool(emitter, "WindAffectsDrag", false) { global_wind(document) } else { Vec3::ZERO }
 }
 
+/// Whether the wind blows on what an effect emits: a Fire and a Smoke, and an emitter with WindAffectsDrag and a Drag over 0.
+#[doc(hidden)]
+pub fn feels_wind(effect: &Instance) -> bool {
+	matches!(effect.class.as_str(), "Fire" | "Smoke") || props::f32(effect, "Drag", 0.0) > 0.0 && props::bool(effect, "WindAffectsDrag", false)
+}
+
 /// The wind of a document: Workspace.GlobalWind of a place, or the one a recorder wrote onto the Terrain at the top of a recording,
 /// whatever Workspace a playback gave that to hold its clouds ([`Document::give_lighting`]). A model file has neither: no wind.
 #[doc(hidden)]

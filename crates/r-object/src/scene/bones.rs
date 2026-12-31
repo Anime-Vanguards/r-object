@@ -333,7 +333,8 @@ fn part_frames(document: &Document, part: Ref, partners: &[Joined], key: &mut St
 }
 
 /// Whether an instance joins two parts ([`joints`]).
-fn is_joint(instance: &rbx_dom_weak::Instance) -> bool {
+#[doc(hidden)]
+pub fn is_joint(instance: &rbx_dom_weak::Instance) -> bool {
 	props::is_a(instance, "JointInstance") || instance.class == "WeldConstraint"
 }
 
