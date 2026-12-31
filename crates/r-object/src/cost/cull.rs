@@ -28,10 +28,19 @@ pub fn grid(aspect: f32) -> (u32, u32) {
 	if aspect < 1.0 { (short, long) } else { (long, short) }
 }
 
-/// The points of a cell of [`grid`] that must be covered for it to hide, across and down: at 1/8, 3/8, 5/8 and 7/8 of its
-/// height; at 1/8 and 5/8 of its width in the first two of every four cells, 3/8 and 7/8 in the other two (client 0.751:
-/// notes/occlusion.md "The grid").
-const POINTS: (u32, u32) = (2, 4);
+/// Depth samples per cell of [`grid`], across and down. Both must be covered to hide the cell.
+const POINTS: (u32, u32) = (2, 1);
+
+/// One point in each horizontal half of a cell. Its vertical quarter rotates with the row,
+/// in opposite directions in adjacent columns.
+/// A slit alone measures the two axes separately. A small hole measures them together
+/// (client 0.751, notes/occlusion.md "The grid").
+fn sample_point(x: i32, y: i32) -> (f32, f32) {
+	const QUARTERS: [i32; 8] = [0, 2, 1, 3, 1, 3, 0, 2];
+	let row = if x & 2 == 0 { y } else { -y };
+	let phase = (row + QUARTERS[(x & 7) as usize]) & 3;
+	(x as f32 + if x & 4 == 0 { 0.25 } else { 0.75 }, y as f32 + 0.125 + phase as f32 * 0.25)
+}
 
 /// How far past its edges an occluder covers those points, in cells.
 const REACH: f32 = 1.0 / 64.0;
@@ -243,14 +252,10 @@ impl Fill {
 		let (top, bottom) = (a.1.min(b.1).min(c.1) - down, a.1.max(b.1).max(c.1) + down);
 		let (low, high) = (self.inverse[0].min(self.inverse[1]).min(self.inverse[2]), self.inverse[0].max(self.inverse[1]).max(self.inverse[2]));
 		for y in self.rows.0..=self.rows.1 {
-			let py = y as f32 + 0.5;
-			if py < top || py > bottom {
-				continue;
-			}
 			for x in self.columns.0..=self.columns.1 {
 				let index = (y as u32 * width + x as u32) as usize;
-				let px = x as f32 + if x & 4 == 0 { 0.25 } else { 0.75 };
-				if depths[index] <= self.below || px < left || px > right {
+				let (px, py) = sample_point(x, y);
+				if depths[index] <= self.below || px < left || px > right || py < top || py > bottom {
 					continue;
 				}
 				let w0 = ((b.0 - px) * (c.1 - py) - (b.1 - py) * (c.0 - px)) / self.area;
@@ -452,7 +457,7 @@ impl Culler {
 	}
 
 	/// A culler that hides what client 0.751 does (notes/occlusion.md "The grid"): a grid of 512 x 256 cells in a view of 16:9
-	/// ([`grid`]), a cell hiding when its eight points are covered ([`POINTS`]), and a box tested by every cell within half a
+	/// ([`grid`]), a cell hiding when both points are covered ([`POINTS`]), and a box tested by every cell within half a
 	/// cell of its rectangle.
 	pub fn measured(camera: &Camera, aspect: f32) -> Self {
 		let height = ((BUFFER_WIDTH as f32 / aspect.max(0.01)).round() as u32).clamp(16, 4096);
@@ -1324,6 +1329,39 @@ mod tests {
 		Camera { eye: Vec3::ZERO, world: Affine3A::IDENTITY, fov: 70.0, near: 0.1, pull: 0.0 }
 	}
 
+	// Five walls leave a hole an eighth of a cell wide and high. The same 12 triangles
+	// behind it appeared or disappeared in Studio as the hole moved (notes/occlusion.md).
+	#[test]
+	fn an_opening_must_meet_both_coordinates_of_one_sample() {
+		let camera = Camera { fov: 90.0, ..camera() };
+		let wall = |x0: f32, x1: f32, y0: f32, y1: f32, d: f32| {
+			let scale = Vec3::new(d / 144.0, d / 128.0, 1.0);
+			let center = Vec3::new((x0 + x1) * 0.5 - 256.0, 128.0 - (y0 + y1) * 0.5, -d - 0.05);
+			block_triangles(&Affine3A::from_translation(center * scale), Vec3::new(x1 - x0, y1 - y0, 0.1) * scale)
+		};
+		let shows = |x: f32, y: f32| {
+			let mut c = Culler::measured(&camera, 16.0 / 9.0);
+			let half = 0.0625;
+			// A second, fixed opening between sample columns.
+			let spare = 272.375;
+			for (left, right) in [(192.0, x - half), (x + half, spare - half), (spare + half, 320.0)] {
+				c.occlude_as(&wall(left, right, 64.0, 192.0, 72.0), 0);
+			}
+			for (top, bottom) in [(64.0, y - half), (y + half, 192.0)] {
+				c.occlude_as(&wall(192.0, 320.0, top, bottom, 74.0), 0);
+			}
+			c.visible((Vec3::new(-24.0, -18.0, -144.1), Vec3::new(24.0, 18.0, -144.0)))
+		};
+		for (x, y, expected) in [
+			(248.125, 128.125, true), (248.125, 128.375, false), (248.375, 128.125, false),
+			(248.625, 128.625, true), (250.375, 128.125, false), (250.375, 128.375, true),
+			(248.125, 129.375, true), (257.125, 121.125, true), (257.125, 121.625, false),
+			(259.375, 121.875, true), (259.375, 121.375, false), (259.875, 121.375, true),
+		] {
+			assert_eq!(shows(x, y), expected, "hole at {x}, {y}");
+		}
+	}
+
 	#[test]
 	fn a_wall_hides_what_is_behind_it() {
 		let mut culler = Culler::new(&camera(), 1.5);
@@ -1489,7 +1527,7 @@ mod tests {
 	/// left one must reach for the bar to hide while a second one stands from .6 of the cell or from its end on, and how far in
 	/// the second may begin while the first ends at the cell or at .6 of it. The same down the picture (camera rolled a quarter).
 	#[test]
-	fn a_cell_hides_when_its_eight_points_are_covered() {
+	fn long_slits_measure_the_sample_positions_along_each_axis() {
 		let ty = 35f32.to_radians().tan();
 		let hides = |down: bool, cell: f32, first: f32, second: f32| {
 			let (half, tan) = if down { (128.0, ty) } else { (256.0, ty * 16.0 / 9.0) };
