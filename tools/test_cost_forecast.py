@@ -221,5 +221,100 @@ class SceneCountTests(unittest.TestCase):
 			predict(self.request, self.control)
 
 
+class LoadedCountTests(unittest.TestCase):
+	def setUp(self):
+		self.facts = dict(meshes={"oak": 4, "ash": 2}, failed=[], mutedTargets=[],
+						  lateFields={}, excludedByClass={}, late=0, parts=12, tracks=6, hidden=[], hiddenParts=0,
+						  hiddenTargets=[])
+		self.reduced = dict(self.facts, meshes={"oak": 4}, failed=["ash", "elm"], mutedTargets=[2, 1],
+							lateFields={"MeshId": 2}, excludedByClass={"MeshPart": 2}, late=2, parts=10, tracks=3)
+		self.full = [[3, 500, 7, 240], [4, 600, 6, 180]]
+		self.small = [[2, 200, 3, 160], [0, 0, 0, 0]]
+		self.plans = [dict(inventory="full", facts=self.facts, frames=self.full),
+					  dict(inventory="reduced", facts=self.reduced, frames=self.small)]
+		self.request = dict(metric="loadedCounts", session="one", sequence="front", profile="desktop",
+							start=2, plans=self.plans)
+		self.control = dict(session="one", sequence="front", profile="desktop", available=1, facts=self.reduced)
+
+	def test_one_inventory_for_the_whole_sequence(self):
+		observed = dict(self.reduced, failed=["elm", "ash"], mutedTargets=[1, 2])
+		answer = predict(self.request, dict(self.control, facts=observed))
+		self.assertEqual(answer["rawCounts"], self.full)
+		self.assertEqual(answer["forecastCounts"], self.small)
+		self.assertEqual(answer["inventory"], "reduced")
+		self.assertIsNone(answer["fallback"])
+		answer["forecastCounts"][0][0] = 9
+		self.assertEqual(self.small[0][0], 2)
+		answer = predict(self.request, dict(self.control, facts=self.facts))
+		self.assertEqual(answer["forecastCounts"], self.full)
+		self.assertEqual(answer["inventory"], "full")
+		self.assertIsNone(answer["fallback"])
+
+	def test_deliberate_omissions_are_separate_from_failures(self):
+		hidden = dict(self.facts, hidden=["ash"], hiddenParts=2, hiddenTargets=[1, 2], tracks=3)
+		self.plans.append(dict(inventory="hidden", facts=hidden, frames=self.small))
+		answer = predict(self.request, dict(self.control, facts=hidden))
+		self.assertEqual(answer["inventory"], "hidden")
+		for unknown in [dict(hidden, hiddenTargets=[1]), dict(hidden, mutedTargets=[2], hiddenTargets=[1])]:
+			self.assertIsNone(predict(self.request, dict(self.control, facts=unknown))["inventory"])
+		self.assertEqual(predict(self.request, self.control)["inventory"], "reduced")
+
+	def test_fallback_does_not_authorize_frame_history(self):
+		controls = [None, dict(self.control, facts=None), dict(self.control, available=2),
+					dict(self.control, available=3), dict(self.control, sequence="back"),
+					dict(self.control, session="two"), dict(self.control, profile="laptop")]
+		for change in [dict(meshes={"oak": 2}), dict(failed=["elm"]), dict(mutedTargets=[2]),
+					   dict(lateFields={"Image": 2}), dict(excludedByClass={}), dict(tracks=4),
+					   dict(parts=9), dict(late=3, lateFields={"MeshId": 3}), dict(hidden=["oak"], hiddenParts=1)]:
+			controls.append(dict(self.control, facts=dict(self.reduced, **change)))
+		for control in controls:
+			with self.subTest(control=control):
+				answer = predict(self.request, control)
+				self.assertEqual(answer["forecastCounts"], self.full)
+				self.assertIsNone(answer["inventory"])
+				self.assertTrue(answer["fallback"])
+
+	def test_use_history_only_for_known_plans(self):
+		history = []
+		for i in range(7):
+			entry = dict(frame=i, stream="main")
+			if i < 5:
+				entry.update(rawCounts=self.full[0], measuredCounts=self.small[0])
+			history.append(entry)
+		self.plans[0]["frames"] = self.full * 4
+		self.plans[1]["frames"] = self.small * 4
+		for facts in [None, self.facts]:
+			plan = predict(self.request, dict(self.control, facts=facts))
+			frame = plan["forecastCounts"][7]
+			if plan["inventory"] is not None:
+				context = dict(session="one", profile="desktop", inventory=plan["inventory"])
+				target = dict(context, metric="recentCounts", frame=7, stream="main", start=10, rawCounts=frame)
+				frame = predict(target, dict(context, history=history, available=9))["forecastCounts"]
+			self.assertEqual(frame, self.full[1] if facts is None else [3, 300, 2, 100])
+
+	def test_ambiguous_or_malformed_plans(self):
+		for wrong in [dict(inventory="full"), dict(facts=self.facts), dict(frames=[self.small[0]]),
+					  dict(frames=[self.small[0], [1, 2, 3, True]]), dict(measuredCounts=self.small)]:
+			plans = [self.plans[0], dict(self.plans[1], **wrong)]
+			with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+				predict(dict(self.request, plans=plans), None)
+		with self.assertRaises(ValueError):
+			predict(dict(self.request, plans=[]), self.control)
+
+	def test_only_inventory_information_in_control(self):
+		for wrong in [dict(failed=["ash", "ash"]), dict(failed=["oak"]), dict(mutedTargets=[2, 2]),
+					  dict(hidden=["ash"], hiddenParts=1), dict(hiddenParts=1), dict(hidden=["oak"]),
+					  dict(meshes={"oak": True}), dict(lateFields={"item": 0}),
+					  dict(late=1), dict(lateFields={}), dict(parts=1.5), dict(tracks=-1),
+					  dict(hiddenTargets=[4]), dict(hidden=["oak"], hiddenParts=2, hiddenTargets=[2]),
+					  dict(measuredCounts=self.small)]:
+			with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+				predict(self.request, dict(self.control, facts=dict(self.reduced, **wrong)))
+		with self.assertRaises(ValueError):
+			predict(self.request, dict(self.control, measuredCounts=self.small))
+		with self.assertRaises(ValueError):
+			predict(self.request, dict(self.control, facts={"parts": 10}))
+
+
 if __name__ == "__main__":
 	unittest.main()

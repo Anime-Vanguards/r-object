@@ -76,8 +76,9 @@ Desktop `gpuMs` estimates `Stats.RenderGPUFrameTime` at full clock on one fast c
 ### Desktop estimates with earlier measurements
 
 `python -I tools/cost_forecast.py request.json control.json` reports both the original
-estimate (`rawMs`) and an optional estimate under measured conditions (`forecastMs`).
-Use milliseconds for all costs. The two arrays follow the input order.
+estimate and an optional estimate under measured conditions. Timings use
+`rawMs` and `forecastMs` in milliseconds. Scene counts use `rawCounts` and
+`forecastCounts`. Both arrays follow the input order.
 The control must have been available **before** the requested start. Use the same
 clock or frame sequence for both markers and leave time for processing. The caller
 supplies those markers and identifies the session, machine and settings. Give each
@@ -245,8 +246,9 @@ without earlier measurements.
  {"frame":9,"stream":"main"}]}
 ```
 
-Start a new stream after a seek or restart and whenever the camera,
-overlay state or loaded content changes.
+Start a new stream after a seek, restart or camera cut and whenever the
+overlay state or loaded content changes. Continuous camera motion along
+the prepared path stays in the same stream.
 Pair each public reading with its original simulated frame, accounting
 for the delay in the counter. Record when the whole history became
 available. Use the same clock for `available` and `start`. Late readings,
@@ -267,6 +269,72 @@ lost eight matches overall and shadow draws lost eight. These results
 used counters read two updates after each command, with the estimates
 fixed inside the client before applying the next command. They do not
 establish that a separate process can deliver its forecasts in time.
+
+### Choosing counts before playback
+
+Use `loadedCounts` once for a fixed sequence when the client can identify
+the loaded scene before the first command. Prepare one simulated count
+sequence per inventory, in the same frame order. Put the original first.
+Run `python -I tools/cost_forecast.py request.json control.json` with a
+request like this one.
+
+```json
+{"metric":"loadedCounts","profile":"desktop-1","session":"b","sequence":"front","start":1000,
+ "plans":[
+  {"inventory":"full","frames":[[7,800,4,160],[8,960,4,160]],
+   "facts":{"meshes":{"oak":200,"ash":80},"failed":[],"mutedTargets":[],
+            "excludedByClass":{},"lateFields":{},"late":0,"parts":8,"tracks":4,
+            "hidden":[],"hiddenParts":0,"hiddenTargets":[]}},
+  {"inventory":"partial","frames":[[6,720,3,80],[7,880,3,80]],
+   "facts":{"meshes":{"oak":200},"failed":["ash"],"mutedTargets":[2],
+            "excludedByClass":{"MeshPart":1},"lateFields":{"MeshId":1},"late":1,
+            "parts":7,"tracks":3,"hidden":[],"hiddenParts":0,"hiddenTargets":[]}}]}
+```
+
+Record the control independently. Use the same profile, session, sequence
+and clock as the request. Record when the complete inventory was available.
+
+```json
+{"profile":"desktop-1","session":"b","sequence":"front","available":990,
+ "facts":{"meshes":{"oak":200},"failed":["ash"],"mutedTargets":[2],
+          "excludedByClass":{"MeshPart":1},"lateFields":{"MeshId":1},"late":1,
+          "parts":7,"tracks":3,"hidden":[],"hiddenParts":0,"hiddenTargets":[]}}
+```
+
+Use the loaded triangle count by mesh key, failed content keys, muted
+numeric target IDs before any deliberate omissions, exclusions by class,
+late fields by name and their total, Workspace part count and active track
+count. Omit zero entries from count maps. Check the camera path, content
+and commands and use the same counting rules on every plan and control.
+
+For deliberate omissions, record the loaded mesh keys, the number of
+hidden parts and their newly muted target IDs separately. Count every
+hidden host, including those outside Workspace. Confirm that every host
+of each listed key is hidden. Supply null facts if only part of a group
+is hidden, if you cannot verify the mask or if the same key can refer to
+different geometry.
+
+The example returns `inventory` of `partial` and the second plan's
+`forecastCounts`. The first plan remains visible as `rawCounts`. Each
+label and each set of facts must be unique. A null control, null facts,
+unrecognized inventory, wrong context or late control keeps the original
+counts and sets `inventory` to null. Skip history in this case. With a
+known inventory and earlier readings, pass its label and each selected
+frame as `inventory` and `rawCounts` to `recentCounts`. Discard history
+when the inventory changes. Keep GPU timing separate.
+
+Two controlled desktop recordings hid the same 742 parts before playback.
+Matching all four counts within 5% improved from 4 to 882 of 2,624 frames
+with the selected plan alone. For scene draws alone, 603 previous matches
+missed by more than 10%. With earlier readings on both plans, four-count
+matches rose from 1,715 to 2,128 with 443 gains and 30 losses. Scene draws
+still lost 125 matches, including 86 errors over 10%. Of those 86, 62 came
+at startup and transitions without history. Check draws separately if they
+drive the decision. This test used deliberate omissions on one path. It
+does not establish accuracy on a new path or during a loading failure.
+The client selected the plan before playback. The command line replay
+used the known list of hidden keys and the recorded host counts and target
+IDs to reproduce that choice. It did not discover the omission itself.
 
 ## Cost attribution
 

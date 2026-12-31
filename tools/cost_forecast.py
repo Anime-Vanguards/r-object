@@ -1,4 +1,4 @@
-"""Estimate desktop times or scene counts from earlier measurements. See docs/cost-loop.md."""
+"""Estimate desktop times and scene counts from earlier observations. See docs/cost-loop.md."""
 
 import argparse
 import json
@@ -18,6 +18,7 @@ INPUTS = {
 	"clockGpu": {"rawMs"},
 	"recentGpu": {"stream", "frame", "rawMs"},
 	"recentCounts": {"stream", "frame", "inventory", "rawCounts"},
+	"loadedCounts": {"sequence", "plans"},
 }
 
 
@@ -39,9 +40,9 @@ def label(value):
 	return value
 
 
-def frame_number(value):
+def nonnegative_integer(value):
 	if type(value) is not int or value < 0:
-		raise ValueError("expected a nonnegative integer frame number")
+		raise ValueError("expected a nonnegative integer")
 	return value
 
 
@@ -50,6 +51,96 @@ def counts(values):
 			or any(type(v) is not int or v < 0 for v in values)):
 		raise ValueError("expected four nonnegative integer scene and shadow counts")
 	return values
+
+
+def inventory_facts(facts):
+	"""Canonical pre-playback observations, independent of discovery order."""
+	fields = {"meshes", "failed", "mutedTargets", "excludedByClass", "lateFields", "late", "parts", "tracks",
+			  "hidden", "hiddenParts", "hiddenTargets"}
+	if not isinstance(facts, dict) or set(facts) != fields:
+		raise ValueError("expected complete inventory observations")
+
+	def totals(name):
+		values = facts[name]
+		if not isinstance(values, dict) or any(type(n) is not int or n <= 0 for n in values.values()):
+			raise ValueError(f"expected positive integer counts for {name}")
+		return tuple(sorted((label(k), n) for k, n in values.items()))
+
+	def identifiers(name, validate):
+		values = facts[name]
+		if not isinstance(values, list):
+			raise ValueError(f"expected an array of {name}")
+		unique = frozenset(validate(x) for x in values)
+		if len(unique) != len(values):
+			raise ValueError(f"duplicate entry in {name}")
+		return unique
+
+	meshes = totals("meshes")
+	failed = identifiers("failed", label)
+	if failed.intersection(facts["meshes"]):
+		raise ValueError("a mesh cannot be both loaded and failed")
+	# An intentional omission and an unavailable asset can have different costs.
+	hidden = identifiers("hidden", label)
+	hidden_parts = nonnegative_integer(facts["hiddenParts"])
+	if bool(hidden) != bool(hidden_parts) or len(hidden) > hidden_parts:
+		raise ValueError("expected the number of deliberately hidden parts")
+	if not hidden.issubset(facts["meshes"]):
+		raise ValueError("only loaded meshes can be deliberately hidden")
+	muted = identifiers("mutedTargets", nonnegative_integer)
+	hidden_targets = identifiers("hiddenTargets", nonnegative_integer)
+	if len(hidden_targets) > hidden_parts or muted.intersection(hidden_targets):
+		raise ValueError("expected only newly hidden target IDs")
+	late_fields = totals("lateFields")
+	if nonnegative_integer(facts["late"]) != sum(n for _, n in late_fields):
+		raise ValueError("late field counts must add up to the reported total")
+	return (meshes, failed, muted, totals("excludedByClass"),
+			late_fields, nonnegative_integer(facts["parts"]),
+			nonnegative_integer(facts["tracks"]), hidden, hidden_parts, hidden_targets)
+
+
+def loaded_counts(request, control):
+	"""Choose one prepared count sequence before playback. Use the first as the fallback."""
+	profile, session = request["profile"], request["session"]
+	sequence, start = label(request["sequence"]), request["start"]
+	plans = request["plans"]
+	if not isinstance(plans, list) or not plans:
+		raise ValueError("expected at least one prepared inventory")
+	by_facts = {}
+	names = set()
+	for plan in plans:
+		if not isinstance(plan, dict) or set(plan) != {"inventory", "facts", "frames"}:
+			raise ValueError("expected an inventory label, facts and count frames")
+		name = label(plan["inventory"])
+		key = inventory_facts(plan["facts"])
+		if name in names or key in by_facts:
+			raise ValueError("ambiguous prepared inventory")
+		names.add(name)
+		frames = plan["frames"]
+		if not isinstance(frames, list) or not frames or len(frames) != len(plans[0]["frames"]):
+			raise ValueError("expected equal nonempty count sequences")
+		for frame in frames:
+			counts(frame)
+		by_facts[key] = plan
+
+	def result(reason, selected=None):
+		return dict(metric="loadedCounts", session=session, profile=profile, sequence=sequence,
+					inventory=selected["inventory"] if selected else None, fallback=reason,
+					rawCounts=[x.copy() for x in plans[0]["frames"]],
+					forecastCounts=[x.copy() for x in (selected or plans[0])["frames"]])
+
+	if control is None:
+		return result("no control")
+	if not isinstance(control, dict) or set(control) != {"profile", "session", "sequence", "available", "facts"}:
+		raise ValueError("expected observations before playback and their context")
+	context = label(control["profile"]), label(control["session"]), label(control["sequence"])
+	if context != (profile, session, sequence):
+		return result("need the same profile, session and sequence")
+	if number(control["available"]) >= start:
+		return result("inventory was not ready before playback")
+	selected = by_facts.get(inventory_facts(control["facts"])) if control["facts"] is not None else None
+	if selected is None:
+		return result("unknown scene inventory")
+	return result(None, selected)
 
 
 def recent_frames(request, control, raw, result):
@@ -77,7 +168,7 @@ def recent_frames(request, control, raw, result):
 			fields.update(("rawCounts", "measuredCounts") if scene else ("rawMs", "measuredMs"))
 		if not isinstance(entry, dict) or set(entry) != fields:
 			raise ValueError("expected readings only on the first five frames")
-		if frame_number(entry["frame"]) != request["frame"] - 7 + index:
+		if nonnegative_integer(entry["frame"]) != request["frame"] - 7 + index:
 			return result("gap in frame history")
 		if label(entry["stream"]) != request["stream"]:
 			return result("frame stream changed")
@@ -105,15 +196,17 @@ def recent_frames(request, control, raw, result):
 def predict(request, control):
 	"""Use the chosen control only if it was available before this estimate was needed."""
 	if not isinstance(request, dict) or not isinstance(request.get("metric"), str) or request["metric"] not in INPUTS:
-		raise ValueError("expected uiCpu, overlayGpu, clockGpu, recentGpu or recentCounts")
+		raise ValueError("expected uiCpu, overlayGpu, clockGpu, recentGpu, recentCounts or loadedCounts")
 	metric = request["metric"]
 	if set(request) != INPUTS[metric] | {"metric", "profile", "session", "start"}:
 		raise ValueError("supply only the simulated values and their context")
 	profile = label(request["profile"])
 	session = label(request["session"])
 	start = number(request["start"])
+	if metric == "loadedCounts":
+		return loaded_counts(request, control)
 	if metric in ("recentGpu", "recentCounts"):
-		frame_number(request["frame"])
+		nonnegative_integer(request["frame"])
 		label(request["stream"])
 	if metric == "recentCounts":
 		label(request["inventory"])
