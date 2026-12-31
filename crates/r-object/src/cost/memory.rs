@@ -434,6 +434,8 @@ struct TextureWanted {
 pub struct MapSet {
 	/// Colour, normal, metalness, roughness, emissive mask, by their keys in the [`TextureInfos`].
 	pub maps: [Option<String>; 5],
+	// The normal supplying a packed mask's footprint when its roughness has no streamable mips.
+	mask_normal: Option<String>,
 	packed: bool,
 	uncompressed: bool,
 	gui: bool,
@@ -442,7 +444,7 @@ pub struct MapSet {
 impl MapSet {
 	fn new(maps: [Option<&str>; 5], uncompressed: bool) -> Option<Self> {
 		let maps = maps.map(|map| map.map(str::trim).filter(|map| !map.is_empty()).map(meshes::canonical));
-		maps.iter().any(Option::is_some).then_some(Self { maps, packed: false, uncompressed, gui: false })
+		maps.iter().any(Option::is_some).then_some(Self { maps, mask_normal: None, packed: false, uncompressed, gui: false })
 	}
 
 	// Processed packs use the power of two below the upload. For direct uploads the
@@ -473,7 +475,8 @@ impl MapSet {
 	// Use the same dimensions for mip thresholds and charges, without changing the upload inventory.
 	fn processed(&self, infos: &TextureInfos) -> [Option<TextureInfo>; 5] {
 		std::array::from_fn(|channel| {
-			let mut info = infos.get(self.maps[channel].as_ref()?)?.clone()?;
+			let key = if channel == 3 { self.mask_normal.as_ref().or(self.maps[3].as_ref()) } else { self.maps[channel].as_ref() };
+			let mut info = infos.get(key?)?.clone()?;
 			if matches!(channel, 2 | 3) || (self.packed && channel == 4) {
 				info.has_alpha = false;
 			}
@@ -529,14 +532,28 @@ impl MapSet {
 
 /// Packs with different colours can share a normal or an identical combination of mask channels. Keep
 /// images unique to one look together for eviction, and give shared images their own lifetime.
-fn resident_images(sets: Vec<(MapSet, f32)>, moments: Moments) -> (Vec<(MapSet, f32)>, Moments) {
+fn resident_images(mut sets: Vec<(MapSet, f32)>, moments: Moments, infos: &TextureInfos) -> (Vec<(MapSet, f32)>, Moments) {
 	let mut owners = HashMap::<MapSet, Vec<usize>>::new();
-	for (id, (set, _)) in sets.iter().enumerate() {
+	for (id, (set, _)) in sets.iter_mut().enumerate() {
+		// With no roughness, or the same 49 x 58 roughness on two different normals,
+		// each 1024 normal brought its own additional 0.664 MiB of opaque mips.
+		if set.packed && !set.uncompressed && set.maps[1].is_some() && set.maps[2].is_none() && set.maps[4].is_none() {
+			let tail_only = set.maps[3].as_ref().is_none_or(|key| {
+				infos.get(key).and_then(Option::as_ref).is_some_and(|info| {
+					let (w, h) = set.dimensions(info, false);
+					mip_chain_bytes(w, h, 1, 1, |x, y| block_bytes_for(x, y, 4, 4, 8)) <= TAIL_BYTES
+				})
+			});
+			if tail_only {
+				set.mask_normal = set.maps[1].clone();
+			}
+		}
 		let mask_end = if set.packed { 5 } else { 4 };
 		for channels in [0..1, 1..2, 2..mask_end, mask_end..5] {
-			if set.maps[channels.clone()].iter().any(Option::is_some) {
+			let mask_normal = if channels.contains(&3) { set.mask_normal.clone() } else { None };
+			if mask_normal.is_some() || set.maps[channels.clone()].iter().any(Option::is_some) {
 				let maps = std::array::from_fn(|i| if channels.contains(&i) { set.maps[i].clone() } else { None });
-				owners.entry(MapSet { maps, ..*set }).or_default().push(id);
+				owners.entry(MapSet { maps, mask_normal, ..*set }).or_default().push(id);
 			}
 		}
 	}
@@ -546,7 +563,10 @@ fn resident_images(sets: Vec<(MapSet, f32)>, moments: Moments) -> (Vec<(MapSet, 
 	// Group by the sorted list of looks that use the image. Keep indices deterministic for the eviction queue.
 	let mut groups = BTreeMap::<Vec<usize>, MapSet>::new();
 	for (image, ids) in owners {
-		let group = groups.entry(ids).or_insert_with(|| MapSet { maps: Default::default(), ..image });
+		let group = groups.entry(ids).or_insert_with(|| MapSet { maps: Default::default(), mask_normal: None, ..image });
+		if image.mask_normal.is_some() {
+			group.mask_normal = image.mask_normal;
+		}
 		for (target, key) in group.maps.iter_mut().zip(image.maps) {
 			if key.is_some() {
 				*target = key;
@@ -982,7 +1002,7 @@ impl MemoryCollector {
 		}
 		let look_count = sets.len() as u64;
 		let seen_looks = sets.iter().filter(|(_, pixels)| *pixels > 0.0).count() as u64;
-		let (sets, moments) = resident_images(sets, moments);
+		let (sets, moments) = resident_images(sets, moments, &infos);
 		let bytes: Vec<u64> = sets.iter().map(|(set, _)| set.bytes(&infos, f32::INFINITY)).collect();
 		let client = moments.peak(&bytes).map(|(_, total)| total).or_else(|| (!delivery.requested.is_empty()).then_some(0)).map(|world_bytes| {
 			let mut client = client_textures(&sets, world_bytes, &infos);
@@ -997,7 +1017,7 @@ impl MemoryCollector {
 		// (what a GUI's image does when it leaves was not measured)
 		let named: Vec<Loaded> = sets
 			.iter()
-			.map(|(set, _)| Loaded { name: set.maps.iter().flatten().next().cloned().unwrap_or_default(), steps: if set.gui { Vec::new() } else { set.steps(&infos) } })
+			.map(|(set, _)| Loaded { name: set.maps.iter().flatten().next().or(set.mask_normal.as_ref()).cloned().unwrap_or_default(), steps: if set.gui { Vec::new() } else { set.steps(&infos) } })
 			.collect();
 		let report = MemoryReport {
 			partial,
@@ -1473,7 +1493,7 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 	for gui in scene.guis.iter().filter_map(|gui| gui.dom.as_ref()) {
 		add_gui_images(&mut images, &gui.dom, gui.root);
 	}
-	out.extend(images.into_iter().filter(|(_, item)| delivery.available(&item.uri)).map(|(key, _)| whole(MapSet { maps: [Some(key), None, None, None, None], packed: false, uncompressed: true, gui: true })));
+	out.extend(images.into_iter().filter(|(_, item)| delivery.available(&item.uri)).map(|(key, _)| whole(MapSet { maps: [Some(key), None, None, None, None], mask_normal: None, packed: false, uncompressed: true, gui: true })));
 	out
 }
 

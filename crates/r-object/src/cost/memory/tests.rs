@@ -489,6 +489,39 @@
 	}
 
 	#[test]
+	fn a_tiny_roughness_does_not_merge_the_masks_of_different_normals() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-normal-mask-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let [color, a, b, c, rough] = ["color", "a", "b", "c", "rough"].map(|name| {
+			let path = dir.join(format!("{name}.png"));
+			let side = if name == "rough" { 32 } else { 128 };
+			write_png(&path, side, side, false);
+			format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+		});
+		let mut model = ModelBuilder::new("Mem");
+		for (name, normal, mask) in [("A", a, rough.as_str()), ("B", b, rough.as_str()), ("C", c, "")] {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.child(part, InstanceBuilder::new("SurfaceAppearance")
+				.with_property("TexturePack", ContentId::from("rbxassetid://2"))
+				.with_property("ColorMap", ContentId::from(color.as_str()))
+				.with_property("NormalMap", ContentId::from(normal.as_str()))
+				.with_property("RoughnessMap", ContentId::from(mask)));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let mut collector = MemoryCollector::default();
+		collector.add_scene(&scene, &assets);
+		collector.add_seen(0.0, &scene, &parts([(0, 100.0), (1, 100.0), (2, 0.0)]));
+		let (report, loading) = collector.finish_timeline(&HashMap::new(), &assets);
+		let client = report.client.unwrap();
+		// One colour, three normals, three opaque masks. The third normal and mask stay at their tails.
+		assert_eq!(client.world_bytes, 4 * 10_936 + 3 * 21_872);
+		assert_eq!(client.seen_bytes, 3 * 10_936 + 2 * 21_872 + 1_392 + 2_744);
+		assert_eq!(loading.held.last().unwrap().bytes, client.seen_bytes);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
 	fn packed_colours_use_the_power_of_two_below_the_upload() {
 		let mut model = ModelBuilder::new("Mem");
 		let host = model.part(&PartSpec { class: "MeshPart", ..Default::default() });
