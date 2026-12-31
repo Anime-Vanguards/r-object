@@ -776,17 +776,28 @@ impl Culler {
 	/// The cells of [`grid`] the rectangle on screen around a box's `corners` takes inside the view, half a one more each way
 	/// than it measures (it takes whole cells); all of them for a box reaching the near plane.
 	pub fn cells(&self, corners: [Vec3; 8]) -> f32 {
-		self.cell_area(corners, 0.5)
+		self.cell_area(corners, false)
 	}
 
-	/// Clipped area in grid cells with an allowance on each dimension for partial cells.
+	/// Number of whole cells in a block's projected rectangle. An edge has to reach
+	/// the first sample (one eighth of a cell in) to include a new row or column.
 	#[doc(hidden)]
-	pub fn cell_area(&self, corners: [Vec3; 8], extra: f32) -> f32 {
+	pub fn block_cells(&self, corners: [Vec3; 8]) -> f32 {
+		self.cell_area(corners, true)
+	}
+
+	fn cell_area(&self, corners: [Vec3; 8], block: bool) -> f32 {
 		let (across, down) = (self.grid.0 as f32 / self.width as f32, self.grid.1 as f32 / self.height as f32);
 		let Some((low, high)) = self.around(corners) else { return (self.grid.0 * self.grid.1) as f32 };
-		let wide = (high.0.min(self.width as f32) - low.0.max(0.0)).max(0.0) * across;
-		let tall = (high.1.min(self.height as f32) - low.1.max(0.0)).max(0.0) * down;
-		(wide + extra) * (tall + extra)
+		let span = |lo: f32, hi: f32, limit: u32, scale: f32| {
+			let (lo, hi) = (lo.max(0.0), hi.min(limit as f32));
+			if block {
+				((hi * scale - 0.125).ceil() - (lo * scale + 0.125).floor()).max(0.0)
+			} else {
+				(hi - lo).max(0.0) * scale + 0.5
+			}
+		};
+		span(low.0, high.0, self.width, across) * span(low.1, high.1, self.height, down)
 	}
 
 	/// A world box's rectangle on screen in the buffer's pixels, its low and high corner; None for a box reaching the near plane.

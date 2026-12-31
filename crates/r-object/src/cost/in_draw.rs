@@ -52,6 +52,13 @@ impl Occluder {
 		self.positions.is_none() && self.inv_cframe.transform_point3(eye).abs().cmple(self.size * 0.5).all()
 	}
 
+	/// A block that passes the cell test can be narrower than two pixels on both axes
+	/// when its centre lies between grid lines. Other shapes keep the screen-size test.
+	#[doc(hidden)]
+	pub fn clears_pixel_limit(&self, culler: &Culler) -> bool {
+		(self.detail.is_none() && matches!(self.shape, cull::Shape::Block(_))) || culler.screen_extent(self.bounds).1 >= OCCLUDER_MIN_PIXELS
+	}
+
 	/// Whether `culler`'s view shows it large enough for its detail, with the cells of the occlusion buffer its own box takes there
 	/// ([`cull::Culler::cells`]) and those it needs.
 	#[doc(hidden)]
@@ -60,7 +67,7 @@ impl Occluder {
 		// actually rasterize, including the smaller box inside a ball or cylinder.
 		let cells = match (&self.shape, self.detail.as_ref()) {
 			(_, Some(_)) => culler.cells(cull::box_corners(&self.cframe, self.size)),
-			(cull::Shape::Block(corners), None) => culler.cell_area(*corners, 0.0),
+			(cull::Shape::Block(corners), None) => culler.block_cells(*corners),
 			_ => return Ok(()),
 		};
 		let needed = self.cells_needed(culler.eye);
@@ -86,10 +93,10 @@ impl Occluder {
 /// it" (client 0.751: the size from which 159 meshes hid a block behind them, and ten of them from six sides
 /// each: notes/occlusion.md "Occluders").
 const OCCLUDER_CELLS_PER_FACE: f32 = 4.1;
-// Approximate area at which a block starts hiding a target (client 0.751, small walls at
-// 400, 8,000 and 24,000 studs). The transition varies with aspect and position within a cell.
-const BLOCK_MIN_CELLS: f32 = 16.0;
-/// Occluders smaller than this many pixels of a 256-pixel-wide view on their longer side are not
+// Client 0.751: a box spanning 5 by 4 cells does not hide a target, but 7 by 3 does.
+// The boundary repeats at 400, 8,000 and 24,000 studs.
+const BLOCK_MIN_CELLS: f32 = 21.0;
+/// Non-block occluders smaller than this many pixels of a 256-pixel-wide view on their longer side are not
 /// rasterized.
 #[doc(hidden)]
 pub const OCCLUDER_MIN_PIXELS: f32 = 2.0;
@@ -165,7 +172,7 @@ pub fn occluding_for(occluders: &[&(Occluder, (Vec3, Vec3))], camera: &Camera, a
 		if !culler.may_hide_bounded(shape_bounds, &tests, envelope) {
 			continue;
 		}
-		if occluder.large_enough(&culler).is_err() || culler.screen_extent(occluder.bounds).1 < OCCLUDER_MIN_PIXELS {
+		if occluder.large_enough(&culler).is_err() || !occluder.clears_pixel_limit(&culler) {
 			continue;
 		}
 		let center = Vec3::from(occluder.cframe.translation);

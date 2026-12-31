@@ -54,7 +54,7 @@ pub use r_object_scene::cost::in_scene;
 #[doc(hidden)]
 pub use r_object_scene::cost::in_draw;
 pub(crate) use in_scene::FORCEFIELD;
-pub(crate) use in_draw::{ALPHA_TRANSPARENCY, OCCLUDER_MIN_PIXELS, Occluder};
+pub(crate) use in_draw::{ALPHA_TRANSPARENCY, Occluder};
 #[cfg(test)]
 pub(crate) use in_draw::{occluding_for, triangles_box};
 use in_draw::occluder_shape;
@@ -2506,7 +2506,7 @@ fn ranked_occluders<'a>(occluders: impl IntoIterator<Item = &'a Occluder>, culle
 				}
 				return false;
 			}
-			culler.screen_extent(occluder.bounds).1 >= OCCLUDER_MIN_PIXELS
+			occluder.clears_pixel_limit(culler)
 		})
 		.map(|occluder| {
 			// how much of the view it covers: each face pair's area as seen from the camera
@@ -6656,13 +6656,13 @@ mod tests {
 			let needed = detailed(faces, [0.0, 0.0, front], Affine3A::IDENTITY, Vec3::ONE).cells_needed(Vec3::Z * 10.0);
 			assert!((needed / cells - 1.0f32).abs() < 0.07, "{faces} faces filling {front} of the box: {needed}, the client's {cells}");
 		}
-		// a block has no mesh detail limit
+		// A block has a fixed limit independent of mesh detail.
 		let block = Occluder { positions: None, detail: None, ..detailed(6, [1.0; 3], Affine3A::IDENTITY, Vec3::ONE) };
-		assert_eq!(block.cells_needed(Vec3::Z * 10.0), 16.0);
+		assert_eq!(block.cells_needed(Vec3::Z * 10.0), 21.0);
 	}
 
-	/// A thin upright wall in front of a small block (client 0.751). Its longer edge clears the
-	/// pixel cutoff in both cases. The change in visibility follows projected size across distances.
+	/// Small walls in front of a block (client 0.751). Their longer edges clear the
+	/// pixel cutoff. The transition repeats at the same cell boundary across distances.
 	#[test]
 	fn a_small_wall_needs_enough_area_to_hide_a_block() {
 		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1280, 720);
@@ -6670,14 +6670,55 @@ mod tests {
 		for distance in [400.0, 8_000.0, 24_000.0] {
 			let cell = distance * 2.0 * 35_f32.to_radians().tan() / 256.0;
 			let target = world_box(&Affine3A::from_translation(-Vec3::Z * distance * 1.6), Vec3::splat(cell * 1.6 * 0.24));
-			for (scale, hides) in [(3.5, false), (4.0, true)] {
-				let size = Vec3::new(0.5, 2.0, 0.08) * (cell * scale);
+			for (width, height, hides) in [
+				(1.75, 7.0, false),
+				(2.0, 8.0, true),
+				(8.0, 2.0, false), // 10 columns by 2 rows
+				(3.75, 2.5, false),
+				(3.78, 2.52, true),
+				(3.76, 3.76, false),
+				(3.78, 3.78, true),
+			] {
+				let size = Vec3::new(width, height, 0.08) * cell;
 				let wall = Occluder { positions: None, detail: None, ..detailed(6, [1.0; 3], Affine3A::from_translation(-Vec3::Z * distance), size) };
 				let mut depth = Culler::measured(&camera, aspect);
 				let ranked = ranked_occluders([&wall], &depth, &camera, |_, _, _| unreachable!());
 				depth.occlude_all(ranked.iter().map(|(_, wall)| (&wall.shape, 0)));
-				assert_eq!(!depth.visible(target), hides, "{distance} studs, scale {scale}");
+				assert_eq!(!depth.visible(target), hides, "{distance} studs, {width} by {height}");
 			}
+		}
+	}
+
+	/// At half-cell offsets a square can span five rows and columns even when
+	/// both of its projected sides fall below the old two-pixel cutoff.
+	#[test]
+	fn a_small_wall_can_hide_a_block_between_grid_lines() {
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1280, 720);
+		let cell = 400.0 * 2.0 * 35_f32.to_radians().tan() / 256.0;
+		let centre = Vec3::new(cell * 4.0 / 9.0, cell * 0.5, -400.0);
+		let target = world_box(&Affine3A::from_translation(centre * 1.6), Vec3::splat(cell * 1.6 * 0.24));
+		for (width, height, cells, hides) in [
+			(3.2, 3.5, 15.0, false),
+			(3.5, 3.5, 25.0, true),
+			// At 5.25 cells wide each edge extends one eighth into the next column.
+			(5.24, 3.0, 15.0, false),
+			(5.26, 3.0, 21.0, true),
+			// Both thin walls qualify, but neither covers the target's cells.
+			(5.625, 1.25, 21.0, false),
+			(1.546875, 5.5, 21.0, false),
+		] {
+			let size = Vec3::new(width * 8.0 / 9.0, height, 0.08) * cell;
+			let wall = Occluder { positions: None, detail: None, ..detailed(6, [1.0; 3], Affine3A::from_translation(centre), size) };
+			let mut depth = Culler::measured(&camera, 16.0 / 9.0);
+			assert_eq!(depth.block_cells(cull::box_corners(&wall.cframe, size)), cells);
+			assert_eq!(wall.large_enough(&depth).is_ok(), cells >= 21.0);
+			if width == 3.5 {
+				assert!(wall.clears_pixel_limit(&depth));
+				assert!(!detailed(1, [1.0; 3], wall.cframe, size).clears_pixel_limit(&depth));
+			}
+			let ranked = ranked_occluders([&wall], &depth, &camera, |_, _, _| unreachable!());
+			depth.occlude_all(ranked.iter().map(|(_, wall)| (&wall.shape, 0)));
+			assert_eq!(!depth.visible(target), hides, "{width} by {height}");
 		}
 	}
 
