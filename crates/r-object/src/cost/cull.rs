@@ -1145,6 +1145,12 @@ impl Hull {
 		Some(Self { positions, triangles: indices })
 	}
 
+	/// Furthest vertex along a direction in the mesh's own coordinates.
+	#[doc(hidden)]
+	pub fn support(&self, direction: Vec3) -> Option<f32> {
+		self.positions.iter().map(|point| point.dot(direction)).reduce(f32::max)
+	}
+
 	pub fn bytes(&self) -> usize {
 		std::mem::size_of_val(&self.positions[..]) + std::mem::size_of_val(&self.triangles[..])
 	}

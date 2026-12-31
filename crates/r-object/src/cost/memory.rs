@@ -631,7 +631,7 @@ pub struct Seen {
 /// A part some view draws.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sight {
-	/// The pixels a stud takes on the screen where its box is nearest the camera, the most over the views.
+	/// The most pixels a stud takes on the screen over the views, using a lower bound on distance to the part.
 	pub pixels: f32,
 	/// The size of what it draws.
 	pub size: Vec3,
@@ -702,6 +702,32 @@ fn effect_picture(analysis: &Analysis, item: usize, eye: Vec3) -> Option<(f32, f
 	Some((ribbon_studs(length, width, trail.texture_mode, trail.texture_length), near))
 }
 
+// At a box corner the nearest point may be empty space. Project the cached FileMesh
+// vertices on the direction from the box to the eye. The nearest supporting plane
+// still bounds the distance from below, even for a nonuniform or mirrored Scale.
+fn file_mesh_distance(hull: &super::cull::Hull, middle: Vec3, scale: Vec3, eye: Vec3, delta: Vec3) -> f32 {
+	let distance = delta.length();
+	let Some(axis) = delta.try_normalize() else { return distance };
+	let direction = scale * axis;
+	let Some(furthest) = hull.support(direction) else { return distance };
+	distance.max(eye.dot(axis) + middle.dot(direction) - furthest)
+}
+
+#[test]
+fn file_mesh_empty_corner_does_not_promote_a_decal() {
+	let middle = Vec3::new(4.0, -2.0, 3.0);
+	let hull = super::cull::Hull::new(&[[middle - Vec3::ONE, middle + Vec3::X, middle + Vec3::Y + Vec3::Z]]).unwrap();
+	let scale = Vec3::new(-2.0, 1.0, 1.0);
+	let eye = Vec3::new(-4.0, 3.0, 0.0);
+	let delta = Vec3::new(-2.0, 2.0, 0.0);
+	let distance = file_mesh_distance(&hull, middle, scale, eye, delta);
+	assert!((distance - 5.0 / 2.0f32.sqrt()).abs() < 1e-5);
+	assert_eq!(level(512, 514.0 / delta.length()), 0);
+	assert_eq!(level(512, 514.0 / distance), 1);
+	assert_eq!(file_mesh_distance(&hull, middle, scale, Vec3::ZERO, Vec3::ZERO), 0.0);
+	assert_eq!(file_mesh_distance(&hull, middle, scale, -4.0 * Vec3::X, -2.0 * Vec3::X), 2.0);
+}
+
 /// [`Seen`] for `views`: each one's camera, width and height in pixels, and what it costs.
 pub fn seen<'a>(scene: &Scene, analysis: &Analysis, views: impl IntoIterator<Item = (&'a Camera, (u32, u32), &'a ViewCost)>) -> Seen {
 	/// Nothing counts as nearer than this, studs.
@@ -719,8 +745,16 @@ pub fn seen<'a>(scene: &Scene, analysis: &Analysis, views: impl IntoIterator<Ite
 			let Some((index, part)) = item.part.filter(|_| item.kind != super::Kind::Highlight).and_then(|index| Some((index, scene.parts.get(index)?))) else { continue };
 			let (at, size) = super::drawn_block(part, &analysis.meshes);
 			let from = at.inverse().transform_point3(camera.eye);
-			let distance = from.distance(from.clamp(size * -0.5, size * 0.5));
+			let delta = from - from.clamp(size * -0.5, size * 0.5);
+			let mut distance = delta.length();
 			let sight = out.parts.entry(index).or_insert_with(|| Sight { pixels: 0.0, size, spans: picture_studs(part, &analysis.meshes) });
+			if let Geometry::Special { mesh_type: super::mesh_type::FILE_MESH, scale, .. } = &part.geometry
+				&& reach / distance.max(NEAREST) > sight.pixels
+				&& let Some(stats) = analysis.meshes.of(&part.geometry)
+				&& let Some(hull) = &stats.occluder
+			{
+				distance = file_mesh_distance(hull, (stats.bounds.0 + stats.bounds.1) * 0.5, *scale, from, delta);
+			}
 			sight.pixels = sight.pixels.max(reach / distance.max(NEAREST));
 		}
 		for &index in &cost.hidden {
