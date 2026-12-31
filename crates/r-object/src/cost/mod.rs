@@ -1131,8 +1131,8 @@ enum GuiTexture {
 	Break,
 }
 
-/// The corners an interface's buffer holds, 2,500 quads': what no longer fits begins the next one, and with it a draw, whatever drew before it.
-/// Client 0.751: 2,500 quads are one draw (500 turned frames) and 2,559 two; 400 texts of 10 letters take two, 200 of 26 three and 400 five,
+/// An interface's buffer holds the corners of 2,500 plain quads: what no longer fits begins the next one, and with it a draw, whatever drew before it.
+/// Client 0.751: 2,500 plain quads are one draw and 2,559 two; 400 texts of 10 letters take two, 200 of 26 three and 400 five,
 /// 200 of 130 quads eleven; 1,499 frames, one with a gradient and 1,500 more are four draws, not three.
 const BUFFER: u32 = 10_000;
 
@@ -1141,9 +1141,14 @@ const BUFFER: u32 = 10_000;
 const SHADOW_CORNERS: u32 = 70;
 
 impl GuiTexture {
-	/// The corners of `quads` of it.
-	fn corners(&self, quads: u32) -> u32 {
-		if *self == GuiTexture::Shadow { quads / SHADOW.all * SHADOW_CORNERS } else { quads * 4 }
+	/// Allow for shared corners on screens. World GUIs keep four per quad except for shadows.
+	fn corners(&self, quads: &Quads, screen: bool) -> u32 {
+		match self {
+			GuiTexture::Shadow => quads.corners,
+			GuiTexture::Own => quads.all * 4,
+			_ if screen => quads.corners,
+			_ => quads.all * 4,
+		}
 	}
 
 	fn kind(&self) -> QuadKind {
@@ -1204,6 +1209,8 @@ struct ScreenDraw {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Quads {
 	all: u32,
+	/// Buffer space on a screen, independent of the two triangles per quad.
+	corners: u32,
 	pixels: f64,
 	soft: u32,
 	viewports: u32,
@@ -1215,7 +1222,9 @@ impl Quads {
 	/// `own` quads in a box of the canvas, with four more round each where their edges are `softened`.
 	fn of(own: u32, softened: bool, reach: Reach) -> Self {
 		let soft = if softened { 4 * own } else { 0 };
-		Self { all: own + soft, soft, pixels: 0.0, viewports: 0, gradients: 0, reach: Some(reach) }
+		// A softened box has four inner and four outer corners for its five quads.
+		let corners = if softened { 8 * own } else { 4 * own };
+		Self { all: own + soft, corners, soft, pixels: 0.0, viewports: 0, gradients: 0, reach: Some(reach) }
 	}
 
 	fn covering(self, pixels: f64) -> Self {
@@ -1226,6 +1235,7 @@ impl Quads {
 impl std::ops::AddAssign for Quads {
 	fn add_assign(&mut self, other: Self) {
 		self.all += other.all;
+		self.corners += other.corners;
 		self.pixels += other.pixels;
 		self.soft += other.soft;
 		self.viewports += other.viewports;
@@ -1243,7 +1253,7 @@ impl std::ops::AddAssign for Quads {
 /// its own ([`softened`]). A CanvasGroup draws its content and one quad more. What stands out of its `canvas` (its GUI pixels
 /// across and down) draws nothing ([`canvas`]).
 fn gui_runs(document: &Document, root: rbx_dom_weak::types::Ref, canvas: &Area) -> Vec<Quads> {
-	texture_runs(ordered_quads(document, root, false, 0.0, canvas).into_iter().map(|quad| (0, quad))).into_iter().map(|(_, _, count)| count).collect()
+	texture_runs(false, ordered_quads(document, root, false, 0.0, canvas).into_iter().map(|quad| (0, quad))).into_iter().map(|(_, _, count)| count).collect()
 }
 
 /// The shown quads of a GUI, or of a CanvasGroup turned by `turned` degrees, in the order they draw: `area` is where what is in it
@@ -1260,7 +1270,7 @@ fn ordered_quads(document: &Document, root: rbx_dom_weak::types::Ref, screen: bo
 
 /// A draw per run of one texture, ended at a `Break` and where an object no longer fits its buffer ([`BUFFER`]): the root its first quad came
 /// under, its texture and its quads.
-fn texture_runs(quads: impl Iterator<Item = (usize, (i32, GuiTexture, Quads))>) -> Vec<(usize, GuiTexture, Quads)> {
+fn texture_runs(screen: bool, quads: impl Iterator<Item = (usize, (i32, GuiTexture, Quads))>) -> Vec<(usize, GuiTexture, Quads)> {
 	let mut runs: Vec<(usize, GuiTexture, Quads)> = Vec::new();
 	let mut broken = false;
 	// the corners in the buffer so far
@@ -1270,18 +1280,21 @@ fn texture_runs(quads: impl Iterator<Item = (usize, (i32, GuiTexture, Quads))>) 
 			broken = true;
 			continue;
 		}
-		if held + texture.corners(count.all) > BUFFER {
+		let mut corners = texture.corners(&count, screen);
+		if held + corners > BUFFER {
 			(held, broken) = (0, true);
 		}
 		// (a text longer than a buffer takes as many as it needs)
-		while texture.corners(count.all) > BUFFER {
+		while corners > BUFFER {
 			let pixels = count.pixels * f64::from(BUFFER / 4) / f64::from(count.all);
-			let part = Quads { all: BUFFER / 4, soft: count.soft.min(BUFFER / 4), pixels, ..count };
+			let part = Quads { all: BUFFER / 4, corners: BUFFER, soft: count.soft.min(BUFFER / 4), pixels, ..count };
+			corners -= BUFFER;
+			count.corners = corners;
 			count.pixels -= pixels;
 			(count.all, count.soft, count.gradients) = (count.all - part.all, count.soft - part.soft, 0);
 			runs.push((root, texture.clone(), part));
 		}
-		held += texture.corners(count.all);
+		held += corners;
 		match runs.last_mut() {
 			Some((_, last, total)) if !broken && texture != GuiTexture::Own && *last == texture => *total += count,
 			_ => runs.push((root, texture, count)),
@@ -1318,7 +1331,7 @@ fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bo
 			GuiStep::Quads(more) => quads.extend(more),
 			GuiStep::Group { object, turned, place, first } => {
 				let (z, reach) = (props::i32(object, "ZIndex", 1), place.reach(turned));
-				let content = texture_runs(quads.split_off(first).into_iter().map(|quad| (0, quad)));
+				let content = texture_runs(screen, quads.split_off(first).into_iter().map(|quad| (0, quad)));
 				for (_, _, quad_count) in content {
 					quads.push((z, GuiTexture::Own, quad_count));
 				}
@@ -1498,7 +1511,7 @@ fn end_apart(quads: &mut Vec<(i32, GuiTexture, Quads)>, before: usize, z: i32) {
 /// A UIShadow's quads: 54 at any BlurRadius from 0 to 300, Spread, Offset, Transparency (1 too), size (none too), corner and turn, and those
 /// of all objects in one draw (client 0.751, one case at a time). They cost the CPU as much as eight of a frame's
 /// (200 of them .33 ms, 50 .10).
-const SHADOW: Quads = Quads { all: 54, soft: 46, viewports: 0, gradients: 0, pixels: 0.0, reach: None };
+const SHADOW: Quads = Quads { all: 54, corners: SHADOW_CORNERS, soft: 46, viewports: 0, gradients: 0, pixels: 0.0, reach: None };
 
 /// The UIShadows of a GUI object, drawn beneath it.
 fn shadows(document: &Document, object: &rbx_dom_weak::Instance) -> usize {
@@ -1642,7 +1655,12 @@ fn gui_strokes(document: &Document, object: &rbx_dom_weak::Instance, text_object
 			};
 			let sides = run.len() + usize::from(unlike);
 			let arcs = if arc { run.len() } else { 0 };
-			quads.push((z, texture, Quads::of((sides + arcs) as u32, false, reach)));
+			let mut count = Quads::of((sides + arcs) as u32, false, reach);
+			if !unlike && join == 0 && matches!(texture, GuiTexture::Ring(_)) {
+				// Four sides share twelve corners, with one more per arc.
+				count.corners = 12 + arcs as u32;
+			}
+			quads.push((z, texture, count));
 		}
 	}
 }
@@ -2275,7 +2293,7 @@ impl Analysis {
 			}
 			ordered.into_iter().map(move |quad| (screen, quad))
 		});
-		let runs = texture_runs(quads);
+		let runs = texture_runs(true, quads);
 		let mut looks = HashSet::new();
 		for (at, &(screen, ref texture, quads)) in runs.iter().enumerate() {
 			let base = ItemBase { bounds: (Vec3::ZERO, Vec3::ZERO), center: Vec3::ZERO, path: screens[screen].2.clone() };
@@ -4931,6 +4949,73 @@ mod tests {
 		assert_eq!(shown_on_screen(vec![object("ViewportFrame")]), (1, 2));
 	}
 
+	/// Six screens, each a marker and 1,024 objects in groups of three images and two frames.
+	/// With a stroke on the first frame of each group of 1,024, the first buffer ends at a texture change.
+	#[test]
+	fn screen_buffers_cross_roots_and_can_end_between_textures() {
+		use rbx_dom_weak::types::{ContentId, UDim, UDim2};
+
+		for (sparse, draws, triangles, cuts) in [
+			(false, 2_463, 12_300, [(1_001, 2_500), (2_002, 5_000)]),
+			(true, 2_474, 12_348, [(1_003, 2_503), (2_005, 5_005)]),
+		] {
+			let mut model = ModelBuilder::new("World");
+			let player = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+			let side = UDim::new(0.0, 18);
+			let object = |class: &str| InstanceBuilder::new(class).with_property("BorderSizePixel", 0i32).with_property("Size", UDim2::new(side, side));
+			for _ in 0..6 {
+				let objects = (0..1_024).map(|j| {
+					if j % 5 < 3 {
+						object("ImageLabel").with_property("BackgroundTransparency", 1.0f32).with_property("Image", ContentId::from("rbxasset://textures/a.png"))
+					} else if sparse && j == 3 {
+						object("Frame").with_child(InstanceBuilder::new("UIStroke"))
+					} else {
+						object("Frame")
+					}
+				});
+				model.child(player, InstanceBuilder::new("ScreenGui").with_child(object("Frame")).with_children(objects));
+			}
+			let (analysis, _) = analyze(model);
+			assert_eq!(view(&analysis).passes[&Pass::Ui2d], Count { draws, triangles });
+			let runs: Vec<_> = analysis.items.iter().enumerate().filter_map(|(i, item)| Some((analysis.gui_items.get(&i)?.screen?, item.triangles[0] / 2))).collect();
+			assert_eq!(runs.iter().filter(|(draw, _)| draw.first).count(), if sparse { 3 } else { 2 });
+			assert_eq!(runs.iter().filter(|(draw, _)| draw.again).count(), 2_459);
+			for (at, quads) in cuts {
+				assert_eq!(runs[..at].iter().map(|(_, n)| n).sum::<u32>(), quads);
+				assert_eq!(runs[at - 1].0.kind, QuadKind::Plain);
+				assert_eq!(runs[at].0.kind, if sparse && at == 1_003 { QuadKind::Picture } else { QuadKind::Plain });
+				assert!(!runs[at].0.first && runs[at].0.again);
+			}
+		}
+	}
+
+	#[test]
+	fn screen_boxes_and_round_strokes_share_buffer_corners() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let side = UDim::new(0.0, 20);
+		let frame = || InstanceBuilder::new("Frame").with_property("BorderSizePixel", 0i32).with_property("Size", UDim2::new(side, side));
+		let turned = || frame().with_property("Rotation", 45.0f32);
+		let boxes = |n| shown_on_screen((0..n).map(|_| turned()).collect());
+		assert_eq!([1_250, 1_251].map(boxes), [(1, 12_500), (2, 12_510)]);
+		let ring = |thickness: f32, n| {
+			let stroke = InstanceBuilder::new("UIStroke").with_property("Thickness", thickness);
+			let holder = frame().with_property("BackgroundTransparency", 1.0f32).with_child(stroke);
+			shown_on_screen(std::iter::once(holder).chain((0..n).map(|_| frame())).collect())
+		};
+		assert_eq!([2_496, 2_497, 2_498].map(|n| ring(1.0, n)), [(2, 5_000), (2, 5_002), (3, 5_004)]);
+		assert_eq!(ring(2.0, 2_496), (2, 5_008));
+		assert_eq!(ring(2.0, 2_497), (3, 5_010));
+
+		for class in ["SurfaceGui", "BillboardGui"] {
+			let root = InstanceBuilder::new(class).with_children((0..501).map(|_| turned()));
+			let document = Document::new(rbx_dom_weak::WeakDom::new(root));
+			let runs = gui_runs(&document, document.dom.root_ref(), &Area::canvas([100.0, 100.0], &Pictures::default()));
+			assert_eq!(runs.iter().map(|q| q.all).collect::<Vec<_>>(), [2_500, 5]);
+		}
+	}
+
+
 	/// Client 0.751: grids of texts and of UIShadows, and how many draws they took.
 	#[test]
 	fn a_draw_of_an_interface_holds_so_many_quads() {
@@ -4945,9 +5030,10 @@ mod tests {
 		};
 		let alphabet = "abcdefghijklmnopqrstuvwxyz";
 		assert_eq!([(77, alphabet), (200, alphabet), (400, alphabet), (400, "abcdefghij")].map(|(count, text)| texts(count, text)), [(1, 4_004), (3, 10_400), (5, 20_800), (2, 8_000)]);
-		let long = texture_runs(std::iter::once((0, (0, GuiTexture::Glyphs, Quads { all: 6_000, pixels: 42_000.0, ..Default::default() }))));
+		let long = texture_runs(true, std::iter::once((0, (0, GuiTexture::Glyphs, Quads { all: 6_000, corners: 24_000, pixels: 42_000.0, ..Default::default() }))));
 		assert_eq!(long.iter().map(|(_, _, quads)| quads.all).collect::<Vec<_>>(), [2_500, 2_500, 1_000], "a text by itself");
 		assert_eq!(long.iter().map(|(_, _, quads)| quads.pixels).collect::<Vec<_>>(), [17_500.0, 17_500.0, 7_000.0]);
+		assert_eq!(GuiTexture::Shadow.corners(&SHADOW, true), 70);
 		let shadows = |count: i32| {
 			shown_on_screen((0..count).map(|index| clear("Frame", pixels(index % 30 * 64, index / 30 * 64), pixels(40, 40)).with_child(InstanceBuilder::new("UIShadow"))).collect())
 		};
@@ -4961,7 +5047,7 @@ mod tests {
 			};
 			shown_on_screen((0..count).map(frame).collect())
 		};
-		assert_eq!([2_500, 2_559, 2_561].map(|count| frames(count, None)), [(1, 5_000), (2, 5_118), (2, 5_122)]);
+		assert_eq!([2_500, 2_501, 2_559, 2_561].map(|count| frames(count, None)), [(1, 5_000), (2, 5_002), (2, 5_118), (2, 5_122)]);
 		assert_eq!(frames(3_000, Some(1_499)), (4, 6_000));
 	}
 
@@ -5193,7 +5279,7 @@ mod tests {
 			let pictures = Pictures::default();
 			let area = Area::screen([width, height], crate::scene::guis::ScreenArea::BelowTopBar, &pictures);
 			let quads = ordered_quads(&document, document.dom.root_ref(), true, 0.0, &area);
-			texture_runs(quads.into_iter().map(|quad| (0, quad))).len()
+			texture_runs(true, quads.into_iter().map(|quad| (0, quad))).len()
 		};
 		assert_eq!(frames(1280.0, 720.0, 500), 400);
 		assert_eq!(frames(1280.0, 720.0, 400), 320);
