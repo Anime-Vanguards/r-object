@@ -1156,7 +1156,9 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 	}
 	for &(index, _, triangles) in &view.drawn {
 		let entry = work.entry(owners.item(analysis, index as usize)).or_default();
-		entry.triangles += triangles as f64 * times.get(&(index as usize)).copied().unwrap_or(1.0);
+		// The recorded triangles include Glass's extra draw. ForceField has two queue entries in each blur list.
+		let passes = analysis.items[index as usize].queued.max(1);
+		entry.triangles += triangles as f64 * f64::from(passes) * times.get(&(index as usize)).copied().unwrap_or(1.0);
 		// (two triangles a particle, which the CPU makes once however often it draws)
 		if analysis.items[index as usize].kind == Kind::Emitter {
 			entry.particles += triangles as f64 / 2.0;
@@ -1233,17 +1235,12 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 		whole.tested_pixels = view.occlusion.tested_pixels;
 		whole.occluder_positions = view.occlusion.occluder_positions as f64;
 	}
-	// the shared passes: the particle pass, the sky's faces and the clouds' draws
-	for (pass, count) in &view.passes {
-		let owner = match pass {
-			Pass::Sky => owners.sky.unwrap_or_else(Ref::none),
-			Pass::Particles | Pass::Cloud | Pass::GenericPostProcess => Ref::none(),
-			_ => continue,
-		};
+	for (pass, count) in super::shared_passes(&view.passes) {
+		let owner = if pass == Pass::Sky { owners.sky.unwrap_or_else(Ref::none) } else { Ref::none() };
 		let entry = work.entry(owner).or_default();
 		entry.draws += count.draws as f64;
 		entry.triangles += count.triangles as f64;
-		if *pass == Pass::Particles && preset.uses_desktop_pricing() {
+		if pass == Pass::Particles && preset.uses_desktop_pricing() {
 			// The emitter's own quads already pay for both passes.
 			entry.card.pass_only = (count.triangles / 2).saturating_sub(view.visible.particles) as f64;
 		}
@@ -1554,6 +1551,47 @@ mod tests {
 		let desk_tree = tree(&ids, &[desk_view]);
 		let desk_ids: Vec<&str> = desk_tree.iter().map(|n| n.id.as_str()).collect();
 		assert_eq!(desk_ids, vec!["Map", "Map.Beta", "Map.Gamma", "Map.Alpha"]);
+	}
+
+	fn attributed_counts(workspace: InstanceBuilder, lighting: InstanceBuilder) -> ViewWork {
+		let dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel").with_child(workspace).with_child(lighting));
+		let document = Document::new(dom);
+		let scene = crate::scene::extract::extract(&document);
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-attribute-test")) });
+		let options = super::super::CostOptions { attribute: true, quality: Some(21), ..Default::default() };
+		let analysis = Analysis::new(&scene, &document, &assets, &options);
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1920, 1080);
+		let cost = analysis.view("test", &camera, 1920.0 / 1080.0, &options);
+		let owners = Owners::new(&document, &scene, &analysis, false);
+		let work = view(&scene, &analysis, &owners, &InstanceIds::new(&document), &cost, &camera, None, &Preset::named("desktop").unwrap(), &Quality::of_scale(21, None, false));
+		assert_eq!((work.total.draws, work.total.triangles), (cost.total.draws as f64, cost.total.triangles as f64));
+		assert_eq!(cost.breakdown.values().map(|counts| counts.0).sum::<u64>(), cost.total.draws);
+		work
+	}
+
+	#[test]
+	fn attributed_counts_include_the_transparent_cloud_draw() {
+		let terrain = InstanceBuilder::new("Terrain").with_child(InstanceBuilder::new("Clouds"));
+		let clear = InstanceBuilder::new("Part").with_property("Transparency", 0.5f32).with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::NEG_Z * 20.0)));
+		let work = attributed_counts(InstanceBuilder::new("Workspace").with_child(terrain).with_child(clear), InstanceBuilder::new("Lighting").with_child(InstanceBuilder::new("Atmosphere")));
+		assert_eq!((work.total.draws, work.total.triangles), (7.0, 18.0));
+	}
+
+	#[test]
+	fn attributed_counts_include_both_forcefield_passes_in_each_list() {
+		for lists in [1.0, 2.0] {
+			let part = InstanceBuilder::new("Part")
+				.with_property("Material", rbx_dom_weak::types::Enum::from_u32(super::super::FORCEFIELD))
+				.with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::NEG_Z * 60.0)));
+			let owner = part.referent();
+			let mut lighting = InstanceBuilder::new("Lighting");
+			if lists == 2.0 {
+				lighting = lighting.with_child(InstanceBuilder::new("DepthOfFieldEffect").with_property("FocusDistance", 20.0f32).with_property("InFocusRadius", 10.0f32).with_property("FarIntensity", 0.2f32));
+			}
+			let work = attributed_counts(InstanceBuilder::new("Workspace").with_child(part), lighting);
+			let field = work.by_instance[&owner];
+			assert_eq!((field.draws, field.triangles), (2.0 * lists, 24.0 * lists));
+		}
 	}
 
 	/// Of a Terrain's Clouds the enabled ones are charged, whichever comes first and whatever they are named: those the scene draws.

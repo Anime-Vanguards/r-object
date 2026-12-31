@@ -274,6 +274,18 @@ pub struct Count {
 	pub triangles: u64,
 }
 
+// Terrain's Clouds finish in Transparent, alongside the batches of see-through objects.
+const CLOUD_OVERLAY: Count = Count { draws: 1, triangles: 1 };
+
+/// Work outside the batches, shared by the draw breakdown and per-instance attribution.
+fn shared_passes(passes: &BTreeMap<Pass, Count>) -> impl Iterator<Item = (Pass, Count)> + '_ {
+	passes.iter().filter_map(|(&pass, &count)| match pass {
+		Pass::Sky | Pass::Cloud | Pass::Particles | Pass::GenericPostProcess => Some((pass, count)),
+		Pass::Transparent if passes.contains_key(&Pass::Cloud) => Some((pass, CLOUD_OVERLAY)),
+		_ => None,
+	})
+}
+
 impl Count {
 	pub fn add(&mut self, draws: u64, triangles: u64) {
 		self.draws += draws;
@@ -3440,7 +3452,7 @@ impl Analysis {
 		// Terrain's Clouds: five cloud draws and a transparent one (x1)
 		if self.clouds {
 			passes.entry(Pass::Cloud).or_default().add(5, 5);
-			passes.entry(Pass::Transparent).or_default().add(1, 1);
+			passes.entry(Pass::Transparent).or_default().add(CLOUD_OVERLAY.draws, CLOUD_OVERLAY.triangles);
 		}
 		// characters under Unified: two post-process draws once any is in view, and dynamic shadows of
 		// a draw per opaque appearance plus one (h1: blocks 2, three materials 4, R15 3, R6 2);
@@ -3467,7 +3479,7 @@ impl Analysis {
 			entry.0 += batch.draws;
 			entry.1 += batch.instances;
 		}
-		let fixed: u64 = [Pass::Sky, Pass::Cloud, Pass::Particles, Pass::GenericPostProcess].iter().filter_map(|pass| passes.get(pass)).map(|count| count.draws).sum();
+		let fixed: u64 = shared_passes(&passes).map(|(_, count)| count.draws).sum();
 		if fixed > 0 {
 			breakdown.insert("sky, clouds and shared passes", (fixed, 0));
 		}
