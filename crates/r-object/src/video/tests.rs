@@ -1,5 +1,5 @@
 	use super::*;
-	use crate::render::fixture_state::offline_renderer;
+	use crate::render::fixture_state::{FixtureState, offline_renderer};
 
 	/// A second of `input` as ten PNG frames, without a sheet or a playback.
 	fn clip(input: &str) -> VideoJob {
@@ -81,8 +81,6 @@
 	fn a_clip_plays_the_terrain_clouds_on_the_stages() {
 		use crate::scene::build::{ModelBuilder, PartSpec};
 		use rbx_dom_weak::{InstanceBuilder, WeakDom, types::Color3};
-		let folder = std::env::temp_dir().join(format!("r-object-terrain-clouds-{}", std::process::id()));
-		std::fs::create_dir_all(&folder).unwrap();
 		let mut place = WeakDom::new(InstanceBuilder::new("DataModel"));
 		let root = place.root_ref();
 		let workspace = place.insert(root, InstanceBuilder::new("Workspace").with_name("Workspace"));
@@ -90,10 +88,10 @@
 		let stage_clouds = InstanceBuilder::new("Clouds").with_name("Clouds").with_property("Cover", 0.84f32).with_property("Density", 0.03f32).with_property("Color", Color3::new(2.5, 3.49, 4.98)).with_property("Enabled", true);
 		place.insert(terrain, stage_clouds);
 		let lighting = place.insert(root, InstanceBuilder::new("Lighting").with_name("Lighting"));
-		let stage = folder.join("stage.rbxl");
-		let mut bytes = Vec::new();
-		rbx_binary::to_writer(&mut bytes, &place, &[workspace, lighting]).unwrap();
-		std::fs::write(&stage, bytes).unwrap();
+		let state = FixtureState::new("terrain-clouds");
+		let stage = state.path().join("stage.rbxl");
+		let file = std::fs::File::create_new(&stage).unwrap();
+		rbx_binary::to_writer(file, &place, &[workspace, lighting]).unwrap();
 		let stage = stage.display().to_string();
 		let mut model = ModelBuilder::new("Model");
 		model.part(&PartSpec::default());
@@ -128,7 +126,6 @@
 		let own = clouds_at(&job(own, None), &[0.2, 0.7]);
 		assert!(own[0].is_none(), "{own:?}");
 		assert_eq!(own[1].map(|clouds| (clouds.cover, clouds.density, clouds.color)), Some((0.9, 0.7, Vec3::ONE)));
-		let _ = std::fs::remove_dir_all(&folder);
 	}
 
 	#[test]
