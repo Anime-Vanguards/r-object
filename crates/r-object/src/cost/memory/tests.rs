@@ -387,6 +387,16 @@
 		let warnings = missing_texture_warnings(&report);
 		assert_eq!(warnings.len(), TOP_LIST + 1);
 		assert!(warnings[TOP_LIST].contains("+3 more"), "{warnings:?}");
+		let excluded = BTreeSet::from(["77770000".into(), "77770022".into()]);
+		let mut collector = MemoryCollector::default().excluding(&excluded);
+		collector.add_scene(&scene, &assets);
+		collector.add_seen(0.0, &scene, &Seen::default());
+		let filtered = collector.finish(&HashMap::new(), &assets);
+		assert_eq!(filtered.missing.texture_ids, report.missing.texture_ids);
+		let warnings = missing_texture_warnings(&filtered);
+		assert_eq!(warnings.len(), TOP_LIST + 1);
+		assert!(warnings[0].ends_with("77770001") && warnings[TOP_LIST - 1].ends_with("77770020"));
+		assert!(warnings[TOP_LIST].contains("+1 more"), "{warnings:?}");
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 
@@ -685,6 +695,46 @@
 		let client = collector.finish(&HashMap::new(), &assets).client.unwrap();
 		assert_eq!(client.requested_asset_ids, BTreeSet::from(["10".into(), "20".into()]));
 		assert_eq!(client.surface_packs["10"].maps, client.surface_packs["20"].maps);
+	}
+
+	#[test]
+	fn excluded_gui_and_world_images_still_leave_the_source_partial() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-excluded-{}", std::process::id()));
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { name: "Host".into(), ..Default::default() });
+		model.child(host, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from("rbxassetid://1")));
+		let player = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		let gui = model.child(player, InstanceBuilder::new("ScreenGui"));
+		model.child(gui, InstanceBuilder::new("ImageLabel").with_property("Image", ContentId::from("rbxassetid://1")));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let mut collector = MemoryCollector::default().excluding(&BTreeSet::from(["1".into()]));
+		collector.add_scene(&scene, &assets);
+		collector.add_seen(0.0, &scene, &Seen::default());
+		let report = collector.finish(&HashMap::new(), &assets);
+		assert!(report.partial && report.total_gpu_bytes.partial && report.textures.file_bytes_partial);
+		assert_eq!(report.missing.texture_ids, ["rbxassetid://1", "rbxassetid://1 (GUI)"]);
+		assert_eq!(report.missing.excluded_texture_ids, BTreeSet::from(["rbxassetid://1".into(), "rbxassetid://1 (GUI)".into()]));
+		assert_eq!((report.missing.assets, report.missing.texture_references), (2, 2));
+		assert!(report.missing.uncounted_bytes.is_some());
+		assert_eq!(report.client.as_ref().unwrap().seen_bytes, 0);
+		assert!(missing_texture_warnings(&report).is_empty());
+
+		// A delivered pack can need the same image even if direct delivery was refused.
+		let mut model = ModelBuilder::new("Packed");
+		let host = model.part(&PartSpec { name: "Mesh".into(), class: "MeshPart", ..Default::default() });
+		model.child(host, InstanceBuilder::new("SurfaceAppearance")
+			.with_property("TexturePack", ContentId::from("rbxassetid://10"))
+			.with_property("ColorMap", ContentId::from("rbxassetid://1")));
+		let packed = crate::scene::extract::extract(&model.into_document());
+		let mut collector = MemoryCollector::default().excluding(&BTreeSet::from(["1".into()]));
+		for (time, frame) in [(0.0, &scene), (1.0, &packed)] {
+			collector.add_scene(frame, &assets);
+			collector.add_seen(time, frame, &Seen::default());
+		}
+		let (report, _) = collector.finish_timeline(&HashMap::new(), &assets);
+		assert_eq!(report.missing.excluded_texture_ids, BTreeSet::from(["rbxassetid://1 (GUI)".into()]));
+		assert_eq!(missing_texture_warnings(&report), ["texture not loaded (bytes uncounted): rbxassetid://1"]);
 	}
 
 	#[test]

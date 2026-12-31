@@ -214,6 +214,9 @@ pub struct MissingMemory {
 	pub mesh_ids: Vec<String>,
 	#[serde(skip_serializing_if = "Vec::is_empty")]
 	pub texture_ids: Vec<String>,
+	/// Missing source keys explicitly excluded from delivery and unused by any delivered map set.
+	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
+	pub excluded_texture_ids: BTreeSet<String>,
 }
 
 /// Complete deduplicated upper-bound memory estimate for a scene (or union of timeline scenes).
@@ -982,11 +985,18 @@ impl MemoryCollector {
 		let mut tex_mem = TextureMemory { unique: wanted.len() as u64, ..Default::default() };
 		let mut tex_entries = Vec::with_capacity(wanted.len());
 		let mut missing_tex_ids = Vec::new();
+		let mut excluded_texture_ids = BTreeSet::new();
 		for (id, item) in wanted {
 			tex_mem.references += item.references;
 			let Some(Some(info)) = infos.get(&id) else {
 				tex_mem.missing += 1;
 				tex_mem.missing_references += item.references;
+				if !delivery.excluded.is_empty()
+					&& let Ok(ContentId::Asset { id: asset, version: None }) = ContentId::parse(&item.uri)
+					&& delivery.excluded.contains(&asset.to_string())
+				{
+					excluded_texture_ids.insert(id.clone());
+				}
 				missing_tex_ids.push(id);
 				continue;
 			};
@@ -1026,6 +1036,12 @@ impl MemoryCollector {
 			}
 			format!("unknown: bytes of {} could not be read; reported totals exclude them and are partial", parts.join(", "))
 		});
+		// A delivered pack may still need the dimensions of an excluded direct upload.
+		if !excluded_texture_ids.is_empty() {
+			for key in sets.iter().flat_map(|(set, _)| set.maps.iter().flatten()) {
+				excluded_texture_ids.remove(key);
+			}
+		}
 		let missing = MissingMemory {
 			meshes: mesh_mem.missing,
 			mesh_instances: mesh_mem.missing_instances,
@@ -1035,6 +1051,7 @@ impl MemoryCollector {
 			uncounted_bytes,
 			mesh_ids: missing_mesh_ids,
 			texture_ids: missing_tex_ids,
+			excluded_texture_ids,
 		};
 		let mesh_total = mesh_mem.gpu_bytes + mesh_mem.spare_bytes;
 		let total_gpu_bytes = TotalGpuBytes {
@@ -1173,17 +1190,16 @@ pub fn client_line(memory: &MemoryReport) -> Option<String> {
 	))
 }
 
-/// Warning lines naming the first [`TOP_LIST`] missing texture ids when `--memory` is active (mirroring missing-mesh
-/// warnings so callers see which texture ids were uncounted on stdout and in `analysis.txt`), and how many more the report lists.
+/// Warn about the first [`TOP_LIST`] missing textures after delivery exclusions. The inventory keeps every missing key.
 pub fn missing_texture_warnings(memory: &MemoryReport) -> Vec<String> {
-	let mut out: Vec<String> = memory
-		.missing
-		.texture_ids
-		.iter()
+	let missing = &memory.missing;
+	let mut ids = missing.texture_ids.iter().filter(|id| !missing.excluded_texture_ids.contains(*id));
+	let mut out: Vec<String> = ids
+		.by_ref()
 		.take(TOP_LIST)
 		.map(|id| format!("texture not loaded (bytes uncounted): {id}"))
 		.collect();
-	let omitted = memory.missing.textures.saturating_sub(TOP_LIST as u64);
+	let omitted = ids.count();
 	if omitted > 0 {
 		out.push(format!("texture not loaded (bytes uncounted): +{omitted} more missing textures (see memory.missing.textureIds)"));
 	}
