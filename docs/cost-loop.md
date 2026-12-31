@@ -214,6 +214,40 @@ updates later. This replay assumed all five readings were available
 by the previous frame. This leaves one update for processing. The
 recordings cannot establish that the estimates arrived in time.
 
+### When an overlay returns
+
+Use `returningGpu` to reuse earlier readings from the same overlay state
+after a switch. Keep one `sequence` for the continuous playback and one
+`stream` per recurring state. Change the sequence on a seek, camera cut,
+content change or restart. If you cannot establish continuity, use the
+uncorrected estimate. This option leaves `recentGpu` unchanged.
+
+Use the `recentGpu` example above with `metric` set to `returningGpu` and
+the same `"sequence":"front"` added to both request and control. Supply
+7 to 180 consecutive frames immediately before the requested frame.
+Include the stream on every frame, even when the overlay switches off.
+Include times on all but the last two frames. The whole history must
+be available before the request.
+
+The forecast uses the five most recent completed frames with the
+requested stream. A zero time in any stream discards that frame and all
+older observations. Keep a zero current estimate at zero. The median
+error must occur at least once since the latest
+switch. Otherwise the forecast keeps the raw estimate. This leaves the
+first three frames after a switch uncorrected. Once seven preceding
+frames share the current stream, the calculation matches `recentGpu`.
+
+On 40 recorded desktop sequences with alternating overlay visibility,
+replaying readings with a three-update delay raised matches within 5%
+from 19,344 to 19,600 of 35,747 frames. There were 324 gains and 68
+losses, including 28 former hits now off by more than 10%. Mean absolute
+error fell from 548 to 525 microseconds. These recordings do not establish
+when the readings reached a caller. Four further recordings fixed both
+predictions in the client before applying each command. Matches rose
+from 3,756 to 3,782 of 5,248 frames. One former hit went from 3.97% to
+13.84% error. One client
+could not identify the loaded scene and used the raw estimates throughout.
+
 ### Forecast scene counts
 
 Use `recentCounts` during continuous desktop replay when you can confirm
@@ -357,6 +391,24 @@ counts and sets `inventory` to null. Skip history in this case. With a
 known inventory and earlier readings, pass its label and each selected
 frame as `inventory` and `rawCounts` to `recentCounts`. Discard history
 when the inventory changes. Keep GPU timing separate.
+
+If a whole group is deliberately hidden for every command, the original
+plan can include that visibility setting. Verify the group before playback
+independently of the rest of the inventory. Check every host, its mesh
+and its transparency, including parked hosts. When the check succeeds,
+put the plan that keeps those parts hidden first. An unrelated load
+failure then preserves that setting even if no complete inventory matches.
+Leave `inventory` null and skip history until the full inventory matches.
+If the group is missing or only partly hidden, keep the ordinary first
+plan and check separately for an exact match to a known failure pattern.
+
+In a two-client test with the inventory lookup deliberately withheld,
+only one client could verify all 742 hidden parts. On that client the
+confirmed fallback matched all four counts on 968 of 1,312 frames, up
+from zero. The other client had already failed to load all 25 mesh
+groups. It kept the original fallback and matched none of 1,312 frames.
+Across both clients 503 of 2,624 frames matched all four counts and raw
+GPU time. This test did not establish a general fix for missing content.
 
 Two controlled desktop recordings hid the same 742 parts before playback.
 Matching all four counts within 5% improved from 4 to 882 of 2,624 frames

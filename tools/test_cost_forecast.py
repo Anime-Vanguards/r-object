@@ -156,6 +156,70 @@ class RecentFrameTests(unittest.TestCase):
 			predict(self.request, dict(self.control, measuredMs=1))
 
 
+class ReturningGpuTests(unittest.TestCase):
+	def setUp(self):
+		self.request = dict(metric="returningGpu", session="one", sequence="front", profile="desktop",
+							start=100, stream="main", frame=10, rawMs=[1.0])
+		history = [dict(stream="panel" if 4 <= i <= 6 else "main", frame=i) for i in range(10)]
+		for row, observed in zip(history, [1.01, 1.09, 1.02, 1.06, 3.0, 3.0, 3.0, 1.05]):
+			row.update(rawMs=1, measuredMs=observed)
+		self.control = dict(session="one", sequence="front", profile="desktop", available=99, history=history)
+
+	def test_first_new_reading_confirms_the_median(self):
+		cost = predict(self.request, self.control)
+		self.assertEqual(cost["rawMs"], [1])
+		self.assertEqual(cost["forecastMs"], [1.05])
+		self.assertEqual(cost["samples"], 5)
+		self.assertIsNone(cost["fallback"])
+		self.control["history"][7]["measuredMs"] = 1.50
+		self.assertTrue(predict(self.request, self.control)["fallback"])
+
+	def test_refuse_an_old_median_after_another_change_or_a_gap(self):
+		for i, changes in [(8, dict(stream="other")), (9, dict(stream="other")),
+						   (7, dict(measuredMs=0)), (2, dict(rawMs=0)), (0, dict(frame=1))]:
+			history = self.control["history"].copy()
+			history[i] = dict(history[i], **changes)
+			with self.subTest(i=i):
+				cost = predict(self.request, dict(self.control, history=history))
+				self.assertEqual(cost["forecastMs"], [1])
+				self.assertTrue(cost["fallback"])
+
+	def test_same_sequence_and_preceding_frames_only(self):
+		for changes in [dict(session="two"), dict(profile="mobile"), dict(sequence="back"),
+						dict(available=100), dict(history=self.control["history"][1:])]:
+			self.assertTrue(predict(self.request, dict(self.control, **changes))["fallback"])
+		self.control["history"][-1].update(rawMs=1, measuredMs=1)
+		with self.assertRaises(ValueError):
+			predict(self.request, self.control)
+
+	def test_zero_gpu_estimate_or_interrupted_readings_keep_the_baseline(self):
+		zero = predict(dict(self.request, rawMs=[0]), self.control)
+		self.assertEqual(zero["forecastMs"], [0])
+		self.assertTrue(zero["fallback"])
+		for field in ("rawMs", "measuredMs"):
+			history = self.control["history"].copy()
+			history[5] = dict(history[5], **{field: 0})
+			answer = predict(self.request, dict(self.control, history=history))
+			self.assertTrue(answer["fallback"])
+			self.assertEqual(answer["forecastMs"], [1])
+
+	def test_oldest_frame_limit_and_zero_floor(self):
+		history = self.control["history"]
+		history[4:4] = [dict(stream="panel", rawMs=1, measuredMs=1) for _ in range(170)]
+		for i, row in enumerate(history):
+			row["frame"] = i + 1
+		self.request["frame"] = 181
+		self.assertEqual(predict(self.request, self.control)["forecastMs"], [1.05])
+		history.insert(0, dict(history[0], frame=0))
+		self.assertTrue(predict(self.request, self.control)["fallback"])
+		history[:] = history[-7:]
+		for row in history[:5]:
+			row.update(stream="main", rawMs=3, measuredMs=1)
+		here = predict(self.request, self.control)
+		self.assertEqual(here["forecastMs"], [0])
+		self.assertEqual(here["offsetMs"], -2)
+
+
 class SceneCountTests(unittest.TestCase):
 	def setUp(self):
 		self.request = dict(metric="recentCounts", frame=7, profile="desktop", session="one",
@@ -273,6 +337,19 @@ class LoadedCountTests(unittest.TestCase):
 				self.assertEqual(answer["forecastCounts"], self.full)
 				self.assertIsNone(answer["inventory"])
 				self.assertTrue(answer["fallback"])
+
+	def test_first_plan_can_preserve_a_confirmed_visibility_setting(self):
+		facts = dict(self.facts, hidden=["ash"], hiddenParts=2, hiddenTargets=[1, 2], tracks=3)
+		frames = [[2, 200, 3, 160], [1, 60, 2, 90]]
+		self.plans.insert(0, dict(inventory="hidden", facts=facts, frames=frames))
+		answer = predict(self.request, dict(self.control, facts=None))
+		self.assertEqual(answer["forecastCounts"], frames)
+		self.assertIsNone(answer["inventory"])
+		self.assertTrue(answer["fallback"])
+		answer = predict(self.request, self.control)
+		self.assertEqual(answer["rawCounts"], frames)
+		self.assertEqual(answer["forecastCounts"], self.small)
+		self.assertEqual(answer["inventory"], "reduced")
 
 	def test_use_history_only_for_known_plans(self):
 		history = []

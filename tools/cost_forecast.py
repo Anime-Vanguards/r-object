@@ -17,6 +17,7 @@ INPUTS = {
 	"overlayGpu": {"overlay", "gameMs", "overlayMs"},
 	"clockGpu": {"rawMs"},
 	"recentGpu": {"stream", "frame", "rawMs"},
+	"returningGpu": {"sequence", "stream", "frame", "rawMs"},
 	"recentCounts": {"stream", "frame", "inventory", "rawCounts"},
 	"loadedCounts": {"sequence", "plans"},
 }
@@ -146,33 +147,46 @@ def loaded_counts(request, control):
 def recent_frames(request, control, raw, result):
 	"""Use five completed frames ending three updates before this frame."""
 	scene = request["metric"] == "recentCounts"
+	returning = request["metric"] == "returningGpu"
 	context = {"profile", "session", "available", "history"}
 	if scene:
 		context.add("inventory")
+	if returning:
+		context.add("sequence")
 	if set(control) != context:
 		raise ValueError("expected a frame history and its context")
 	if control["session"] != request["session"]:
 		return result("need earlier frames in this session")
+	if returning and label(control["sequence"]) != request["sequence"]:
+		return result("different playback sequence")
 	if scene and (control["inventory"] is None or label(control["inventory"]) != request["inventory"]):
 		return result("unknown or different scene inventory")
 	history = control["history"]
 	if not isinstance(history, list):
 		raise ValueError("expected a list of earlier frames")
-	if len(history) != 7:
+	if returning:
+		if not 7 <= len(history) <= 180:
+			return result("need 7 to 180 preceding frames")
+	elif len(history) != 7:
 		return result("need the seven preceding frames")
 	errors = []
+	in_run = 0
+	completed = len(history) - 2
 	for index, entry in enumerate(history):
 		# The two newest updates only establish continuity. Their readings may still be pending.
 		fields = {"frame", "stream"}
-		if index < 5:
+		if index < completed:
 			fields.update(("rawCounts", "measuredCounts") if scene else ("rawMs", "measuredMs"))
 		if not isinstance(entry, dict) or set(entry) != fields:
-			raise ValueError("expected readings only on the first five frames")
-		if nonnegative_integer(entry["frame"]) != request["frame"] - 7 + index:
+			raise ValueError("expected readings on all but the last two frames")
+		if nonnegative_integer(entry["frame"]) != request["frame"] - len(history) + index:
 			return result("gap in frame history")
-		if label(entry["stream"]) != request["stream"]:
+		same_stream = label(entry["stream"]) == request["stream"]
+		if not same_stream and not returning:
 			return result("frame stream changed")
-		if index >= 5:
+		if not same_stream:
+			in_run = 0
+		if index >= completed:
 			continue
 		if scene:
 			measured = counts(entry["measuredCounts"])
@@ -181,14 +195,30 @@ def recent_frames(request, control, raw, result):
 		else:
 			expected, measured = number(entry["rawMs"]), number(entry["measuredMs"])
 			if not expected or not measured:
-				return result("zero GPU time in frame history")
+				if not returning:
+					return result("zero GPU time in frame history")
+				errors.clear()
+				in_run = 0
+				continue
+			if not same_stream:
+				continue
 			errors.append(Decimal(str(measured)) - Decimal(str(expected)))
+			in_run += 1
 	if scene:
 		# Keep only the part of the typical error still present on the latest completed frame.
 		offsets = [median((0, column[-1], median(column))) for column in zip(*errors)]
 		adjusted = [max(0, x + d) for x, d in zip(raw, offsets)]
 		return result(None, adjusted, offsetCounts=offsets, samples=len(errors))
+	if returning:
+		if not raw[0]:
+			return result("zero GPU estimate")
+		if len(errors) < 5 or not in_run:
+			return result("need five readings including one since the return")
+		errors = errors[-5:]
 	offset = median(errors)
+	# Older runs can support a correction only if this run has already measured it.
+	if returning and offset not in errors[-in_run:]:
+		return result("median GPU error not seen since the return")
 	forecast = number(float(max(0, Decimal(str(raw[0])) + offset)))
 	return result(None, [forecast], offsetMs=float(offset), samples=len(errors))
 
@@ -196,7 +226,7 @@ def recent_frames(request, control, raw, result):
 def predict(request, control):
 	"""Use the chosen control only if it was available before this estimate was needed."""
 	if not isinstance(request, dict) or not isinstance(request.get("metric"), str) or request["metric"] not in INPUTS:
-		raise ValueError("expected uiCpu, overlayGpu, clockGpu, recentGpu, recentCounts or loadedCounts")
+		raise ValueError("expected one of " + ", ".join(INPUTS))
 	metric = request["metric"]
 	if set(request) != INPUTS[metric] | {"metric", "profile", "session", "start"}:
 		raise ValueError("supply only the simulated values and their context")
@@ -205,7 +235,9 @@ def predict(request, control):
 	start = number(request["start"])
 	if metric == "loadedCounts":
 		return loaded_counts(request, control)
-	if metric in ("recentGpu", "recentCounts"):
+	if metric == "returningGpu":
+		label(request["sequence"])
+	if metric in ("recentGpu", "returningGpu", "recentCounts"):
 		nonnegative_integer(request["frame"])
 		label(request["stream"])
 	if metric == "recentCounts":
@@ -220,7 +252,7 @@ def predict(request, control):
 		raw = times(request["rawMs"])
 		if metric == "uiCpu":
 			family = label(request["family"])
-		elif metric == "recentGpu" and len(raw) != 1:
+		elif metric in ("recentGpu", "returningGpu") and len(raw) != 1:
 			raise ValueError("expected one whole-frame estimate")
 
 	def result(reason, forecast=None, **details):
@@ -240,7 +272,7 @@ def predict(request, control):
 	if available >= start:
 		return result("control was not ready before the start")
 	same = label(control["session"]) == session
-	if metric in ("recentGpu", "recentCounts"):
+	if metric in ("recentGpu", "returningGpu", "recentCounts"):
 		return recent_frames(request, control, raw, result)
 	if metric == "clockGpu":
 		if set(control) != {"profile", "session", "sampled", "available", "graphicsMHz"}:
