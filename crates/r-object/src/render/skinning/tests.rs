@@ -354,8 +354,11 @@
 			let mut still = None;
 			for time in [0.0, 1.5, 2.5, 3.5, 2.25, 1.25, 0.5, 3.25] {
 				let resolved = playback.resolve_at(&document, time).unwrap();
-				assert!(resolved.touched().iter().all(|&id| id == joint || id == tip));
-				let reuse = reuse.get_or_insert_with(|| extract::RootReuse::new(&document, &resolved.touched()));
+				let reuse = reuse.get_or_insert_with(|| {
+					let touched = resolved.touched();
+					assert!(touched.contains(&other) && touched.contains(&root));
+					extract::RootReuse::new(&document, &touched)
+				});
 				let undo = resolved.apply_state(&mut document).unwrap();
 				let scene = extract::extract_reusing(&document, reuse, &undo);
 				let fresh = extract::extract(&document);
@@ -368,6 +371,71 @@
 				assert!(scene == fresh, "at {time}, explicit {explicit}");
 				let current = named_link(&scene, "Still");
 				assert!(std::sync::Arc::ptr_eq(still.get_or_insert_with(|| current.clone()), current));
+				undo.restore(&mut document);
+			}
+		}
+	}
+
+	#[test]
+	fn joined_mesh_parts_keep_sibling_models_when_connecting_a_folder() {
+		use crate::scene::{build::cframe, extract, playback::Playback};
+		use rbx_dom_weak::{InstanceBuilder, types::Variant};
+
+		for (endpoint, nested, connected) in [
+			("Part0", false, false), ("Part0", true, false), ("Part0", false, true), ("Part0", true, true),
+			("Part1", false, false), ("Part1", true, false), ("Part1", false, true), ("Part1", true, true),
+		] {
+			let (mut document, joint) = workspace_links("Motor6D", Some("Folder"), false);
+			let tip = document.dom.get_by_ref(joint).unwrap().parent();
+			let initial = extract::extract(&document);
+			let root = named_link(&initial, "Root").referent.unwrap();
+			let still = named_link(&initial, "Still").referent.unwrap();
+			let model = document.dom.get_by_ref(still).unwrap().parent();
+			let inner = document.dom.get_by_ref(root).unwrap().parent();
+			let outer = document.dom.get_by_ref(inner).unwrap().parent();
+			if nested {
+				let deep = document.dom.insert(inner, InstanceBuilder::new("Folder").with_name("Deep"));
+				document.dom.transfer_within(root, deep);
+			} else {
+				document.dom.transfer_within(root, outer);
+				document.dom.transfer_within(model, outer);
+			}
+			document.dom.get_by_ref_mut(tip).unwrap().properties.insert("Transparency".into(), Variant::Float32(1.0));
+			let properties = &mut document.dom.get_by_ref_mut(joint).unwrap().properties;
+			if endpoint == "Part1" {
+				properties.insert("Part0".into(), Variant::Ref(tip));
+				properties.insert("Part1".into(), Variant::Ref(root));
+				properties.insert("C0".into(), cframe(Affine3A::from_translation(-Vec3::Y)).into());
+				properties.insert("C1".into(), cframe(Affine3A::from_translation(Vec3::Y)).into());
+			}
+			if !connected {
+				properties.remove(&rbx_dom_weak::ustr(endpoint));
+			}
+			let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [
+				{"at": 1, "target": document.path_of(joint), "set": {(endpoint): document.path_of(root)}},
+				{"at": 1.75, "target": document.path_of(joint), "set": {(endpoint): document.path_of(root)}},
+				{"at": 1, "target": document.path_of(tip), "set": {"CFrame": [-1, 1, 0, 0, -1, 0, 1, 0, 0, 0, 0, 1]}},
+				{"at": 2, "target": document.path_of(tip), "set": {"CFrame": [1, 1, 0, 0, 1, 0, -1, 0, 0, 0, 0, 1]}},
+				{"at": 3, "target": document.path_of(joint), "set": {(endpoint): null}}
+			]})).unwrap();
+			let mut reuse = None;
+			let mut sibling = None;
+			for time in [0.0, 1.5, 2.5, 3.5, 2.25, 1.25, 0.5, 3.25] {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				let reuse = reuse.get_or_insert_with(|| {
+					let touched = resolved.touched();
+					assert_eq!(touched.iter().filter(|&&id| id == root).count(), 1);
+					assert!(!touched.contains(&still) && !touched.contains(&model));
+					assert!(touched.iter().all(|id| id.is_some()));
+					extract::RootReuse::new(&document, &touched)
+				});
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let scene = extract::extract_reusing(&document, reuse, &undo);
+				let expected = if (1.0..3.0).contains(&time) { Vec3::new(if time < 2.0 { -1.0 } else { 1.0 }, 1.0, 0.0) } else { Vec3::Y * 2.0 };
+				assert_eq!(link_vertex(&scene), expected, "{endpoint} at {time}");
+				assert!(scene == extract::extract(&document), "{endpoint} at {time}");
+				let current = named_link(&scene, "Still");
+				assert!(std::sync::Arc::ptr_eq(sibling.get_or_insert_with(|| current.clone()), current), "{endpoint} at {time}, nested {nested}, connected {connected}");
 				undo.restore(&mut document);
 			}
 		}

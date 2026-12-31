@@ -2976,14 +2976,15 @@ mod reuse_tests {
 		let mut model = ModelBuilder::new("World");
 		let folder = model.child(model.model, InstanceBuilder::new("Folder"));
 		let outside = model.part(&PartSpec::default());
-		for i in 0..10_000 {
-			let part = model.child(folder, InstanceBuilder::new("Part"));
-			if i == 0 {
-				model.child(part, InstanceBuilder::new("ObjectValue").with_property("Value", Variant::Ref(outside)));
-			}
+		let first = model.child(folder, InstanceBuilder::new("Part"));
+		for _ in 1..10_000 {
+			model.child(folder, InstanceBuilder::new("Part"));
 		}
 		let mut document = model.into_document();
 		document.roots = vec![folder, outside];
+		// The folder remains a single stretch unless a dependency reaches it.
+		assert_eq!(RootReuse::new(&document, &[outside]).stretches.units.len(), 2);
+		document.dom.insert(first, InstanceBuilder::new("ObjectValue").with_property("Value", Variant::Ref(outside)));
 		let reuse = RootReuse::new(&document, &[outside]);
 		assert_eq!(reuse.count(), 9_999);
 		document.dom.insert(folder, InstanceBuilder::new("Humanoid"));

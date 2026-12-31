@@ -5368,7 +5368,8 @@ impl Resolved<'_> {
 
 	/// Every instance whose state it changes at some moment: the moving targets (what hangs under
 	/// them moves with them), every property's instance, every instance parented elsewhere and each
-	/// of its new parents, every forced switch's instance, every instance whose references it sets.
+	/// of its new parents, every forced switch's instance, every instance whose references it sets
+	/// and each part it connects to a joint.
 	/// What it leaves alone is as in the file at every moment (video.rs: a root none of these is at,
 	/// under or above is extracted once).
 	pub fn touched(&self) -> Vec<Ref> {
@@ -5379,7 +5380,16 @@ impl Resolved<'_> {
 			touched.extend(events.iter().map(|(_, parent)| *parent).filter(|parent| parent.is_some()));
 		}
 		touched.extend(self.forced.keys().copied());
-		touched.extend(self.refs.iter().map(|(referent, ..)| *referent));
+		let mut endpoints = std::collections::HashSet::new();
+		for (referent, property, events) in &self.refs {
+			touched.push(*referent);
+			// A joint can first reach an otherwise self-contained folder later in the clip.
+			// Let RootReuse separate its target from independent siblings before the first frame.
+			if matches!(*property, "Part0" | "Part1") {
+				// Repeated assignments in a growing recording leave the reuse plan unchanged.
+				touched.extend(events.iter().map(|&(_, part)| part).filter(|part| part.is_some() && endpoints.insert(*part)));
+			}
+		}
 		touched
 	}
 
