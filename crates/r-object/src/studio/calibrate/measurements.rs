@@ -145,3 +145,32 @@ pub fn legacy_burst(name: &str) -> Option<(u32, u64)> {
 		_ => None,
 	}
 }
+
+#[cfg(test)]
+mod tests {
+	use super::{burst, sample};
+
+	#[test]
+	fn sample_uses_the_pixel_containing_the_probe() {
+		let rgba = [1, 2, 3, 255, 4, 5, 6, 255, 7, 8, 9, 255, 10, 11, 12, 255];
+		assert_eq!(sample(&rgba, 2, 2, 1.25, 0.75, 0), [4.0, 5.0, 6.0]);
+	}
+
+	#[test]
+	fn sample_averages_only_the_pixels_inside_the_image() {
+		let rgba = [
+			10, 20, 30, 255, 20, 30, 40, 255, 200, 200, 200, 255,
+			30, 40, 50, 255, 40, 50, 60, 255, 200, 200, 200, 255,
+		];
+		assert_eq!(sample(&rgba, 3, 2, 0.0, 0.0, 1), [25.0, 35.0, 45.0]);
+		assert_eq!(sample(&rgba, 3, 2, -2.0, 0.0, 1), [0.0; 3]);
+	}
+
+	#[test]
+	fn burst_selects_the_capture_schedule_for_each_effect_family() {
+		assert_eq!(burst("forcefield-time"), Some((260, 20)));
+		assert_eq!(burst("legacy-smoke-mean"), Some((24, 300)));
+		assert_eq!(burst("particle-spread"), Some((24, 250)));
+		assert_eq!(burst("legacy-unknown"), None);
+	}
+}
