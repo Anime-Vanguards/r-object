@@ -73,6 +73,11 @@ debug = "line-tables-only"
 [profile.release.package."*"]
 codegen-units = 1
 
+# Fewer codegen units leave less LLVM work in memory while the renderer builds. Keep the
+# same optimisation and ThinLTO. The distribution profile still builds with 16 units.
+[profile.release.package.r-object-render]
+codegen-units = 32
+
 # Iteration (`cargo test --profile iter <filter>`): release semantics, with r-object's crates built cheaply. It inherits
 # release, so debug assertions and overflow checks stay off and the panic strategy is the same: tests take release's
 # code paths. Only the crates named below drop to opt-level 1 without ThinLTO (`lto = "off"` covers the whole profile;
@@ -124,6 +129,7 @@ opt-level = 1
 
 [profile.iter.package.r-object-render]
 opt-level = 1
+codegen-units = 64
 
 [profile.iter.package.r-object-compare]
 opt-level = 1
@@ -188,6 +194,15 @@ codegen-units = 16
 debug = false
 strip = true
 
+[profile.dist.package.r-object-render]
+codegen-units = 16
+
 # Debug builds still optimise dependencies (image decoding, Draco, wgpu validation stay usable)
 [profile.dev.package."*"]
 opt-level = 2
+
+# Writing a PDB for all the types in the renderer and its dependencies took over a gigabyte per
+# test binary on Windows. Keep filenames and line numbers for backtraces. The dev profile keeps
+# full debug information. Set CARGO_PROFILE_TEST_DEBUG=2 when inspecting locals in a test.
+[profile.test]
+debug = "line-tables-only"

@@ -1,4 +1,4 @@
-//! What the crate `scene` has of `render::environment`, which itself is in `draw`
+//! Sun and moon directions and the sky gradient used by scene analysis.
 
 use glam::Vec3;
 

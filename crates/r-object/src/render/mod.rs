@@ -200,7 +200,7 @@ pub mod beams {
     pub mod in_render;
 }
 #[doc(hidden)]
-pub mod blend_order;
+pub use r_object_draw::render::blend_order;
 #[doc(hidden)]
 pub use r_object_light::render::bloom;
 pub use r_object_scene::render::camera;
@@ -276,7 +276,7 @@ pub mod kept_shadows;
 #[doc(hidden)]
 pub use r_object_draw::render::ids;
 #[doc(hidden)]
-pub mod levels;
+pub use r_object_draw::render::levels;
 #[doc(hidden)]
 pub use r_object_light::render::light_box;
 #[doc(hidden)]
@@ -319,7 +319,7 @@ pub use r_object_draw::render::pipelines;
 #[doc(hidden)]
 pub use r_object_light::render::post;
 #[doc(hidden)]
-pub mod prepared;
+pub use r_object_draw::render::prepared;
 pub mod prewarm;
 pub use prewarm::{CpuPrewarm, CpuPrewarmStats};
 #[doc(hidden)]
@@ -3160,18 +3160,16 @@ impl DevicePipelines {
 #[doc(hidden)]
 pub fn test_gpu() -> Arc<Gpu> {
 	static SHARED: std::sync::OnceLock<(Arc<Gpu>, SharedPipelines, Arc<reuse::Reuse>)> = std::sync::OnceLock::new();
-	SHARED
-		.get_or_init(|| {
-			// (in small blocks: a block of the allocator's stays whole while one small thing of a test's lies in it)
-			let blocks = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(32 << 20) };
-			let gpu = Arc::new(Gpu::with_memory_hints(blocks).expect("a GPU (or the software adapter)"));
-			gpu.hold_uploads_to(gpu::SMALL_UPLOAD_BYTES);
-			gpu.shared_by_tests.store(true, std::sync::atomic::Ordering::Relaxed);
-			let (pipelines, reuse) = (DevicePipelines::take(&gpu), reuse::Reuse::of_tests(&gpu));
-			(gpu, pipelines, reuse)
-		})
-		.0
-		.clone()
+	let (gpu, _, _) = SHARED.get_or_init(|| {
+		// (in small blocks: a block of the allocator's stays whole while one small thing of a test's lies in it)
+		let blocks = wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (4 << 20)..(32 << 20) };
+		let gpu = Arc::new(Gpu::with_memory_hints(blocks).expect("a GPU (or the software adapter)"));
+		gpu.hold_uploads_to(gpu::SMALL_UPLOAD_BYTES);
+		gpu.shared_by_tests.store(true, std::sync::atomic::Ordering::Relaxed);
+		let (pipelines, reuse) = (DevicePipelines::take(&gpu), reuse::Reuse::of_tests(&gpu));
+		(gpu, pipelines, reuse)
+	});
+	gpu.clone()
 }
 
 impl Renderer {
@@ -4261,6 +4259,7 @@ impl Renderer {
 		read: impl FnOnce(Vec<PendingView<'a>>, &mut RenderStats) -> Result<Vec<ViewImage>>,
 	) -> Result<(Vec<ViewImage>, RenderStats)> {
 		// a draw that keeps its place through its readback is admitted here, not as its views are submitted
+		// within the GPU's free memory, until its views are submitted (what they took shows in its use then)
 		let relieve = |_| self.release_unheld_targets();
 		let held = match gate {
 			Some(gate) if gate.holds_through_readback() => Some(gate.admit(&self.target_sets(views), &|| self.gpu.free_memory(), &relieve)?),
@@ -4355,6 +4354,11 @@ impl Renderer {
 	/// scene's preparation.
 	#[doc(hidden)]
 	pub fn prepare_views(&self, scene: &Scene, views: &[ViewRequest], sky: Option<PreparedSky>, gate: Option<&crate::budget::GpuGate>, kept: Option<&ClipKept>) -> Result<FrameAhead<'_>> {
+		// The shared test device draws many unrelated sizes in quick succession. Keep the targets
+		// between pictures of a row, but drop the idle set before a view that cannot draw into it.
+		if self.gpu.shared_by_tests.load(std::sync::atomic::Ordering::Relaxed) && self.reuse.stats().1 > self.reuse.kept_bytes && !self.target_sets(views).iter().any(|set| set.kept) {
+			self.release_unheld_targets();
+		}
 		// within the GPU's free memory, until its views are submitted (what they took shows in its use then)
 		let relieve = |_| self.release_unheld_targets();
 		let admission = gate.map(|gate| gate.admit(&self.target_sets(views), &|| self.gpu.free_memory(), &relieve)).transpose()?;

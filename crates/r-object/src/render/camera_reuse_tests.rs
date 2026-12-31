@@ -54,6 +54,17 @@
 	/// The uploads that may be on their way where nothing can wait for the GPU (gpu::MAX_IN_FLIGHT_UPLOAD_BYTES).
 	const BUDGET: u64 = 256 << 20;
 
+	// The trusses alone hold three quarters of a GiB. Keep other private devices out
+	// of that upload, but let their tests run together and the shared device draw.
+	static UPLOADS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+	fn browser_gpu() -> (std::sync::RwLockReadGuard<'static, ()>, Gpu) {
+		let guard = UPLOADS.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+		let gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		gpu.never_wait_for_tests();
+		(guard, gpu)
+	}
+
 	/// [`renderer_on`] whose assets the test supplies.
 	fn supplied_renderer(gpu: Arc<Gpu>, state: &std::path::Path) -> Renderer {
 		let no_install = state.join("no-roblox-install");
@@ -105,8 +116,8 @@
 	#[test]
 	fn what_the_renderer_makes_itself_waits_for_room_too() {
 		let state = FixtureState::new("upload-made");
-		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		gpu.never_wait_for_tests();
+		let (_guard, gpu) = browser_gpu();
+		let gpu = Arc::new(gpu);
 		let renderer = supplied_renderer(gpu.clone(), state.path());
 		let face = crate::output::encode_png(64, 64, &[90, 120, 200, 255].repeat(64 * 64), true).unwrap();
 		let mut scene = Scene::default();
@@ -167,10 +178,9 @@
 	#[test]
 	fn an_image_the_gpu_takes_as_texels_counts_as_them() {
 		let state = FixtureState::new("upload-no-bc");
-		let mut gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		let (_guard, mut gpu) = browser_gpu();
 		gpu.features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
 		let gpu = Arc::new(gpu);
-		gpu.never_wait_for_tests();
 		let renderer = supplied_renderer(gpu.clone(), state.path());
 		let scene = card(&renderer);
 		renderer.assets.forget_provided();
@@ -199,10 +209,9 @@
 		const IMAGES: usize = 8;
 		type Named = Vec<(&'static str, String)>;
 		let state = FixtureState::new("upload-past-the-cache");
-		let mut gpu = Gpu::new().expect("a GPU (or the software adapter)");
+		let (_guard, mut gpu) = browser_gpu();
 		gpu.features.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
 		let gpu = Arc::new(gpu);
-		gpu.never_wait_for_tests();
 		let uri = |index: usize| format!("rbxassetid://{}", 100 + index);
 		let scene_of = |class: &str, properties: &dyn Fn(usize) -> Named, resample: u32| {
 			let mut model = ModelBuilder::new("Images");
@@ -318,6 +327,7 @@
 	#[test]
 	fn a_truss_of_every_length_stays_within_the_budget() {
 		let state = FixtureState::new("upload-trusses");
+		let _alone = UPLOADS.write().unwrap_or_else(std::sync::PoisonError::into_inner);
 		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
 		gpu.never_wait_for_tests();
 		let renderer = supplied_renderer(gpu.clone(), state.path());
@@ -433,8 +443,8 @@
 	fn meshes_made_without_end_stop_at_what_the_gpu_may_hold() {
 		const COPIES: usize = 12;
 		let state = FixtureState::new("held-meshes");
-		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		gpu.never_wait_for_tests();
+		let (_guard, gpu) = browser_gpu();
+		let gpu = Arc::new(gpu);
 		let renderer = supplied_renderer(gpu.clone(), state.path());
 		renderer.assets.provide("rbxassetid://42", skinned_quad()).unwrap();
 		let views = [view([7.0, 6.0, -14.0])];
@@ -503,8 +513,8 @@
 	fn posed_meshes_past_the_idle_cache_are_all_there_after_some_turns() {
 		const MESHES: usize = 12;
 		let state = FixtureState::new("upload-poses");
-		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		gpu.never_wait_for_tests();
+		let (_guard, gpu) = browser_gpu();
+		let gpu = Arc::new(gpu);
 		let uri = |index: usize| format!("rbxassetid://{}", 200 + index);
 		let small_cache = || {
 			let mut renderer = supplied_renderer(gpu.clone(), state.path());
@@ -558,8 +568,8 @@
 	#[test]
 	fn what_nothing_draws_with_gives_way_on_a_full_gpu() {
 		let state = FixtureState::new("held-idle");
-		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		gpu.never_wait_for_tests();
+		let (_guard, gpu) = browser_gpu();
+		let gpu = Arc::new(gpu);
 		let renderer = supplied_renderer(gpu.clone(), state.path());
 		drop(on_one_thread(|| renderer.prefetch_held(&unlike_trusses(6, 0))));
 		let most = gpu.held_bytes() + (64 << 10);
@@ -580,8 +590,8 @@
 	#[test]
 	fn what_goes_up_to_the_gpu_is_held_there() {
 		let state = FixtureState::new("held-all");
-		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		gpu.never_wait_for_tests();
+		let (_guard, gpu) = browser_gpu();
+		let gpu = Arc::new(gpu);
 		let renderer = supplied_renderer(gpu.clone(), state.path());
 		renderer.assets.provide("rbxassetid://42", skinned_quad()).unwrap();
 		let mut scene = card(&renderer);
@@ -617,8 +627,8 @@
 	#[test]
 	fn a_frame_on_a_full_gpu_says_what_it_lacks() {
 		let state = FixtureState::new("held-full");
-		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		gpu.never_wait_for_tests();
+		let (_guard, gpu) = browser_gpu();
+		let gpu = Arc::new(gpu);
 		let renderer = supplied_renderer(gpu.clone(), state.path());
 		let mut scene = copies("Part", 1, |model, part, _| model.set(part, "Material", rbx_dom_weak::types::Enum::from_u32(256)));
 		scene.materials.use_2022 = false;
@@ -645,8 +655,8 @@
 		assert_eq!(crate::render::in_light::sky_stretch_bytes(&sizes, 4096, 4096), 8 * 4096 * 4096 * 4);
 		assert_eq!(crate::render::in_light::sky_stretch_bytes(&[(4096, 4096); 6], 4096, 4096), 2 * 4096 * 4096 * 4, "images of one size are not stretched");
 		let state = FixtureState::new("sky-vast");
-		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		gpu.never_wait_for_tests();
+		let (_guard, gpu) = browser_gpu();
+		let gpu = Arc::new(gpu);
 		let renderer = supplied_renderer(gpu, state.path());
 		let mut sky = crate::scene::environment::Sky::default();
 		let mut give = |sizes: &[(u32, u32)], from: usize| {
@@ -680,8 +690,8 @@
 	#[test]
 	fn a_scene_past_the_upload_budget_is_loaded_in_turns() {
 		let state = FixtureState::new("upload-turns");
-		let gpu = Arc::new(Gpu::new().expect("a GPU (or the software adapter)"));
-		gpu.never_wait_for_tests();
+		let (_guard, gpu) = browser_gpu();
+		let gpu = Arc::new(gpu);
 		let renderer = supplied_renderer(gpu.clone(), state.path());
 		let scene = card(&renderer);
 		gpu.untold_for_tests(true);

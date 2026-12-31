@@ -8,7 +8,7 @@ pub use r_object_base::budget;
 pub use r_object_base::clean;
 pub mod cost;
 pub use r_object_base::in_base;
-pub mod inspect;
+pub use r_object_extract::inspect;
 pub mod job {
     pub use r_object_scene::job::in_scene;
     #[allow(unused_imports)]

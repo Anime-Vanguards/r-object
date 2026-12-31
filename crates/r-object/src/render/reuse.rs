@@ -157,7 +157,10 @@ impl Reuse {
 	/// done with its targets and buffers.
 	#[doc(hidden)]
 	pub fn of_tests(gpu: &Gpu) -> std::sync::Arc<Self> {
-		let made = std::sync::Arc::new(Self { kept_for: Duration::from_secs(1), ..Self::for_adapter(gpu.adapter_info.device_type) });
+		// Even on a discrete GPU, Windows commits system memory for each of these textures. Keep
+		// the targets a row of pictures is using, and only a small set between unrelated tests.
+		// Leave room for the shadow atlas and depth array of a second small draw.
+		let made = std::sync::Arc::new(Self { kept_bytes: 128 << 20, kept_for: Duration::from_secs(1), ..Self::default() });
 		*gpu.reuse.lock() = std::sync::Arc::downgrade(&made);
 		made
 	}
@@ -267,6 +270,10 @@ impl Reuse {
 	/// [`IN_USE_FOR`], nor the scratch targets renders draw into now.
 	#[doc(hidden)]
 	pub fn evict(&self, now: Instant) {
+		self.evict_idle(now, IN_USE_FOR);
+	}
+
+	fn evict_idle(&self, now: Instant, grace: Duration) {
 		let fresh = |used: Instant| now.saturating_duration_since(used) < self.kept_for;
 		self.buffers.lock().retain(|kept| fresh(kept.used));
 		let mut textures = self.textures.lock();
@@ -289,7 +296,7 @@ impl Reuse {
 					(None, Some(shared)) => (shared, true),
 					(None, None) => break,
 				};
-				if now.saturating_duration_since(used) < IN_USE_FOR {
+				if used >= now || now.saturating_duration_since(used) < grace {
 					break;
 				}
 				total -= if scratch_first { idle.pop().map_or(0, |entry| entry.bytes) } else { textures.pop().map_or(0, |kept| kept.bytes) };
@@ -459,7 +466,8 @@ impl Drop for Lease<'_> {
 	fn drop(&mut self) {
 		let used = Instant::now();
 		let taken = std::mem::take(self.scratch.get_mut());
-		if !taken.is_empty() {
+		let view = !taken.is_empty();
+		if view {
 			let mut scratch = self.reuse.scratch.lock();
 			for (kind, index, texture, _) in taken {
 				if let Some(entry) = scratch.iter_mut().find(|entry| entry.kind == kind && entry.index == index && entry.texture == texture) {
@@ -471,7 +479,14 @@ impl Drop for Lease<'_> {
 		let released = std::mem::take(self.released.get_mut());
 		self.reuse.textures.lock().extend(self.textures.get_mut().drain(..).chain(released).map(|(kind, item)| Kept { kind, item, bytes: kind.bytes(), used }));
 		self.reuse.buffers.lock().extend(self.buffers.get_mut().drain(..).map(|(kind, item)| Kept { kind, item, bytes: kind.size, used }));
-		self.reuse.evict(used);
+		// Keep this frame's targets for the next one. On the shared test device, older
+		// sets need no grace: a moving light can leave a different 30 MiB atlas every frame.
+		// The outer preparation lease drops after the view. It must not flush that set.
+		if !self.gpu.shared_by_tests.load(std::sync::atomic::Ordering::Relaxed) {
+			self.reuse.evict(used);
+		} else if view {
+			self.reuse.evict_idle(used, Duration::ZERO);
+		}
 	}
 }
 

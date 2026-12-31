@@ -70,7 +70,7 @@ impl PreparedPart {
 	}
 }
 
-pub use super::in_light::PreparedGrid;
+pub use super::resources::PreparedGrid;
 
 struct KeptPart {
 	/// Highlight membership and kept Glass, which depend on the part's place in its scene
@@ -968,7 +968,8 @@ fn draw_cell(part: &PreparedPart) -> i64 {
 /// and -19, each pair inside one cell, show the one made last; two parts in one place the one made last; notes/render.md
 /// "Coplanar faces"). Which order cells apart along Y or Z take is not known, so only X's cell decides. See-through parts keep their
 /// places among each other whatever their material: what blends is sorted by distance, and ties go by these places.
-pub(super) fn draw_order(parts: &[Arc<PreparedPart>]) -> Vec<usize> {
+#[doc(hidden)]
+pub fn draw_order(parts: &[Arc<PreparedPart>]) -> Vec<usize> {
 	let mut order: Vec<((bool, i64), usize)> = parts.iter().enumerate().map(|(index, part)| (draw_group(part), index)).collect();
 	order.sort_unstable();
 	order.into_iter().map(|(_, index)| index).collect()

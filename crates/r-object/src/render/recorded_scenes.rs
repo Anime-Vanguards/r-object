@@ -603,7 +603,7 @@ impl Shot {
 				let (_, time, count) = drawn[index];
 				crate::scene::terrain::advance(&mut scene, time);
 				let (rgba, lacking) = self.render(&scene, request.clone(), index + 1 == drawn.len());
-				let picture = Picture::of(&rgba, self.size.0);
+				let picture = Picture::of(rgba, self.size.0);
 				for (sum, (at, _)) in sums.iter_mut().zip(places) {
 					let read = level(&picture, at);
 					*sum = std::array::from_fn(|channel| sum[channel] + count * read[channel]);

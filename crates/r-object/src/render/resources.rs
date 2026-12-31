@@ -23,6 +23,18 @@ use wgpu::util::DeviceExt;
 use super::geometry::CpuMesh;
 use super::gpu::{Gpu, HeldBytes, Owned};
 
+/// A light grid's texture, kept by the parts that fill it (`lightgrid::key`).
+#[doc(hidden)]
+pub struct PreparedGrid {
+	pub texture: wgpu::Texture,
+	pub view: wgpu::TextureView,
+	pub origin: Vec3,
+	pub size: Vec3,
+	/// The sun's direction its second channel carries (render::lightgrid::grid_sun), none without one
+	pub sun: Option<Vec3>,
+	pub bytes: u64,
+}
+
 /// Provenance of a cached resource with respect to local files on disk: what stamp its bytes were
 /// proven to match at read time, so higher-level caches (materials, prepared parts/scenes, skies,
 /// effect bindings) only keep what matches their own key.

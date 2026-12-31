@@ -439,6 +439,9 @@ pub struct PostPasses<'a> {
 	/// Made by the first effect a view draws ([`Lazy`])
 	pipelines: &'a Lazy<PostPipelines>,
 	views: Vec<wgpu::TextureView>,
+	/// Intermediate views past their last read in this sequence. Only its passes can reuse
+	/// them: other work on the same lease can be encoded before the sequence runs.
+	spare: Vec<usize>,
 	passes: Vec<(wgpu::BindGroup, &'a wgpu::RenderPipeline, usize)>,
 	/// The pictures hold the light of a flat background under the scene ([`super::Background::Color`]): their rgb is all the light of
 	/// a pixel and their alpha what the scene covers of it
@@ -447,10 +450,20 @@ pub struct PostPasses<'a> {
 
 impl<'a> PostPasses<'a> {
 	pub fn new(pipelines: &'a Lazy<PostPipelines>, flat: bool) -> Self {
-		Self { pipelines, views: Vec::new(), passes: Vec::new(), flat }
+		Self { pipelines, views: Vec::new(), spare: Vec::new(), passes: Vec::new(), flat }
 	}
 
 	fn target(&mut self, lease: &Lease, label: &str, (width, height): (u32, u32), format: wgpu::TextureFormat) -> usize {
+		// Still append a view for each target, so a group of passes can give back its range of
+		// temporaries. Each pass clears its target and encode runs them in this order.
+		if let Some(at) = self.spare.iter().position(|&i| {
+			let texture = self.views[i].texture();
+			texture.width() == width && texture.height() == height && texture.format() == format
+		}) {
+			let index = self.spare.swap_remove(at);
+			self.views.push(self.views[index].clone());
+			return self.views.len() - 1;
+		}
 		let view = lease.scratch_view(&wgpu::TextureDescriptor {
 			label: Some(label),
 			size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
@@ -567,9 +580,11 @@ impl<'a> PostPasses<'a> {
 		}
 		let (reach, steps): (f32, &[Pass]) =
 			if fine { (DOF_FAR_FINE_RIM, &[Pass::FarGather]) } else { (DOF_FAR_RIM, &[Pass::FarCorners, Pass::FarRing, Pass::FarSmooth]) };
+		// The gathers alternate between two pictures, keeping the focus map apart.
+		let mut other = self.target(lease, "dof far", level, HDR_FORMAT);
 		for &step in steps {
 			let source = self.views[target].clone();
-			target = self.target(lease, "dof far", level, HDR_FORMAT);
+			std::mem::swap(&mut target, &mut other);
 			self.pass(lease, self.pipelines.pipeline(step), &source, PostUniform { blur: [reach * level.1 as f32 * intensity, intensity, 0.0, 0.0], ..Default::default() }, &focus, filler, depth, target);
 		}
 		self.views[target].clone()
@@ -586,11 +601,13 @@ impl<'a> PostPasses<'a> {
 		}
 		let cover = self.target(lease, "dof cover", size, HDR_FORMAT);
 		self.pass(lease, self.pipelines.pipeline(Pass::Cover), color, PostUniform::default(), filler, filler, depth, cover);
-		let cover = self.views[cover].clone();
-		let cover = self.field_of(lease, &cover, depth, size, focus, view, filler);
-		let (blurred, cover) = (self.views[blurred].clone(), self.views[cover].clone());
-		let output = self.target(lease, "dof covered", size, HDR_FORMAT);
-		self.pass(lease, self.pipelines.pipeline(Pass::Covered), &blurred, PostUniform::default(), &cover, filler, depth, output);
+		let plain = self.views[cover].clone();
+		let coverage = self.field_of(lease, &plain, depth, size, focus, view, filler);
+		let (light, alpha) = (self.views[blurred].clone(), self.views[coverage].clone());
+		// Nothing reads the unblurred cover again.
+		let output = cover;
+		self.pass(lease, self.pipelines.pipeline(Pass::Covered), &light, PostUniform::default(), &alpha, filler, depth, output);
+		self.spare.extend([blurred, coverage]);
 		output
 	}
 
@@ -599,10 +616,12 @@ impl<'a> PostPasses<'a> {
 	fn field_of(&mut self, lease: &Lease, color: &wgpu::TextureView, depth: &wgpu::TextureView, size: (u32, u32), focus: [f32; 4], view: FieldView, filler: &wgpu::TextureView) -> usize {
 		let focus = [focus[0], focus[1], focus[2], if has_near_layer(focus) { focus[3] } else { 0.0 }];
 		let uniform = PostUniform { focus, lens: [view.near_plane, view.pull, view.far_share, f32::from(far_level_is_fine(focus[2]))], view: [view.tangents[0], view.tangents[1], near_level(focus[3], size.1 / view.supersample) as f32, view.supersample as f32], ..Default::default() };
+		let first = self.views.len();
 		let far = if focus[2] > 0.0 { self.far_level(lease, color, depth, size, uniform, filler) } else { filler.clone() };
 		let near = if focus[3] > 0.0 { self.near_layer(lease, color, depth, size, uniform, filler) } else { filler.clone() };
 		let output = self.target(lease, "dof", size, HDR_FORMAT);
 		self.pass(lease, self.pipelines.pipeline(Pass::Dof), color, uniform, &far, &near, depth, output);
+		self.spare.extend(first..output);
 		output
 	}
 
@@ -622,8 +641,9 @@ impl<'a> PostPasses<'a> {
 			steps.extend([0.0, 1.0].map(|direction| (Pass::NearBlur, [0.0, direction, 0.0, 0.0])));
 		}
 		let mut source = color.clone();
-		for (pass, blur) in steps {
-			let target = self.target(lease, "dof near", working, HDR_FORMAT);
+		let pair = std::array::from_fn::<_, 2, _>(|_| self.target(lease, "dof near", working, HDR_FORMAT));
+		for (i, (pass, blur)) in steps.into_iter().enumerate() {
+			let target = pair[i % 2];
 			self.pass(lease, self.pipelines.pipeline(pass), &source, PostUniform { blur, texels, ..field }, filler, filler, depth, target);
 			source = self.views[target].clone();
 		}
@@ -640,6 +660,7 @@ impl<'a> PostPasses<'a> {
 		let widest = far_sigma_widest((size.1 / view.supersample) as f32) * view.supersample as f32;
 		let mut current = self.field(lease, color, depth, size, [focus[0], focus[1], focus[2], 0.0], view, filler);
 		for (share, layer) in late {
+			let first = self.views.len();
 			let (level, texels) = if *share > 0.0 {
 				let (index, texels) = self.gaussian(lease, layer, size, share * widest, filler, depth, "late level");
 				(self.views[index].clone(), texels)
@@ -649,12 +670,15 @@ impl<'a> PostPasses<'a> {
 			let below = self.views[current].clone();
 			let over = self.target(lease, "dof and what blends", size, HDR_FORMAT);
 			self.pass(lease, self.pipelines.pipeline(Pass::Over), &below, PostUniform { texels: [texels, 0.0, 0.0, 0.0], ..Default::default() }, &level, filler, depth, over);
+			self.spare.extend(first..over);
+			self.spare.push(current);
 			current = over;
 		}
 		if has_near_layer(focus) {
 			let combined = self.views[current].clone();
 			current = self.field(lease, &combined, near_depth, size, [focus[0], focus[1], 0.0, focus[3]], view, filler);
 		}
+		self.spare.clear();
 		current
 	}
 

@@ -97,8 +97,8 @@ impl Recorded {
 fn picture(scene: &Scene, eye: Vec3, target: Vec3, fov: f32, background: Background) -> Vec<u8> {
 	let camera = CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov };
 	let request = ViewRequest { width: VIEW.0, height: VIEW.1, camera, background, ..Default::default() };
-	let views = Views::new();
 	let _one = one_at_a_time();
+	let views = Views::new();
 	let (images, _) = views.renderer.render(scene, &[request]).expect("a render");
 	images.into_iter().next().unwrap().rgba
 }
@@ -217,7 +217,7 @@ impl Case<'_> {
 		let root = model.dom.root_ref();
 		model.child(root, InstanceBuilder::new("Lighting").with_properties(before).with_properties(self.lighting).with_children(self.children));
 		let (eye, target, fov) = (Vec3::from(self.camera.0), Vec3::from(self.camera.1), self.camera.2);
-		(Picture::of(&picture(&crate::scene::extract::extract(&model.into_document()), eye, target, fov, Background::Sky), VIEW.0), [eye, target], fov)
+		(Picture::of(picture(&crate::scene::extract::extract(&model.into_document()), eye, target, fov, Background::Sky), VIEW.0), [eye, target], fov)
 	}
 }
 
@@ -466,7 +466,7 @@ fn a_soft_lamps_light_comes_in_steps_as_recorded() {
 	let (eye, target) = (Vec3::new(-126.0, 319.29, 2.01), Vec3::new(-126.0, 32.0, 2.0));
 	let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
 	let recorded = [(0.0, 0.0, 154.3125), (8.0, 0.0, 141.9375), (8.0, 4.0, 135.6875), (8.0, 8.0, 112.1875), (12.0, 4.0, 102.375), (12.0, 8.0, 69.0), (16.0, 0.0, 53.9375)];
-	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])));
+	assert_levels(&Picture::of(drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])));
 }
 
 /// Under LightingStyle Soft a white PointLight of Brightness 1 gives a surface 1.9832 of light over its albedo (common.wgsl
@@ -485,7 +485,7 @@ fn a_soft_lamp_gives_a_floor_as_much_light_as_recorded() {
 	let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
 	let recorded = [(0.0, 0.0, 159.816), (8.0, 0.0, 143.756), (0.0, 8.0, 144.31), (8.0, 8.0, 113.997), (-8.0, -8.0, 114.214), (12.0, 0.0, 110.173), (12.0, 8.0, 75.777), (16.0, 0.0, 57.546)];
 	let points = recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])).collect();
-	assert_means(0.25, &Picture::of(&drawn, VIEW.0), 48, eye, target, 45.0, points);
+	assert_means(0.25, &Picture::of(drawn, VIEW.0), 48, eye, target, 45.0, points);
 }
 
 /// What a lamp gives the voxels round it to the last recorded step (common.wgsl VOXEL_FADE_START, _END, _LENGTH, VOXEL_STEPS): of the 2,072
@@ -556,7 +556,7 @@ fn a_bright_soft_lamps_light_mixes_between_voxels_as_recorded() {
 	let (eye, target) = (Vec3::new(-126.0, 319.29, 2.01), Vec3::new(-126.0, 32.0, 2.0));
 	let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
 	let recorded = [(0.0, 0.0, 149.75), (8.0, 0.0, 140.8125), (7.0, 14.0, 49.625), (14.0, -7.0, 50.6875), (-14.0, -7.0, 52.5625), (-7.0, -14.0, 52.4375), (9.0, 14.0, 37.125)];
-	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])));
+	assert_levels(&Picture::of(drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (lamp + Vec3::new(dx, -6.0, dz), [level; 3])));
 }
 
 /// Under LightingStyle Soft a lamp's light spreads outward from the lamp's own chunk of 32 x 16 x 32 voxels (`Visibility`,
@@ -595,7 +595,7 @@ fn a_soft_lamps_light_spreads_from_its_own_chunk_as_recorded() {
 		(Vec3::new(-1.2, 6.0, -1.4), [137.75, 91.5625, 44.875]),
 		(Vec3::new(5.75, 2.6, -1.6), [190.0, 143.0, 80.0]),
 	];
-	let shown = Picture::of(&drawn, VIEW.0);
+	let shown = Picture::of(drawn, VIEW.0);
 	assert_levels(&shown, eye, target, 70.0, recorded.into_iter());
 	// where the voxel at the corner of the eight chunks lights the ceiling and a wall's foot, means of 16 x 16 pixels: with a third
 	// for each side it is past, its green came out a whole step short, 1.2 to 1.7 of 255 here
@@ -668,7 +668,7 @@ fn a_soft_lamps_light_past_its_chunk_is_weighed_as_recorded() {
 		(environment.ambient, environment.outdoor_ambient, environment.environment_diffuse_scale, environment.environment_specular_scale, environment.brightness) = (Vec3::ZERO, Vec3::ZERO, 0.0, 0.0, 0.0);
 		environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
 		let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
-		assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter());
+		assert_levels(&Picture::of(drawn, VIEW.0), eye, target, 45.0, recorded.into_iter());
 	}
 }
 
@@ -692,7 +692,7 @@ fn a_ball_holds_back_a_soft_lamps_light_by_its_shape_as_recorded() {
 	environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
 	let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
 	let recorded = [(-12.0, 33.25), (-10.0, 52.6875), (-8.0, 78.6875), (-6.0, 99.75), (-4.0, 117.625)];
-	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, level)| (corner + Vec3::new(dx, -4.0, 12.0), [level; 3])));
+	assert_levels(&Picture::of(drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, level)| (corner + Vec3::new(dx, -4.0, 12.0), [level; 3])));
 }
 
 /// Under LightingStyle Soft a voxel takes a lamp's light from its nearer neighbours less what it covers, held at none once they are summed
@@ -715,7 +715,7 @@ fn a_turned_wall_holds_back_a_soft_lamps_light_as_recorded() {
 	environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
 	let drawn = picture(&scene, eye, target, 45.0, Background::Color([0.0; 3]));
 	let recorded = [(-6.0, -10.0, 30.0625), (-4.0, -10.0, 56.0625), (-4.0, -8.0, 65.5), (-2.0, -6.0, 101.625)];
-	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (corner + Vec3::new(dx, -4.0, dz), [level; 3])));
+	assert_levels(&Picture::of(drawn, VIEW.0), eye, target, 45.0, recorded.into_iter().map(|(dx, dz, level)| (corner + Vec3::new(dx, -4.0, dz), [level; 3])));
 }
 
 /// Under LightingStyle Soft contact shade goes by the light as ExposureCompensation leaves it (common.wgsl `soft_left`): a light grey
@@ -746,7 +746,7 @@ fn soft_contact_shade_goes_by_the_exposed_light_as_recorded() {
 		let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into()), ("ExposureCompensation", exposure.into())]);
 		scene.environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
 		let drawn = picture(&scene, eye, target, 50.0, Background::Color([0.0; 3]));
-		assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, 50.0, points.into_iter().zip(levels));
+		assert_levels(&Picture::of(drawn, VIEW.0), eye, target, 50.0, points.into_iter().zip(levels));
 	}
 }
 
@@ -834,8 +834,8 @@ fn soft_contact_shade_goes_by_the_picture_at_half_its_size_as_recorded() {
 	let fov = 2.0 * (20.0f32.to_radians().tan() * height as f32 / 1620.0).atan().to_degrees();
 	let camera = CameraSpec::LookAt { eye: [0.0, 2.0, 15.0], target: [0.0, 2.0, 0.0], fov };
 	let view = ViewRequest { width: width as u32, height: height as u32, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
-	let views = Views::new();
 	let _one = one_at_a_time();
+	let views = Views::new();
 	let [realistic, soft] = [0, crate::scene::environment::LIGHTING_STYLE_SOFT].map(|style| {
 		let mut scene = night_with(&parts, &[], &[("Ambient", even.into()), ("OutdoorAmbient", even.into())]);
 		scene.environment.lighting_style = style;
@@ -887,7 +887,7 @@ fn soft_contact_shade_dims_a_neon_blocks_foot_and_its_glow_as_recorded() {
 		([0.0, 0.0, 0.7], [80.875, 80.125, 82.1875]),
 		([0.0, 0.0, 1.2], [74.1875, 73.5, 75.6875]),
 	];
-	assert_levels(&Picture::of(&drawn, VIEW.0), eye, target, fov, recorded.into_iter().map(|(point, level)| (Vec3::from(point), level)));
+	assert_levels(&Picture::of(drawn, VIEW.0), eye, target, fov, recorded.into_iter().map(|(point, level)| (Vec3::from(point), level)));
 }
 
 /// Under LightingStyle Soft contact shade acts on a surface's light as the scene stores it, at most 7.75 (soft_shade.wgsl): a Neon ball gives
@@ -908,8 +908,8 @@ fn soft_contact_shade_acts_on_neon_as_the_scene_stores_it_as_recorded() {
 	let (width, aside, above) = (644, 2, 22);
 	let camera = CameraSpec::LookAt { eye: [0.0, 3.0, 7.0], target: [0.0, 0.9, 0.0], fov: 49.861_748 };
 	let view = ViewRequest { width: width as u32, height: 404, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
-	let views = Views::new();
 	let _one = one_at_a_time();
+	let views = Views::new();
 	let pixels = views.draw(&scene, &view);
 	// the recording's row, the channel and its mean over columns 316 to 323
 	let recorded: [(usize, usize, f32); 9] = [
@@ -940,8 +940,8 @@ fn soft_contact_shade_draws_no_edge_into_neon_in_an_atmosphere() {
 	let width = 644;
 	let camera = CameraSpec::LookAt { eye: [0.0, 3.0, 7.0], target: [0.0, 0.9, 0.0], fov: 49.861_748 };
 	let view = ViewRequest { width: width as u32, height: 404, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
-	let views = Views::new();
 	let _one = one_at_a_time();
+	let views = Views::new();
 	let pixels = views.draw(&scene, &view);
 	// (from the ball's upper part down to its last rows)
 	let red = [182, 222, 232, 242, 250].map(|y| (318..326).map(|x| pixels[y * width + x][0]).sum::<f32>() / 8.0);
@@ -984,7 +984,7 @@ fn strips_in_fog(ambient: f32, fog: Color3) -> (Picture, [Vec3; 2]) {
 	scene.environment.lighting_style = crate::scene::environment::LIGHTING_STYLE_SOFT;
 	let (eye, target) = (Vec3::new(0.0, 7.0, 14.0), Vec3::new(0.0, 2.6, -4.0));
 	let drawn = picture(&scene, eye, target, 62.0, Background::Color([0.0; 3]));
-	(Picture::of(&drawn, VIEW.0), [eye, target])
+	(Picture::of(drawn, VIEW.0), [eye, target])
 }
 
 /// Lighting's fog takes 2 (1 - 2^-u) of a surface's light at u of the way from FogStart to FogEnd (common.wgsl `linear_fog_share`): points of the
@@ -1053,8 +1053,8 @@ fn the_box_and_ball_change_lit_sides_at_dusk() {
 	let fov = (2.0 * (202.0 / focal).atan()).to_degrees() as f32;
 	let camera = CameraSpec::LookAt { eye: [0.0, 0.0, 24.0], target: [0.0; 3], fov };
 	let view = ViewRequest { width: 644, height: 404, camera, quality: Some(21), gui_scale: Some(1.5), ..Default::default() };
-	let views = Views::new();
 	let _one = one_at_a_time();
+	let views = Views::new();
 	for (clock, sign) in [(19.14f32, -1.0), (19.32, 1.0)] {
 		let properties: [(&str, Variant); 9] = [
 			("ClockTime", clock.into()),
@@ -1131,8 +1131,8 @@ fn a_facet_takes_a_spot_light_where_it_covers_the_pixel_as_recorded() {
 	let scene = night_with(&parts, &[light], &around);
 	let camera = CameraSpec::LookAt { eye: [7.0, 6.0, 9.0], target: [0.0, 1.0, 0.0], fov: 55.0 };
 	let view = ViewRequest { width: 640, height: 360, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
-	let views = Views::new();
 	let _one = one_at_a_time();
+	let views = Views::new();
 	let pixels = views.draw(&scene, &view);
 	let recorded: [(usize, usize, u8); 48] = [
 		(264, 167, 27), (268, 167, 25), (260, 168, 34), (261, 168, 37), (264, 168, 45), (268, 168, 48), (269, 168, 42), (272, 168, 25),
@@ -1340,8 +1340,8 @@ fn a_wall_along_the_suns_rays_shows_no_streak_as_recorded() {
 	// the board's picture is the middle 640 x 360 of this one, 70 degrees high
 	let camera = CameraSpec::LookAt { eye: [0.0, 6.0, 25.0], target: [0.0, 6.0, -3.0], fov: 76.3197 };
 	let view = ViewRequest { width: 644, height: 404, camera, quality: Some(21), ..Default::default() };
-	let views = Views::new();
 	let _one = one_at_a_time();
+	let views = Views::new();
 	let pixels = views.draw(&scene, &view);
 	for (row, recorded) in [(120, 110.1f32), (150, 109.2), (180, 108.6)] {
 		let levels: Vec<f32> = (540..600).map(|column| pixels[(row + 22) * 644 + column + 2].iter().take(3).sum::<f32>() / 3.0).collect();
@@ -1366,8 +1366,8 @@ fn a_surface_light_lights_the_rim_round_its_face_as_recorded() {
 	let scene = crate::scene::extract::extract(&model.into_document());
 	let camera = CameraSpec::LookAt { eye: [7.0, 6.0, 9.0], target: [0.0, 1.0, 0.0], fov: 55.0 };
 	let view = ViewRequest { width: 640, height: 360, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
-	let views = Views::new();
 	let _one = one_at_a_time();
+	let views = Views::new();
 	let pixels = views.draw(&scene, &view);
 	let rim = [(262, 123), (271, 125), (280, 127), (289, 129), (298, 131), (307, 133), (316, 135), (325, 137), (333, 136), (341, 133), (349, 130), (354, 128), (362, 125), (367, 123)];
 	let dark: Vec<_> = rim.iter().map(|&(x, y)| (x, y, pixels[y * 640 + x][0])).filter(|&(_, _, red)| (red - 231.0).abs() > 2.0).collect();
@@ -1468,8 +1468,8 @@ fn a_surface_lights_shadow_edges_lie_on_its_maps_texels_as_recorded() {
 	let scene = crate::scene::extract::extract(&model.into_document());
 	let camera = CameraSpec::LookAt { eye: [4.8, 3.9, 6.6], target: [-0.9, 1.35, 0.0], fov: 50.0 };
 	let view = ViewRequest { width: 640, height: 360, camera, background: Background::Color([0.0; 3]), quality: Some(21), ..Default::default() };
-	let views = Views::new();
 	let _one = one_at_a_time();
+	let views = Views::new();
 	let pixels = views.draw(&scene, &view);
 	let recorded: [(usize, usize, u8); 64] = [
 		(255, 209, 67), (250, 213, 47), (444, 215, 46), (444, 217, 58), (443, 219, 41), (444, 221, 90), (233, 224, 55), (230, 226, 48),

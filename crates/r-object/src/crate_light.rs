@@ -22,14 +22,11 @@ pub mod render {
     #[cfg(test)]
     use in_light::filtered_chain;
     use in_base::run_test_read_hook;
-    use r_object_scene::render::inputs::view_focus;
 
     pub mod bloom;
-    pub mod environment;
+    pub use r_object_scene::render::{environment, light_box, lightgrid};
     pub mod in_light;
     pub mod kept_skies;
-    pub mod light_box;
-    pub mod lightgrid;
     pub mod nv12;
     pub mod post;
     pub mod voxel_field;

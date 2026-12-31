@@ -1,4 +1,4 @@
-//! What the crate `scene` has of `render::lightgrid`, which itself is in `light`
+//! The shapes of the parts that fill a light grid.
 
 use super::*;
 

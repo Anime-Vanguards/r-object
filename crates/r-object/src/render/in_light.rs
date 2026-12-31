@@ -1,7 +1,6 @@
 //! What the crate `light` has of `render`, which itself is in `render`
 
 use super::*;
-use crate::scene::Trail;
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::anyhow;
@@ -17,21 +16,7 @@ pub fn sun_reach(quality: &crate::quality::Quality, environment: &crate::scene::
 	quality.sun_shadows.filter(|_| environment.sun_shadow_maps)
 }
 
-/// The box holding a trail from any side: each of its points' middles, half the distance between its ends all round. `None` when nothing
-/// of it is drawn.
-fn trail_extent(trail: &Trail) -> Option<(Vec3, Vec3)> {
-	if trail.points.len() < 2 || !trail.lifetime.is_finite() {
-		return None;
-	}
-	trail.points.iter().map(|point| ((point.position0 + point.position1) * 0.5, Vec3::splat(point.position0.distance(point.position1) * 0.5))).map(|(middle, half)| (middle - half, middle + half)).reduce(|(low, high), (a, b)| (low.min(a), high.max(b)))
-}
-
-/// The boxes of the beams and trails the world lights, where they stand (before a beam's ZOffset): the sun's shade falls on them as on parts.
-#[doc(hidden)]
-pub fn lit_ribbons(scene: &Scene) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
-	let beams = scene.beams.iter().filter(|beam| beam.light_influence > 0.0).map(beams::extent);
-	beams.chain(scene.trails.iter().filter(|trail| trail.light_influence > 0.0).filter_map(trail_extent))
-}
+pub use r_object_scene::render::lightgrid::lit_ribbons;
 
 /// The sun the light grid carries for `views` (lightgrid::grid_sun): only when one of them can see past its sun
 /// shadow maps (a level without them, or a camera farther than their reach from a corner of the scene's box, its ground's too, or of
@@ -553,17 +538,7 @@ pub fn linear(color: Vec3) -> Vec3 {
 	color * color
 }
 
-/// A light grid's texture, kept by the parts that fill it (`lightgrid::key`).
-#[doc(hidden)]
-pub struct PreparedGrid {
-	pub texture: wgpu::Texture,
-	pub view: wgpu::TextureView,
-	pub origin: Vec3,
-	pub size: Vec3,
-	/// The sun's direction its second channel carries (render::lightgrid::grid_sun), none without one
-	pub sun: Option<Vec3>,
-	pub bytes: u64,
-}
+pub use super::resources::PreparedGrid;
 
 /// The CPU state and its exact texture belong to one live clip. Neither can
 /// expire or be displaced by a different view in the shared preparation cache.

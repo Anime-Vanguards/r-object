@@ -100,22 +100,14 @@ pub mod render {
     pub mod own_art;
     #[doc(hidden)]
     pub mod organic_noise;
-    pub mod environment {
-        pub use in_scene::*;
-        #[doc(hidden)]
-        pub mod in_scene;
-    }
+    pub mod environment;
+    use inputs::{half, view_focus};
+    use in_scene::ViewRequest;
+    pub mod light_box;
+    pub mod lightgrid;
     pub use r_object_base::render::in_base;
     #[doc(hidden)]
     pub mod in_scene;
-    pub mod lightgrid {
-        #[doc(hidden)]
-        pub mod in_scene;
-        #[allow(unused_imports)]
-        pub(crate) use crate::scene::{Geometry, Part};
-        #[allow(unused_imports)]
-        pub(crate) use crate::scene::extract::mesh_type;
-    }
     pub mod live_gpu {
         #[doc(hidden)]
         pub mod in_scene;

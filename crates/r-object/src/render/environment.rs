@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use super::scene_scale::WHITE_RADIANCE;
 
 #[doc(hidden)]
-pub use r_object_scene::render::environment::in_scene;
+pub mod in_scene;
 pub use in_scene::{moon_direction, sun_direction};
 
 /// Linear RGB radiance images for the six cube faces in API order (+X, -X, +Y, -Y, +Z, -Z).

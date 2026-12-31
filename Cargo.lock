@@ -1380,7 +1380,6 @@ dependencies = [
  "r-object-scene",
  "rayon",
  "rbx_dom_weak",
- "rbx_reflection",
  "serde",
  "serde_json",
 ]
@@ -1475,6 +1474,7 @@ dependencies = [
  "foldhash 0.2.0",
  "glam",
  "png",
+ "r-object-assets",
  "r-object-base",
  "r-object-live",
  "r-object-playback",
@@ -1482,6 +1482,7 @@ dependencies = [
  "rayon",
  "rbx_binary",
  "rbx_dom_weak",
+ "rbx_reflection",
  "serde",
  "serde_json",
  "web-time",

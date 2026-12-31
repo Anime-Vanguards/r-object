@@ -30,6 +30,8 @@ rayon = { workspace = true }
 png = { workspace = true }
 rbx_binary = { workspace = true }
 rbx_dom_weak = { workspace = true }
+rbx_reflection = { workspace = true }
+r-object-assets = { workspace = true }
 
 [dev-dependencies]
 r-object-playback = { path = "../r-object-playback", default-features = false }

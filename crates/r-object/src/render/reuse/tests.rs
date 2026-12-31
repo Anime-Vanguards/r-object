@@ -114,6 +114,17 @@
 		drop(drawing);
 		reuse.evict(Instant::now() + 2 * IN_USE_FOR);
 		assert_eq!(reuse.stats().0, 0);
+
+		// In the drawing suites the preparation lease drops after the view's.
+		// Even past the budget, the next view should find the same scratch targets.
+		gpu.shared_by_tests.store(true, std::sync::atomic::Ordering::Relaxed);
+		let reuse = Reuse { kept_bytes: 1, ..Reuse::default() };
+		let preparation = reuse.lease(&gpu);
+		let view = reuse.lease(&gpu);
+		view.scratch(&target(32));
+		drop(view);
+		drop(preparation);
+		assert_eq!(reuse.stats().0, 1, "the preparation flushed the view's targets");
 	}
 
 	#[test]

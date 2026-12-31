@@ -31,7 +31,6 @@ serde_json = { workspace = true }
 rayon = { workspace = true }
 png = { workspace = true }
 rbx_dom_weak = { workspace = true }
-rbx_reflection = { workspace = true }
 
 [dev-dependencies]
 r-object-draw = { path = "../r-object-draw", default-features = false }

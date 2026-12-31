@@ -10,6 +10,7 @@ pub use r_object_base::budget;
 pub use r_object_base::clean;
 pub mod cost {
     pub use r_object_scene::cost::*;
+    pub(crate) use r_object_scene::cost::in_scene::FORCEFIELD;
 }
 pub use r_object_base::in_base;
 pub mod job {
@@ -25,6 +26,11 @@ pub use r_object_scene::quality;
 pub mod render {
     pub use r_object_gpu::render::{geometry, gpu, gpu_lost, pipelines, profile, renderdoc, residency, resources, reuse, shader_dir, software_turns, texels};
     pub use r_object_scene::render::culling;
+    use r_object_scene::render::light_box;
+    use in_draw::DrawFamilies;
+    pub mod prepared;
+    pub mod blend_order;
+    pub mod levels;
     pub mod highlights;
     pub mod skinning;
     pub mod texture_files;
@@ -39,7 +45,7 @@ pub mod render {
         #[doc(hidden)]
         pub mod in_draw;
         pub mod in_effects;
-        use in_draw::DetailMaps;
+        pub(crate) use in_draw::DetailMaps;
         use super::materials;
     }
     #[doc(hidden)]
@@ -55,6 +61,7 @@ pub mod render {
     pub mod light_clusters;
     pub mod lightgrid {
         pub use r_object_scene::render::lightgrid::in_scene;
+        pub(crate) use r_object_scene::render::lightgrid::{GridState, LocalFillers, MadeFor, Place, place_in};
     }
     pub mod live_gpu {
         pub use r_object_scene::render::live_gpu::in_scene;

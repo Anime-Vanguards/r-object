@@ -8,8 +8,12 @@ pub use r_object_base::budget;
 pub use r_object_base::clean;
 pub mod cost {
     pub use r_object_scene::cost::in_scene;
+    use r_object_scene::cost::meshes;
+    pub mod ids;
+    pub mod edits;
 }
 pub use r_object_base::in_base;
+pub mod inspect;
 pub mod job {
     pub use r_object_scene::job::in_scene;
 }

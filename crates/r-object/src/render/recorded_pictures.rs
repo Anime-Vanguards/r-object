@@ -8,9 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The rows packed together: a point's 4 x 4 pixels take one band or two.
 const BAND: usize = 16;
-/// The most bytes of packed pictures kept, about 25 of them, more than any module has (`R_OBJECT_TEST_PICTURES_MB` sets it).
+/// The most bytes of packed pictures kept, about six, for nearby tests of the same scenes (`R_OBJECT_TEST_PICTURES_MB` sets it).
 fn most() -> usize {
-	std::env::var("R_OBJECT_TEST_PICTURES_MB").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(64) << 20
+	std::env::var("R_OBJECT_TEST_PICTURES_MB").ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(16) << 20
 }
 
 /// Held while a picture of the recordings' size is drawn, or a test draws clips that keep their shadows: the GPU draws them one
@@ -48,19 +48,22 @@ impl Packed {
 pub struct Picture {
 	packed: Arc<Packed>,
 	bands: Vec<OnceCell<Vec<u8>>>,
+	rows: usize,
 }
 
 impl Picture {
 	/// A picture that one test alone reads, nothing missing.
 	#[doc(hidden)]
-	pub fn of(rgba: &[u8], width: u32) -> Self {
-		let bands = rgba.chunks(BAND * width as usize * 4).map(|band| OnceCell::from(band.to_vec())).collect();
-		Self { packed: Arc::new(Packed { width: width as usize, height: rgba.len() / (width as usize * 4), bands: Vec::new(), missing: Vec::new() }), bands }
+	pub fn of(rgba: Vec<u8>, width: u32) -> Self {
+		// One reader: take the readback as one band without copying its 18 MB.
+		let width = width as usize;
+		let height = rgba.len() / (width * 4);
+		Self { packed: Arc::new(Packed { width, height, bands: Vec::new(), missing: Vec::new() }), bands: vec![OnceCell::from(rgba)], rows: height }
 	}
 
 	fn open(packed: Arc<Packed>) -> Self {
 		let bands = packed.bands.iter().map(|_| OnceCell::new()).collect();
-		Self { packed, bands }
+		Self { packed, bands, rows: BAND }
 	}
 
 	#[doc(hidden)]
@@ -78,8 +81,8 @@ impl Picture {
 	pub fn at(&self, x: usize, y: usize) -> [u8; 4] {
 		let width = self.packed.width;
 		assert!(x < width && y < self.packed.height, "({x}, {y}) of {width} x {}", self.packed.height);
-		let band = self.bands[y / BAND].get_or_init(|| zstd::bulk::decompress(&self.packed.bands[y / BAND], BAND * width * 4).expect("a band packed here"));
-		let at = (y % BAND * width + x) * 4;
+		let band = self.bands[y / self.rows].get_or_init(|| zstd::bulk::decompress(&self.packed.bands[y / self.rows], BAND * width * 4).expect("a band packed here"));
+		let at = (y % self.rows * width + x) * 4;
 		[band[at], band[at + 1], band[at + 2], band[at + 3]]
 	}
 
@@ -204,8 +207,10 @@ fn a_kept_picture_holds_every_pixel_drawn() {
 	};
 	for _ in 0..2 {
 		let picture = ask(0);
+		let plain = Picture::of(drawn.clone(), width);
 		assert_eq!((picture.size(), picture.missing()), ((width as usize, height), &["map 0".to_owned()][..]));
 		for (index, want) in drawn.chunks(4).enumerate() {
+			assert_eq!(plain.at(index % width as usize, index / width as usize), want, "plain pixel {index}");
 			assert_eq!(picture.at(index % width as usize, index / width as usize), want, "pixel {index}");
 		}
 		let mean = |channel: usize| (0..16).map(|index| drawn[((20 + index / 4) * width as usize + 30 + index % 4) * 4 + channel] as f32).sum::<f32>() / 16.0;

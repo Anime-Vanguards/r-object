@@ -25,14 +25,30 @@ use rayon::prelude::*;
 use super::light_box::LightBox;
 use crate::scene::collision::{Cells, Solid};
 use crate::scene::extract::mesh_type;
-use crate::scene::guis::GuiKind;
+use crate::scene::guis::in_scene::GuiKind;
 use crate::scene::particles::ParticleEmitter;
 use crate::scene::{Geometry, Part, Scene};
 
 #[doc(hidden)]
-pub use r_object_scene::render::lightgrid::in_scene;
+pub mod in_scene;
 pub(crate) use in_scene::is_local_filler;
 use in_scene::{Fill, Shape, fill};
+
+/// The box holding a trail from any side: each of its points' middles, half the distance between its ends all round. `None` when nothing
+/// of it is drawn.
+fn trail_extent(trail: &crate::scene::Trail) -> Option<(Vec3, Vec3)> {
+	if trail.points.len() < 2 || !trail.lifetime.is_finite() {
+		return None;
+	}
+	trail.points.iter().map(|point| ((point.position0 + point.position1) * 0.5, Vec3::splat(point.position0.distance(point.position1) * 0.5))).map(|(middle, half)| (middle - half, middle + half)).reduce(|(low, high), (a, b)| (low.min(a), high.max(b)))
+}
+
+/// The boxes of the beams and trails the world lights, where they stand (before a beam's ZOffset): the sun's shade falls on them as on parts.
+#[doc(hidden)]
+pub fn lit_ribbons(scene: &Scene) -> impl Iterator<Item = (Vec3, Vec3)> + '_ {
+	let beams = scene.beams.iter().filter(|beam| beam.light_influence > 0.0).map(super::beams::extent);
+	beams.chain(scene.trails.iter().filter(|trail| trail.light_influence > 0.0).filter_map(trail_extent))
+}
 
 /// The voxel's side in studs.
 pub const VOXEL: f32 = 4.0;
@@ -1156,7 +1172,7 @@ fn emitter_box(emitter: &ParticleEmitter) -> Corners {
 /// [`Casters::place`] compares it with corners on them, so it finds the same place by it, and one that bobs keeps the box.
 fn lit_within(scene: &Scene, corners: Corners) -> Option<Corners> {
 	let emitters = scene.particles.iter().filter(|emitter| emitter.light_influence > 0.0).map(emitter_box);
-	let lit = lit_guis(scene).chain(emitters).chain(super::in_light::lit_ribbons(scene));
+	let lit = lit_guis(scene).chain(emitters).chain(lit_ribbons(scene));
 	let (low, high) = lit.filter_map(|lit| within(lit, corners)).reduce(join)?;
 	Some(((low / VOXEL).floor() * VOXEL, (high / VOXEL).ceil() * VOXEL))
 }
