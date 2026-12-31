@@ -1148,6 +1148,9 @@ pub fn keys_apart(scene: Option<&crate::scene::Scene>, samples: u32) -> Vec<Key>
 			keys.push(Key::Decal(samples, part.skeleton.is_some()));
 		}
 	}
+	if !scene.highlights.is_empty() && scene.environment.effects.iter().any(|effect| matches!(effect, crate::scene::environment::PostEffect::ColorCorrection { .. })) {
+		keys.push(Key::ResolvePast);
+	}
 	keys
 }
 

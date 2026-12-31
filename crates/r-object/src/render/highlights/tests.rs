@@ -117,7 +117,8 @@
 
 	/// A kept image (ViewRequest::texture: r-interface play's window draws the world so) shows its Highlights as the same view
 	/// read back does, pixel for pixel: their fill, their outline band over the part and the pixel past its edge, over an
-	/// opaque background and over a clear one whose edge pixels are see-through.
+	/// opaque background and over a clear one whose edge pixels are see-through. Under a ColorCorrectionEffect too, which cuts the
+	/// box to black: there both lay them over the picture before the cut (recorded_highlight_uncut_tests).
 	#[test]
 	fn a_kept_image_shows_its_highlights_as_a_read_back_one() {
 		use glam::Vec3;
@@ -125,20 +126,25 @@
 		use crate::render::camera::CameraSpec;
 		use crate::render::{Background, ClipKept, ViewRequest};
 		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::environment::PostEffect;
 
 		let state = FixtureState::new("kept-highlight");
 		let renderer = state.renderer();
 		let mut model = ModelBuilder::new("KeptHighlight");
 		model.part(&PartSpec { name: "Box".into(), size: Vec3::new(4.0, 3.0, 2.0), color: [40, 90, 200], ..Default::default() });
 		let mut scene = crate::scene::extract::extract(&model.into_document());
-		let plain = scene.clone();
+		let mut plain = scene.clone();
 		scene.highlights = vec![Highlight { parts: vec![0], fill_color: Vec3::new(0.1, 0.9, 0.3), fill_transparency: 0.55, outline_color: Vec3::new(1.0, 0.95, 0.2), outline_transparency: 0.3, depth_mode: 0 }];
 		let read = |rgba: &[u8], texture: &wgpu::Texture| {
 			let shown = read_rgba(&renderer.gpu, texture);
 			assert_eq!(shown.len(), rgba.len());
 			shown.iter().zip(rgba).filter(|(a, b)| a != b).count()
 		};
-		for (background, msaa) in [(Background::Color([0.0, 0.0, 0.0]), 1), (Background::Transparent, 4)] {
+		let correction = PostEffect::ColorCorrection { brightness: -0.1, contrast: 3.0, saturation: 0.0, tint: Vec3::ONE };
+		let opaque = Background::Color([0.0, 0.0, 0.0]);
+		for (background, msaa, effects) in [(opaque, 1, vec![]), (Background::Transparent, 4, vec![]), (opaque, 1, vec![correction.clone()]), (Background::Transparent, 4, vec![correction])] {
+			plain.environment.effects = effects.clone();
+			scene.environment.effects = effects;
 			let view = |texture: bool| ViewRequest {
 				width: 64,
 				height: 64,
@@ -162,6 +168,255 @@
 			assert_eq!(read(&read_back[0].rgba, &texture), 0, "{background:?}: the kept image shows what the read-back one does");
 			renderer.give_back(texture);
 		}
+	}
+
+	/// Under a ColorCorrectionEffect that changes nothing, so cuts nothing, a view's Highlights, laid over it on the GPU then, show as the
+	/// CPU lays them over the view without one, to the last level of colour and alpha: over an opaque background, over a flat colour
+	/// and over a clear one, both with see-through edges.
+	#[test]
+	fn a_correction_that_cuts_nothing_leaves_highlights_as_they_are() {
+		use glam::Vec3;
+
+		use crate::render::camera::CameraSpec;
+		use crate::render::{Background, ViewRequest};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::environment::PostEffect;
+
+		let state = FixtureState::new("plain-correction-highlight");
+		let renderer = state.renderer();
+		let mut model = ModelBuilder::new("PlainCorrection");
+		model.part(&PartSpec { name: "Box".into(), size: Vec3::new(4.0, 3.0, 2.0), color: [40, 90, 200], ..Default::default() });
+		let bare = crate::scene::extract::extract(&model.into_document());
+		let mut highlighted = bare.clone();
+		highlighted.highlights = vec![Highlight { parts: vec![0], fill_color: Vec3::new(0.1, 0.9, 0.3), fill_transparency: 0.55, outline_color: Vec3::new(1.0, 0.95, 0.2), outline_transparency: 0.3, depth_mode: 0 }];
+		for (background, msaa) in [(Background::Color([0.0; 3]), 1), (Background::Color([0.2, 0.3, 0.4]), 4), (Background::Transparent, 4)] {
+			let view = ViewRequest { width: 64, height: 64, msaa, bloom: false, background, camera: CameraSpec::LookAt { eye: [3.0, 2.0, -8.0], target: [0.0; 3], fov: 50.0 }, ..Default::default() };
+			let draw = |scene: &crate::scene::Scene, corrected: bool| {
+				let mut scene = scene.clone();
+				if corrected {
+					scene.environment.effects = vec![PostEffect::ColorCorrection { brightness: 0.0, contrast: 0.0, saturation: 0.0, tint: Vec3::ONE }];
+				}
+				renderer.render(&scene, std::slice::from_ref(&view)).expect("a render").0.remove(0).rgba
+			};
+			let plain = draw(&bare, false);
+			assert!(plain == draw(&bare, true), "{background:?}: the correction changes the view itself");
+			let (on_cpu, on_gpu) = (draw(&highlighted, false), draw(&highlighted, true));
+			assert!(plain.chunks_exact(4).zip(on_cpu.chunks_exact(4)).filter(|(a, b)| a != b).count() > 200, "{background:?}: the Highlight shows");
+			let apart = on_cpu.chunks_exact(4).zip(on_gpu.chunks_exact(4)).filter(|(a, b)| a != b).count();
+			assert_eq!(apart, 0, "{background:?}: pixels off under the correction");
+		}
+	}
+
+	/// A see-through pixel whose blend ends halfway between two levels rounds on the GPU as on the CPU: half a white fill over a pixel of opacity
+	/// 51 does so, but for a float's rounding, in every channel that is a multiple of 6 (6 gives 213.5). A wall of 256 see-through blocks, each of
+	/// another colour, over a clear background, under a ColorCorrectionEffect that changes nothing and as a kept image.
+	#[test]
+	fn a_see_through_pixels_highlight_rounds_a_half_as_on_the_cpu() {
+		use glam::{Affine3A, Vec3};
+
+		use crate::render::camera::CameraSpec;
+		use crate::render::{Background, ClipKept, ViewRequest};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::environment::PostEffect;
+
+		let state = FixtureState::new("half-highlight");
+		let renderer = state.renderer();
+		let mut model = ModelBuilder::new("HalfHighlight");
+		for at in 0..=255u8 {
+			let place = Vec3::new(f32::from(at % 16) - 7.5, f32::from(at / 16) - 7.5, 0.0);
+			model.part(&PartSpec { name: format!("Block{at}"), size: Vec3::new(1.0, 1.0, 0.2), cframe: Affine3A::from_translation(place), color: [at, 255 - at, at.wrapping_mul(7)], transparency: 0.8, ..Default::default() });
+		}
+		let bare = crate::scene::extract::extract(&model.into_document());
+		let mut highlighted = bare.clone();
+		highlighted.highlights = vec![Highlight { parts: (0..bare.parts.len()).collect(), fill_color: Vec3::ONE, fill_transparency: 0.5, outline_color: Vec3::ONE, outline_transparency: 1.0, depth_mode: 0 }];
+		let view = |texture: bool| ViewRequest { width: 160, height: 160, bloom: false, texture, background: Background::Transparent, camera: CameraSpec::LookAt { eye: [0.0, 0.0, -20.0], target: [0.0; 3], fov: 44.0 }, ..Default::default() };
+		let draw = |scene: &crate::scene::Scene| renderer.render(scene, &[view(false)]).expect("a render").0.remove(0).rgba;
+		let (plain, on_cpu) = (draw(&bare), draw(&highlighted));
+		// (which side of the half a graphics card's division gives is its own where the CPU's gives a hair under it, 204's 246.49998, and for an even
+		// opacity, of which half goes on top of the fill's 127.5)
+		let loose = |under: &[u8], at: usize| {
+			if at == 3 { return under[3] != 0 && under[3].is_multiple_of(2) }
+			let (alpha, fill) = (under[3] as f32 / 255.0, 0.5);
+			let level = (255.0 * fill + under[at] as f32 * alpha * (1.0 - fill)) / (fill + alpha * (1.0 - fill));
+			(-1e-3..0.0).contains(&(level.fract() - 0.5))
+		};
+		let halves = plain.chunks_exact(4).flat_map(|under| (0..3).filter(move |&at| under[3] == 51 && under[at] % 6 == 0 && !loose(under, at))).count();
+		assert!(halves > 1000, "{halves} channels end on a half");
+		let (mut kept, _) = renderer.render_kept(&highlighted, &[view(true)], &ClipKept::live()).expect("a kept view");
+		let texture = kept.pop().and_then(|image| image.texture).expect("the kept image's texture");
+		let mut corrected = bare.clone();
+		for scene in [&mut corrected, &mut highlighted] {
+			scene.environment.effects = vec![PostEffect::ColorCorrection { brightness: 0.0, contrast: 0.0, saturation: 0.0, tint: Vec3::ONE }];
+		}
+		assert!(plain == draw(&corrected), "the correction changes the view itself");
+		for (name, on_gpu) in [("kept", read_rgba(&renderer.gpu, &texture)), ("corrected", draw(&highlighted))] {
+			let apart: Vec<_> = plain.chunks_exact(4).zip(on_cpu.chunks_exact(4).zip(on_gpu.chunks_exact(4))).filter(|(under, (a, b))| (0..4).any(|at| a[at] != b[at] && !loose(under, at))).collect();
+			assert!(apart.is_empty(), "{name}: {} pixels off, the first: {:?}", apart.len(), apart[0]);
+		}
+		renderer.give_back(texture);
+	}
+
+	/// A Block at -2.5 on x and another at 2.5, `effects`' correction, and AlwaysOnTop handles round the second (Color3, Transparency), which are
+	/// drawn over the finished picture. The blocks' parts are at the returned indices.
+	fn two_blocks(correction: (f32, f32, f32), handles: &[([f32; 3], f32)]) -> (crate::scene::Scene, [usize; 2]) {
+		use glam::{Affine3A, Vec3};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Vector3};
+
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::environment::PostEffect;
+
+		let mut model = ModelBuilder::new("TwoBlocks");
+		let root = model.model;
+		let [_, right] = [("Left", -2.5), ("Right", 2.5)].map(|(name, x)| model.part(&PartSpec { name: name.into(), size: Vec3::new(3.0, 3.0, 1.0), cframe: Affine3A::from_translation(Vec3::X * x), color: [40, 90, 200], ..Default::default() }));
+		for &([r, g, b], transparency) in handles {
+			let handle = InstanceBuilder::new("BoxHandleAdornment").with_property("Size", Vector3::new(4.0, 2.0, 2.0)).with_property("Color3", Color3::new(r, g, b)).with_property("Transparency", transparency);
+			let handle = model.child(root, handle.with_property("AlwaysOnTop", true).with_property("ZIndex", 0i32));
+			model.set(handle, "Adornee", right);
+		}
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let (brightness, contrast, saturation) = correction;
+		scene.environment.effects = vec![PostEffect::ColorCorrection { brightness, contrast, saturation, tint: Vec3::ONE }];
+		let at = |name: &str| scene.parts.iter().position(|part| part.path.ends_with(name)).unwrap();
+		let parts = [at("Left"), at("Right")];
+		(scene, parts)
+	}
+
+	/// The picture beside a Highlight is the one without it, to the last level: under a correction that cuts nothing and one that cuts most of
+	/// it, over a flat background and a clear one, and under handles drawn over the picture, 32 of them so faint that each one's blend rounds
+	/// away.
+	#[test]
+	fn what_no_highlight_covers_stays_as_it_is() {
+		use crate::render::camera::CameraSpec;
+		use crate::render::{Background, ViewRequest};
+
+		let state = FixtureState::new("beside-highlight");
+		let renderer = state.renderer();
+		let mut handles = vec![([0.0; 3], 254.0 / 255.0); 32];
+		handles.push(([0.9, 0.5, 0.1], 0.6));
+		for correction in [(0.0, 0.0, 0.0), (-0.1, 2.0, -1.0)] {
+			for handles in [&[][..], &handles[..32], &handles[..]] {
+				let (bare, [left, _]) = two_blocks(correction, handles);
+				let mut highlighted = bare.clone();
+				highlighted.highlights = vec![Highlight { parts: vec![left], fill_color: glam::Vec3::ONE, fill_transparency: 0.3, outline_color: glam::Vec3::ONE, outline_transparency: 0.0, depth_mode: 0 }];
+				for background in [Background::Color([100.0 / 255.0; 3]), Background::Transparent] {
+					let view = ViewRequest { width: 128, height: 64, msaa: 4, bloom: false, background, camera: CameraSpec::LookAt { eye: [0.0, 0.0, 9.0], target: [0.0; 3], fov: 45.0 }, ..Default::default() };
+					let [with, without] = [&highlighted, &bare].map(|scene| renderer.render(scene, std::slice::from_ref(&view)).expect("a render").0.remove(0).rgba);
+					let (mut inside, mut outside) = (0, 0);
+					for (at, _) in with.chunks_exact(4).zip(without.chunks_exact(4)).enumerate().filter(|(_, (a, b))| a != b) {
+						*if at % 128 < 64 { &mut inside } else { &mut outside } += 1;
+					}
+					assert!(inside > 300, "{correction:?}, {background:?}: the Highlight shows ({inside} pixels)");
+					assert_eq!(outside, 0, "{correction:?}, {} handles, {background:?}: pixels off beside the Highlight", handles.len());
+				}
+			}
+		}
+	}
+
+	/// A Highlight so faint that it can't be seen leaves the picture as it is, also where a correction cut only a share of a pixel: a part's
+	/// smooth edge over a background that isn't corrected, and a cut part under a see-through handle.
+	#[test]
+	fn a_faint_highlight_leaves_what_was_cut_in_part() {
+		use crate::render::camera::CameraSpec;
+		use crate::render::{Background, ViewRequest};
+
+		let state = FixtureState::new("faint-highlight");
+		let renderer = state.renderer();
+		for correction in [(-1.0, -1.0, 0.0), (-0.1, 2.0, -1.0), (0.9, 1.0, 0.0)] {
+			let (bare, [left, right]) = two_blocks(correction, &[([0.9, 0.5, 0.1], 0.5)]);
+			let with = |transparency: f32| {
+				let mut scene = bare.clone();
+				let style = |part: usize, color: f32| Highlight { parts: vec![part], fill_color: glam::Vec3::splat(color), fill_transparency: transparency, outline_color: glam::Vec3::splat(color), outline_transparency: transparency, depth_mode: 0 };
+				scene.highlights = vec![style(left, 0.0), style(right, 1.0)];
+				scene
+			};
+			for background in [Background::Color([1.0; 3]), Background::Color([0.2, 0.3, 0.4]), Background::Transparent] {
+				let view = ViewRequest { width: 128, height: 64, msaa: 4, bloom: false, background, camera: CameraSpec::LookAt { eye: [1.0, 0.7, 9.0], target: [0.0; 3], fov: 45.0 }, ..Default::default() };
+				let draw = |scene: &crate::scene::Scene| renderer.render(scene, std::slice::from_ref(&view)).expect("a render").0.remove(0).rgba;
+				let (plain, faint, strong) = (draw(&bare), draw(&with(0.9995)), draw(&with(0.3)));
+				// (a clear background's pixels as they show over black)
+				let shown = |rgba: &[u8]| -> Vec<f32> { rgba.chunks_exact(4).flat_map(|pixel| [0, 1, 2, 3].map(|at| if at == 3 { pixel[3] as f32 } else { pixel[at] as f32 * pixel[3] as f32 / 255.0 })).collect() };
+				let most = |a: &[u8]| shown(a).iter().zip(shown(&plain)).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+				assert!(most(&strong) > 40.0, "{correction:?}, {background:?}: a strong Highlight shows, by {}", most(&strong));
+				assert!(most(&faint) <= 1.01, "{correction:?}, {background:?}: a faint Highlight changes a pixel by {}", most(&faint));
+			}
+		}
+	}
+
+	/// An AlwaysOnTop handle over the picture hides what a ColorCorrectionEffect cut there: a black one over a part that is cut to black
+	/// lets a Highlight's fill show as over any black (our own choice: Studio with all three isn't measured), and one half see-through
+	/// half as much of what was cut.
+	#[test]
+	fn a_highlight_lies_over_a_handle_and_not_over_what_was_cut_behind_it() {
+		use glam::Vec3;
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Color3, Vector3};
+
+		use crate::render::camera::CameraSpec;
+		use crate::render::{Background, ViewRequest};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::environment::PostEffect;
+
+		let state = FixtureState::new("handle-highlight");
+		let renderer = state.renderer();
+		let middle = |handle: Option<f32>| {
+			let mut model = ModelBuilder::new("HandleHighlight");
+			let root = model.model;
+			let part = model.part(&PartSpec { name: "Box".into(), size: Vec3::new(4.0, 4.0, 1.0), color: [5, 5, 5], ..Default::default() });
+			if let Some(transparency) = handle {
+				let handle = InstanceBuilder::new("BoxHandleAdornment").with_property("Size", Vector3::new(2.0, 2.0, 2.0)).with_property("Color3", Color3::new(0.0, 0.0, 0.0)).with_property("Transparency", transparency);
+				let handle = model.child(root, handle.with_property("AlwaysOnTop", true).with_property("ZIndex", 0i32));
+				model.set(handle, "Adornee", part);
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			let box_part = scene.parts.iter().position(|part| part.path.ends_with("Box")).unwrap();
+			scene.highlights = vec![Highlight { parts: vec![box_part], fill_color: Vec3::ONE, fill_transparency: 0.3, outline_color: Vec3::ONE, outline_transparency: 1.0, depth_mode: 0 }];
+			scene.environment.effects = vec![PostEffect::ColorCorrection { brightness: -0.1, contrast: 2.0, saturation: -1.0, tint: Vec3::ONE }];
+			let view = ViewRequest { width: 64, height: 64, bloom: false, background: Background::Color([0.0; 3]), camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() };
+			let rgba = renderer.render(&scene, &[view]).expect("a render").0.remove(0).rgba;
+			f32::from(rgba[(32 * 64 + 32) * 4])
+		};
+		let (cut, hidden, half) = (middle(None), middle(Some(0.0)), middle(Some(0.5)));
+		assert!((40.0..140.0).contains(&cut), "the part without a handle: {cut}");
+		assert!((hidden - 178.5).abs() <= 1.0, "an opaque handle: {hidden}");
+		assert!((half - (178.5 + cut) / 2.0).abs() <= 1.5, "a handle half see-through: {half}, beside {cut}");
+	}
+
+	/// A black background is black light like the rest of the picture and is corrected with it (any other flat colour shows as asked for). So a
+	/// Highlight on a part that isn't drawn lies over it as over a black Neon wall, outline and fill (our own choice: Studio has no
+	/// background of a colour).
+	#[test]
+	fn a_highlight_lies_over_a_black_background_as_over_a_black_part() {
+		use glam::{Affine3A, Vec3};
+
+		use crate::render::camera::CameraSpec;
+		use crate::render::{Background, ViewRequest};
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::environment::PostEffect;
+
+		let state = FixtureState::new("black-background-highlight");
+		let renderer = state.renderer();
+		let picture = |wall: bool| {
+			let mut model = ModelBuilder::new("BlackBackground");
+			model.part(&PartSpec { name: "Clear".into(), size: Vec3::new(3.0, 3.0, 1.0), ..Default::default() });
+			if wall {
+				model.part(&PartSpec { name: "Wall".into(), size: Vec3::new(60.0, 60.0, 1.0), cframe: Affine3A::from_translation(Vec3::Z * 5.0), color: [0; 3], material: 288, ..Default::default() });
+			}
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			let part = scene.parts.iter().position(|part| part.path.ends_with("Clear")).unwrap();
+			std::sync::Arc::make_mut(&mut scene.parts[part]).transparency = 1.0;
+			scene.highlights = vec![Highlight { parts: vec![part], fill_color: Vec3::ONE, fill_transparency: 0.3, outline_color: Vec3::ONE, outline_transparency: 0.1, depth_mode: 0 }];
+			scene.environment.effects = vec![PostEffect::ColorCorrection { brightness: -0.1, contrast: 2.0, saturation: -1.0, tint: Vec3::ONE }];
+			let view = ViewRequest { width: 64, height: 64, bloom: false, background: Background::Color([0.0; 3]), camera: CameraSpec::LookAt { eye: [0.0, 0.0, -8.0], target: [0.0; 3], fov: 40.0 }, ..Default::default() };
+			renderer.render(&scene, &[view]).expect("a render").0.remove(0).rgba
+		};
+		let (empty, wall) = (picture(false), picture(true));
+		// (70% white over -1.1 of white, not over black, which gives 179)
+		let middle = empty[(32 * 64 + 32) * 4];
+		assert!((90..=98).contains(&middle), "the fill: {middle}");
+		assert!(empty.chunks_exact(4).filter(|pixel| pixel[0] > 180).count() > 50, "the outline shows");
+		let apart = empty.iter().zip(&wall).filter(|(a, b)| a.abs_diff(**b) > 1).count();
+		assert_eq!(apart, 0, "values off between the background and the wall");
 	}
 
 	/// Measured on Roblox client 0.748: a camera inside a single-sided Part sees neither that part's

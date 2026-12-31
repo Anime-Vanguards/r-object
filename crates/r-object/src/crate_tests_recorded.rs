@@ -134,6 +134,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_highlight_overlap_tests;
     #[cfg(test)]
+    mod recorded_highlight_uncut_tests;
+    #[cfg(test)]
     mod recorded_light_tests;
     #[cfg(test)]
     mod recorded_lighting_tests;

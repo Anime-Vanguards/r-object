@@ -1981,7 +1981,7 @@ pub struct RendererInner {
 	/// Highlights, `--ids`, or `--layers` so plain renders neither compile nor cache them.
 	#[doc(hidden)]
 	pub ids: std::sync::OnceLock<ids::IdPipelines>,
-	/// The Highlights laid over a kept image on the GPU (highlights::GpuComposite), made the first time one has them
+	/// The Highlights laid over a kept image, or any under a colour correction, on the GPU (highlights::GpuComposite), made the first time one has them
 	highlight_composite: std::sync::OnceLock<highlights::GpuComposite>,
 	#[doc(hidden)]
 	pub particles: Arc<Lazy<particles::ParticlePipelines>>,
@@ -9592,11 +9592,21 @@ impl Renderer {
 			rays: [if sun_rays.is_some() && scene_depth.is_some() { 1.0 } else { 0.0 }, if nan_check() { 1.0 } else { 0.0 }, 0.0, 0.0],
 			background: flat.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
 		};
+		// Studio lays Highlights over what a colour correction gives before that is cut to 0-1 (recorded_highlight_uncut_tests): a view
+		// with both keeps what the cut takes off, and has its Highlights laid over the sum on the GPU
+		let highlights_uncut = resolve_uniform.correction[3] > 0.5 && resolve_uniform.params[3] != 2.0 && prepared.highlights.is_some();
 		let lean = LeanView {
 			opaque: self.mobile_fast && lean_opaque_view(&frame, visible_draws.iter().filter(|draw| draw.simple_opaque && !draw.transparent && !draw.decal).map(|draw| draw.bound)),
 			sky: self.mobile_fast && sky_uniform.stars[0] < 0.5 && !drawn_clouds && sky_uniform.haze[3] < 0.5,
 			bloom_extract: self.mobile_fast && supersample == 1,
 			resolve: resolve_uniform.pipeline(self.mobile_fast) == Key::ResolveOpaque,
+		};
+		let resolve_key = if lean.resolve {
+			Key::ResolveOpaque
+		} else if highlights_uncut {
+			Key::ResolvePast
+		} else {
+			Key::Resolve
 		};
 		// the pipelines the passes from here on draw with, made side by side where this view is the first
 		// the device draws with them (Pipelines::ensure): the occlusion's, the opaque parts' depth's, the main
@@ -9615,7 +9625,7 @@ impl Renderer {
 				}
 				let mut wanted = Vec::new();
 				families.keys(samples, scene_depth.is_some(), lean.opaque, &mut wanted);
-				wanted.extend([if lean.sky { Key::SkySimple(samples) } else { Key::Sky(samples) }, if lean.resolve { Key::ResolveOpaque } else { Key::Resolve }]);
+				wanted.extend([if lean.sky { Key::SkySimple(samples) } else { Key::Sky(samples) }, resolve_key]);
 				if bloom_on {
 					wanted.push(if lean.bloom_extract { Key::BloomExtractFast } else { Key::BloomExtract });
 					match (bloom.low, bloom_count > 1) {
@@ -10048,8 +10058,8 @@ impl Renderer {
 		let guis_apart = (straight_alpha || prepared.highlights.is_some()) && view_guis.draws.iter().any(|draw| draw.overlay);
 		let kept_overlay = (request.texture && guis_apart).then(|| self.encode_gui_overlay_texture(&mut encoder, lease, prepared, view_guis, &camera, width, height, &profile)).flatten();
 		// a kept image's Highlights, laid over it on the GPU once it is finished, before its AlwaysOnTop GUIs (as a read-back
-		// image's are on the CPU): the image is then drawn into a scratch target too
-		let kept_highlighted = prepared.highlights.as_ref().filter(|_| request.texture);
+		// image's are on the CPU, but under a colour correction): the image is then drawn into a scratch target too
+		let gpu_highlighted = prepared.highlights.as_ref().filter(|_| request.texture || highlights_uncut);
 		// handles over a transparent background's picture, which holds straight alpha: no blend lays a see-through one over that, so
 		// they are drawn into a layer of their own and that is laid over the picture, as the GUIs' is
 		let finished_apart = !finished.is_empty() && matches!(request.background, Background::Transparent);
@@ -10060,10 +10070,10 @@ impl Renderer {
 			sample_count: 1,
 			dimension: wgpu::TextureDimension::D2,
 			format: OUTPUT_FORMAT,
-			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | if request.texture || video.is_some() || guis_apart || finished_apart { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
+			usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | if request.texture || video.is_some() || guis_apart || finished_apart || highlights_uncut { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
 			view_formats: &[],
 		};
-		let hand_out = request.texture && kept_overlay.is_none() && kept_highlighted.is_none();
+		let hand_out = request.texture && kept_overlay.is_none() && gpu_highlighted.is_none();
 		// a kept image leaves with the caller, back once it is done with it (Renderer::give_back)
 		let last_output = || {
 			if !hand_out {
@@ -11176,33 +11186,41 @@ impl Renderer {
 			pass.draw(0..3, 0..1);
 		}
 		blur_passes.encode(&mut encoder, &profile);
+		let past_view = highlights_uncut.then(|| bloom_target("past the cut", (width, height)));
 		{
-			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-				label: Some("resolve"),
-				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-					view: &output_view,
+			let attachment = |view| {
+				Some(wgpu::RenderPassColorAttachment {
+					view,
 					depth_slice: None,
 					resolve_target: None,
 					ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-				})],
+				})
+			};
+			let attachments = [attachment(&output_view), past_view.as_ref().and_then(attachment)];
+			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+				label: Some("resolve"),
+				color_attachments: &attachments[..1 + usize::from(past_view.is_some())],
 				depth_stencil_attachment: None,
 				timestamp_writes: profile.pass("resolve"),
 				occlusion_query_set: None,
 			});
-			pass.set_pipeline(self.pipelines.get(if lean.resolve { Key::ResolveOpaque } else { Key::Resolve }));
+			pass.set_pipeline(self.pipelines.get(resolve_key));
 			pass.set_bind_group(0, &resolve_group, &[]);
 			pass.draw(0..3, 0..1);
 		}
-		if !finished.is_empty() {
-			let layer = finished_apart.then(|| lease.scratch(&output_desc));
-			let layer_view = layer.as_ref().map(|layer| layer.create_view(&Default::default()));
+		// (under a colour correction the layer also tells Highlights how much of the picture still is what was cut: the handles over an
+		// opaque one are drawn onto it as always, and into the layer for that)
+		let layer = (finished_apart || highlights_uncut && !finished.is_empty()).then(|| lease.scratch(&output_desc));
+		let layer_view = layer.as_ref().map(|layer| layer.create_view(&Default::default()));
+		let onto = (!finished.is_empty() && !finished_apart).then_some(&output_view);
+		for (view, load) in onto.map(|view| (view, wgpu::LoadOp::Load)).into_iter().chain(layer_view.as_ref().map(|view| (view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)))) {
 			let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
 				label: Some("handles over the picture"),
 				color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-					view: layer_view.as_ref().unwrap_or(&output_view),
+					view,
 					depth_slice: None,
 					resolve_target: None,
-					ops: wgpu::Operations { load: if finished_apart { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load }, store: wgpu::StoreOp::Store },
+					ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
 				})],
 				depth_stencil_attachment: None,
 				timestamp_writes: profile.pass("handles over the picture"),
@@ -11213,40 +11231,43 @@ impl Renderer {
 				pass.set_pipeline(self.pipelines.finished(draw.decal, draw.double_sided));
 				self.draw_decal(&mut pass, groups, draw);
 			}
-			drop(pass);
-			if let Some(layer) = &layer {
-				let laid = last_output();
-				let laid_view = laid.create_view(&Default::default());
-				self.composite_overlay_layer(&mut encoder, &output_view, layer, &laid_view, &profile);
-				(output, output_view) = (laid, laid_view);
-			}
+		}
+		if let Some(layer) = layer.as_ref().filter(|_| finished_apart) {
+			let laid = last_output();
+			let laid_view = laid.create_view(&Default::default());
+			self.composite_overlay_layer(&mut encoder, &output_view, layer, &laid_view, &profile);
+			(output, output_view) = (laid, laid_view);
 		}
 		spans.mark("post");
 		// ViewRequest::texture: the image stays on the GPU, without what is composited after a readback
 		let keep = request.texture;
 		let material = |draw: &DrawItem| groups.get(&draw.material).cloned().unwrap_or_else(|| self.material_group(&draw.material));
 		let cutouts = highlights::Cutouts { device, pipelines: &self.pipelines, material: &material };
-		let highlight_mask = if keep { None } else { prepared.highlights.as_ref().map(|prepared_highlights| highlights::encode_mask(device, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, &cutouts, width, height, &profile)) };
+		let highlight_mask = if gpu_highlighted.is_some() { None } else { prepared.highlights.as_ref().map(|prepared_highlights| highlights::encode_mask(device, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, &cutouts, width, height, &profile)) };
+		if let Some(prepared_highlights) = gpu_highlighted {
+			// (a kept image's go into the texture that goes out, or, with AlwaysOnTop GUIs to lay over them, a scratch target)
+			let highlighted = if !keep || kept_overlay.is_some() {
+				lease.scratch(&output_desc)
+			} else {
+				let kept = lease.texture(&output_desc);
+				lease.hand_out(&kept);
+				kept
+			};
+			let highlighted_view = highlighted.create_view(&Default::default());
+			let composite = self.highlight_composite.get_or_init(|| {
+				let _making = pipelines::making(&self.gpu.pipelines_made, &"highlight composite");
+				highlights::GpuComposite::new(device, self.gpu.pipeline_cache.as_ref())
+			});
+			let [past, handles] = [&past_view, &layer_view].map(|view| view.as_ref().unwrap_or(&self.defaults.no_bloom));
+			composite.encode(lease, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, &cutouts, (&output_view, past, handles, &highlighted_view), (width, height), &profile);
+			// (nothing reads the picture without them any more: an AlwaysOnTop GUI's passes take its texture)
+			lease.release(&output);
+			(output, output_view) = (highlighted, highlighted_view);
+		}
 		// Without CPU Highlights between the scene and AlwaysOnTop GUIs, these are drawn on the GPU, so
 		// that video frames keep the compact GPU NV12 readback path.
 		let gui_layer = if keep {
-			// (its Highlights and then its AlwaysOnTop GUIs laid over it, the last into the texture that goes out)
-			if let Some(prepared_highlights) = kept_highlighted {
-				let highlighted = if kept_overlay.is_some() {
-					lease.scratch(&output_desc)
-				} else {
-					let kept = lease.texture(&output_desc);
-					lease.hand_out(&kept);
-					kept
-				};
-				let highlighted_view = highlighted.create_view(&Default::default());
-				let composite = self.highlight_composite.get_or_init(|| {
-					let _making = pipelines::making(&self.gpu.pipelines_made, &"highlight composite");
-					highlights::GpuComposite::new(device, self.gpu.pipeline_cache.as_ref())
-				});
-				composite.encode(lease, &mut encoder, self.id_pipelines(), prepared_highlights, &frame_group, &prepared.draws, &cutouts, (&output_view, &highlighted_view), (width, height), &profile);
-				(output, output_view) = (highlighted, highlighted_view);
-			}
+			// (its AlwaysOnTop GUIs laid over its Highlights, into the texture that goes out)
 			if let Some(overlay) = &kept_overlay {
 				let kept = lease.texture(&output_desc);
 				lease.hand_out(&kept);
@@ -11283,7 +11304,7 @@ impl Renderer {
 		let layers = (request.layers && !keep).then(|| self.encode_view_layers(scene, prepared, &mut encoder, &frame_group, (width, height), &profile));
 		let bytes_per_row = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
 		let readback_size = bytes_per_row as u64 * height as u64;
-		// Highlights and AlwaysOnTop GUIs finish on the CPU; convert their fully composited RGBA there.
+		// Highlights (but under a colour correction) and the AlwaysOnTop GUIs over them finish on the CPU; convert their fully composited RGBA there.
 		let compact_size = (width as u64 * height as u64 * 3 / 2).next_multiple_of(4);
 		let compact = video.filter(|_| !keep && highlight_mask.is_none() && gui_layer.is_none() && compact_size <= device.limits().max_storage_buffer_binding_size as u64);
 		let nv12 = compact.map(|video| self.nv12.get_or_init(|| {

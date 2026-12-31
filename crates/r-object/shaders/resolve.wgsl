@@ -89,16 +89,45 @@ fn tonemap(color: vec3<f32>, mode: f32) -> vec3<f32> {
 	return select(rational, shoulder, over);
 }
 
-// Light after the exposure and bloom as it shows: the tone curve, Roblox's square root and the colour correction.
+// Light after the exposure and bloom as it shows: the tone curve, Roblox's square root and the colour correction, before that is cut.
 fn display(light: vec3<f32>) -> vec3<f32> {
 	let shown = sqrt(tonemap(light, resolve.params.y));
 	return select(shown, color_correction(shown), resolve.correction.w > 0.5);
 }
 
+// The colour correction's result cut to 0-1.
+fn cut(shown: vec3<f32>) -> vec3<f32> {
+	return select(shown, saturate(shown), resolve.correction.w > 0.5);
+}
+
+struct Resolved {
+	shown: vec4<f32>,
+	// how far past 0-1 the colour correction's result went, 0 where nothing was cut, and the share of the pixel it is of: a flat
+	// background beside it in the pixel isn't corrected
+	past: vec4<f32>,
+}
+
 @fragment
 fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
+	return resolved(input.clip.xy).shown;
+}
+
+struct PastOutput {
+	@location(0) shown: vec4<f32>,
+	@location(1) past: vec4<f32>,
+}
+
+// A view with Highlights under a colour correction, which are laid over the picture before the cut (highlight_composite.wgsl). What
+// was cut off is held within what the target's half floats hold.
+@fragment
+fn fs_resolve_past(input: FullscreenOutput) -> PastOutput {
+	let pixel = resolved(input.clip.xy);
+	return PastOutput(pixel.shown, vec4<f32>(clamp(pixel.past.rgb, vec3<f32>(-60000.0), vec3<f32>(60000.0)), pixel.past.a));
+}
+
+fn resolved(clip: vec2<f32>) -> Resolved {
 	let factor = i32(resolve.params.z);
-	let origin = vec2<i32>(input.clip.xy) * factor;
+	let origin = vec2<i32>(clip) * factor;
 	var sum = vec4<f32>(0.0);
 	for (var y = 0; y < factor; y++) {
 		for (var x = 0; x < factor; x++) {
@@ -108,16 +137,16 @@ fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	let premultiplied = sum / f32(factor * factor);
 	var glow = vec3<f32>(0.0);
 	if (resolve.bloom.z > 0.5) {
-		glow = textureSampleLevel(bloom_texture, bloom_sampler, input.clip.xy * resolve.bloom.yw, 0.0).rgb * resolve.bloom.x;
+		glow = textureSampleLevel(bloom_texture, bloom_sampler, clip * resolve.bloom.yw, 0.0).rgb * resolve.bloom.x;
 	}
 	// SunRaysEffect adds to the radiance, under the exposure (post-sunrays-sky ev-2: a quarter at -2 EV)
 	var rays = vec3<f32>(0.0);
 	if (resolve.rays.x > 0.5) {
 		let size = vec2<f32>(textureDimensions(hdr)) / f32(factor);
-		rays = textureSampleLevel(sun_rays, bloom_sampler, input.clip.xy / size, 0.0).rgb;
+		rays = textureSampleLevel(sun_rays, bloom_sampler, clip / size, 0.0).rgb;
 	}
 	if (resolve.rays.y > 0.5 && !(finite(premultiplied) && finite(vec4<f32>(glow, 1.0)) && finite(vec4<f32>(rays, 1.0)))) {
-		return vec4<f32>(1.0, 0.0, 1.0, 1.0);
+		return Resolved(vec4<f32>(1.0, 0.0, 1.0, 1.0), vec4<f32>(0.0));
 	}
 	// A flat colour (Background::Color) lies behind the scene as light, which Glass and what blends take up, and the target's alpha
 	// is what hides it (fs_background_share): where nothing does it shows as the colour asked for, not as the exposure, the tone
@@ -126,13 +155,14 @@ fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 		let hidden = saturate(premultiplied.a);
 		let asked = resolve.background.rgb;
 		let light = select(premultiplied.rgb, asked, hidden == 0.0 && is_background(premultiplied.rgb));
-		let shown = display(light * light * resolve.params.x + glow);
-		return vec4<f32>(saturate(shown + (1.0 - hidden) * (asked - display(asked * asked * resolve.params.x))), 1.0);
+		let lit = display(light * light * resolve.params.x + glow);
+		let shown = saturate(cut(lit) + (1.0 - hidden) * (asked - cut(display(asked * asked * resolve.params.x))));
+		return Resolved(vec4<f32>(shown, 1.0), vec4<f32>(lit - cut(lit), hidden));
 	}
 	// A ViewportFrame's target (Background::Frame): its clear colour and what covers it averaged as they
 	// are, the colour clipped at 1 and the alpha the mean opacity
 	if (resolve.params.w > 1.5) {
-		return vec4<f32>(sqrt(tonemap(premultiplied.rgb * premultiplied.rgb * resolve.params.x, resolve.params.y)), saturate(premultiplied.a));
+		return Resolved(vec4<f32>(sqrt(tonemap(premultiplied.rgb * premultiplied.rgb * resolve.params.x, resolve.params.y)), saturate(premultiplied.a)), vec4<f32>(0.0));
 	}
 	if (resolve.params.w > 0.5) {
 		return transparent(premultiplied, rays, glow);
@@ -146,7 +176,8 @@ fn fs_resolve(input: FullscreenOutput) -> @location(0) vec4<f32> {
 	// exposure, then the bloom (computed from exposed values), then the tone curve
 	let color = radiance * resolve.params.x + glow;
 	// Roblox encodes with a square root (its colours decode with a square)
-	return vec4<f32>(display(color), 1.0);
+	let shown = display(color);
+	return Resolved(vec4<f32>(cut(shown), 1.0), vec4<f32>(shown - cut(shown), 1.0));
 }
 
 // Whether √light is the flat background's: the target's half floats hold it a step off, which a strong exposure or correction
@@ -195,7 +226,7 @@ fn fs_resolve_opaque(input: FullscreenOutput) -> @location(0) vec4<f32> {
 // raised to that brightness, its hue kept: an anti-aliased edge or a see-through surface keeps its
 // own colour over light backgrounds, not the share of it the tone curve's toe leaves over black.
 // Sun rays are light that covers nothing too.
-fn transparent(premultiplied: vec4<f32>, rays: vec3<f32>, glow: vec3<f32>) -> vec4<f32> {
+fn transparent(premultiplied: vec4<f32>, rays: vec3<f32>, glow: vec3<f32>) -> Resolved {
 	let coverage = saturate(premultiplied.a);
 	let light = sqrt(tonemap((premultiplied.rgb * premultiplied.rgb + rays) * resolve.params.x + glow, resolve.params.y));
 	let surface = select(vec3<f32>(0.0), premultiplied.rgb / coverage, coverage > 1e-5);
@@ -207,13 +238,13 @@ fn transparent(premultiplied: vec4<f32>, rays: vec3<f32>, glow: vec3<f32>) -> ve
 	if (resolve.correction.w > 0.5) {
 		straight = color_correction(straight);
 	}
-	return vec4<f32>(straight, alpha);
+	return Resolved(vec4<f32>(cut(straight), alpha), vec4<f32>(straight - cut(straight), 1.0));
 }
 
 // ColorCorrectionEffect on the shown values (0-1), after the bloom (post-color: grays, colours and
 // Neon under flat light, each property alone, within 0.3 of 255 on average): Contrast scales about
 // 0.5, Saturation about a luma of weights (0.340, 0.550, 0.110), Brightness adds, TintColor
-// multiplies, then the result clips. Several effects add their Brightness, Contrast and Saturation
+// multiplies, then the result clips (`cut`). Several effects add their Brightness, Contrast and Saturation
 // and multiply their tints (two effects of Brightness 0.2 and Contrast 0.3 fit as contrast first).
 const CORRECTION_LUMA: vec3<f32> = vec3<f32>(0.3395, 0.5500, 0.1105);
 
@@ -222,5 +253,5 @@ fn color_correction(shown: vec3<f32>) -> vec3<f32> {
 	let luma = dot(color, CORRECTION_LUMA);
 	color = luma + (color - luma) * (1.0 + resolve.correction.z);
 	color += resolve.correction.x;
-	return saturate(color * resolve.tint.rgb);
+	return color * resolve.tint.rgb;
 }
