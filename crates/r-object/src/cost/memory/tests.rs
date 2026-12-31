@@ -474,6 +474,24 @@
 	}
 
 	#[test]
+	fn direct_uploads_stream_the_processed_mips_at_their_own_thresholds() {
+		let scene = pictured("Decal");
+		for (side, processed) in [(400, 384), (800, 768), (1000, 896), (1024, 1024)] {
+			let bytes = |pixels| {
+				let mut memory = MemoryCollector::default();
+				memory.add_seen(0.0, &scene, &parts([(0, pixels)]));
+				let key = memory.sets[0].0.maps[0].clone().unwrap();
+				let info = TextureInfo { source: TextureSource::Upload, width: side, height: side, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha: true, file_bytes: 0 };
+				client_textures(&memory.sets, 0, &TextureInfos::from([(key, Some(info))])).seen_bytes
+			};
+			let threshold = processed as f32 / (2.0 * 1.535);
+			let full = bytes(1000.0);
+			assert_eq!(full - bytes(threshold * 0.99), processed * processed);
+			assert_eq!(bytes(threshold * 1.01), full);
+		}
+	}
+
+	#[test]
 	fn shared_normal_and_roughness_load_once_at_the_largest_demand() {
 		let dir = std::env::temp_dir().join(format!("r-object-memory-shared-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();

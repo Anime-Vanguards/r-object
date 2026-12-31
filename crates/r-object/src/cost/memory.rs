@@ -435,10 +435,21 @@ impl MapSet {
 		maps.iter().any(Option::is_some).then_some(Self { maps, packed: false, uncompressed, gui: false })
 	}
 
-	// Processed surface packs use power-of-two dimensions. A 360-square colour map loaded
-	// as 256 square and two 800-square ones as 512. Direct images retain their upload sizes.
-	fn side(&self, pixels: u32) -> u32 {
-		if self.packed { 1 << pixels.max(1).ilog2() } else { pixels }
+	// Processed packs use the power of two below the upload. Direct compressed uploads
+	// keep finer steps: a square of 400, 800 or 1000 loaded as 384, 768 or 896 respectively.
+	fn dimensions(&self, info: &TextureInfo) -> (u32, u32) {
+		let side = |pixels: u32| {
+			let power = pixels.max(1).ilog2();
+			if self.packed {
+				1 << power
+			} else if info.source == TextureSource::Upload && !self.gui && !self.uncompressed && info.width == info.height {
+				let shift = power.saturating_sub(2);
+				(pixels >> shift) << shift
+			} else {
+				pixels
+			}
+		};
+		(side(info.width), side(info.height))
 	}
 
 	/// The bytes of each of its textures on a desktop where one picture stands `pixels` large on the screen (infinity: whole, 0: no view draws it).
@@ -447,7 +458,7 @@ impl MapSet {
 		let bytes = |key: &Option<String>, is_normal: bool, opaque: bool| {
 			let Some(info) = key.as_ref().and_then(|key| infos.get(key)?.as_ref()) else { return 0 };
 			let wanted = TextureWanted { uri: String::new(), is_normal, uncompressed: self.uncompressed, gui: self.gui, references: 1 };
-			let (width, height) = (self.side(info.width), self.side(info.height));
+			let (width, height) = self.dimensions(info);
 			let from = |level: u32| {
 				let info = TextureInfo { width: (width >> level).max(1), height: (height >> level).max(1), has_alpha: info.has_alpha && !opaque, ..info.clone() };
 				build_texture_entry(String::new(), &wanted, &info).desktop_bc_mip_bytes
@@ -466,7 +477,10 @@ impl MapSet {
 
 	/// [`Self::images`] at every size of a picture that changes them: from more than how many pixels on, the smallest first.
 	fn steps(&self, infos: &TextureInfos) -> Vec<(f32, Vec<u64>)> {
-		let sides = self.maps.iter().flatten().filter_map(|key| infos.get(key)?.as_ref()).map(|info| self.side(info.width.max(info.height)));
+		let sides = self.maps.iter().flatten().filter_map(|key| infos.get(key)?.as_ref()).map(|info| {
+			let (width, height) = self.dimensions(info);
+			width.max(height)
+		});
 		// (where `level` goes from one version to the next)
 		let mut from: Vec<f32> = sides.flat_map(|side| (1..=16).map(move |level| side as f32 / (MARGIN * (1u32 << level) as f32))).collect();
 		from.sort_by(f32::total_cmp);
