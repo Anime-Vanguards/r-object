@@ -45,7 +45,10 @@ Use `--times 0,0.1,0.35 --every-frame` when these are all the updates in the int
 The playback advances at the listed times. An action at 0.15 s waits for the update at 0.35 s.
 Plain `--times` samples the playback and leaves the updates in between intact.
 A playback with its own `frames` always keeps them. Before the first listed time the usual 60 Hz
-updates still run, including prewarm. Repeated times sample one update more than once.
+updates still run, including prewarm. Repeated times sample one playback update more than once.
+To hold a pose for several rendered frames, repeat its timestamp in `--times` with `--every-frame`.
+The shadow maps advance on each frame. Once outstanding updates finish, an unchanged view and scene
+can reuse the maps without repeating the shadow draws from the move into that pose.
 A timeline of more than 7,200 frames, listed or by its duration, returns an error so no update is silently dropped.
 
 The timeline can reuse the previous frame's instance paths and numbered IDs when the tree is unchanged.

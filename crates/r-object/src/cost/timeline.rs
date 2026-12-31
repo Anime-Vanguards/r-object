@@ -2540,6 +2540,18 @@ mod tests {
 		};
 		assert_eq!(movers(false), [[0, 0]; 2], "all had come to rest a sixtieth of a second before");
 		assert_eq!(movers(true), [[2, 1], [0, 0]], "the mover with its picture and the box that fades did between the first two");
+		// Hold the playhead mid-motion. The arrival redraws the maps once and the next movement draws them again.
+		doc.dom.insert(mover, InstanceBuilder::new("PointLight").with_property("Shadows", true).with_property("Range", 16.0f32));
+		let held = TimelineOptions { times: Some(vec![0.1, 0.2, 0.2, 0.2, 0.25]), every_frame: true, ..Default::default() };
+		let lit = CostOptions { technology: Some(FUTURE), ..options.clone() };
+		run(&renderer, &mut doc, Some(pb), &lit, &held, &views, None, None, &temp, None, "test.rbxm", false, &|_| Ok(())).unwrap();
+		let told: serde_json::Value = serde_json::from_slice(&std::fs::read(temp.join("timeline.json")).unwrap()).unwrap();
+		for i in 1..=4 {
+			let maps = &told["frames"][i]["shadowMaps"];
+			for key in ["sunMaps", "lampMaps", "draws", "triangles"] {
+				assert_eq!(maps[key].as_f64().unwrap() > 0.0, i == 1 || i == 4, "frame {i}, {key}");
+			}
+		}
 		// A cut between the first two supplied frames, with everything else at rest. The two empty views differ by just the grid.
 		let key = |at, x| crate::video::CameraKey { at, cframe: [x, 2.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0 };
 		let timeline = TimelineOptions {
