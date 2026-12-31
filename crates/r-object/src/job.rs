@@ -1915,7 +1915,7 @@ mod tests {
 			"input": input, "out": temp.join("out"), "noPng": true,
 			"cost": {"noImages": true, "holdHiddenMeshes": [["123", 2]]}
 		})).unwrap();
-		let error = run(&renderer, &SceneCache::default(), &still).err().expect("a still must reject a visibility hold");
+		let error = run(&renderer, &SceneCache::default(), &still).expect_err("a still must reject a visibility hold");
 		assert!(error.to_string().contains("holdHiddenMeshes requires a cost timeline"));
 		for timeline in [None, Some(crate::cost::timeline::TimelineOptions { times: Some(vec![0.0, 0.5]), ..Default::default() })] {
 			let mut job: Job = serde_json::from_value(serde_json::json!({ "input": input, "out": temp.join("out"), "noPng": true, "playback": { "play": true, "playbackVersion": 99 } })).unwrap();
