@@ -6914,9 +6914,11 @@ impl Renderer {
 			// a Ball's and a Cylinder's decals map through the face of the shape they name alone, by its own
 			// coordinates: the cube-sphere's face, the cylinder's side or cap (decal-shapes: a Front image
 			// fills the ball's front cube face, 0.71 of its radius from the middle seen head-on, where r-object's
-			// projection of the box face reached the silhouette; a Top one lies turned half round from the
-			// box's, as the material textures' faces are; a Texture tiles that face in its studs)
-			let face_only = !mesh_uv && matches!(part.geometry, Geometry::Ball | Geometry::Cylinder);
+			// projection of the box face reached the silhouette; a Bottom one lies turned half round from the
+			// box's, as the material textures' faces are; a Texture tiles that face in its studs), a SpecialMesh's of those
+			// shapes too (recorded_round_mesh_decal_tests)
+			let face_only = !mesh_uv
+				&& (matches!(part.geometry, Geometry::Ball | Geometry::Cylinder) || matches!(special_mesh, Some(crate::scene::extract::mesh_type::SPHERE | crate::scene::extract::mesh_type::CYLINDER)));
 			let mut face_layer = None;
 			// how an image without maps of its own shines on the part, once one asks
 			let mut substance: Option<(f32, f32)> = None;

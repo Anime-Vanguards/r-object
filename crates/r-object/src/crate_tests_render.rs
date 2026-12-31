@@ -142,6 +142,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_particle_fade_tests;
     #[cfg(test)]
+    mod recorded_round_mesh_decal_tests;
+    #[cfg(test)]
     mod mobile_tests;
     #[cfg(test)]
     mod neon_mesh_tests;
