@@ -791,6 +791,16 @@ impl Quality {
 	}
 }
 
+/// An explicit phone screen. The view supplies its physical dimensions, and the render level
+/// is independent of the saved slider setting (0 means automatic).
+#[derive(Clone, Copy, Debug, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileScreen {
+	pub dpi_scale: f32,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub saved_quality: Option<u32>,
+}
+
 /// A device and graphics quality to cost for.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -803,19 +813,22 @@ pub struct Preset {
 	pub analysis_scale: u32,
 	pub quality: u32,
 	pub phone: bool,
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub mobile: Option<MobileScreen>,
 }
 
 impl Preset {
 	/// Device pixels per GUI point, independent of the sampling resolution.
 	const PHONE_SCALE: u32 = 3;
+	pub(super) const PHONE_QUALITY: u32 = 2;
 
 	/// `phone`: 844 x 390 points at 3x (2532 x 1170, an iPhone of the 13-15 class), graphics quality 2
 	/// (most phones run below 4: no sun shadows, voxel lights, no bloom). `desktop`: 1920 x 1080 at
 	/// quality 21 (Studio's highest, where r-object's rules were measured).
 	pub fn named(name: &str) -> Option<Self> {
 		match name {
-			"phone" => Some(Self { name: name.into(), width: 2532, height: 1170, analysis_scale: Self::PHONE_SCALE, quality: 2, phone: true }),
-			"desktop" => Some(Self { name: name.into(), width: 1920, height: 1080, analysis_scale: 2, quality: 21, phone: false }),
+			"phone" => Some(Self { name: name.into(), width: 2532, height: 1170, analysis_scale: Self::PHONE_SCALE, quality: Self::PHONE_QUALITY, phone: true, mobile: None }),
+			"desktop" => Some(Self { name: name.into(), width: 1920, height: 1080, analysis_scale: 2, quality: 21, phone: false, mobile: None }),
 			_ => None,
 		}
 	}
@@ -833,7 +846,7 @@ impl Preset {
 	/// frame ms unless `--preset desktop` is explicitly requested).
 	pub fn custom(width: u32, height: u32, quality: u32) -> Self {
 		let scale = if width * height > 1_500_000 { 2 } else { 1 };
-		Self { name: "custom".into(), width, height, analysis_scale: scale, quality, phone: false }
+		Self { name: "custom".into(), width, height, analysis_scale: scale, quality, phone: false, mobile: None }
 	}
 
 	/// Whether this preset explicitly requested desktop pricing (`--preset desktop`).
@@ -841,10 +854,15 @@ impl Preset {
 		self.name == "desktop"
 	}
 
-	/// The view's size in GUI pixels: a phone's hold three of its own each way, as its pixels are counted.
+	/// Logical screen bounds, independent of the raster used to count pixels.
 	pub fn gui_size(&self) -> [f32; 2] {
-		let scale = if self.phone { Self::PHONE_SCALE } else { 1 };
-		[self.width, self.height].map(|length| length as f32 / scale as f32)
+		let scale = self.mobile.map_or(if self.phone { Self::PHONE_SCALE as f32 } else { 1.0 }, |screen| screen.dpi_scale);
+		[self.width, self.height].map(|length| length as f32 / scale)
+	}
+
+	/// Keep the same logical height in a sampled image. Other presets keep the renderer's default.
+	pub fn gui_scale_at(&self, height: u32) -> Option<f32> {
+		self.mobile.map(|screen| screen.dpi_scale * height as f32 / self.height as f32)
 	}
 
 	pub fn analysis_size(&self) -> (u32, u32) {
@@ -1029,13 +1047,13 @@ pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
 	map.insert("preset".into(), serde_json::json!(preset.name));
 	map.insert("phone".into(), serde_json::json!(preset.phone));
 	map.insert("pricing".into(), serde_json::json!(if desktop { "desktop" } else { "phone" }));
-	map.insert("status".into(), serde_json::json!(if desktop { "partial" } else { "calibrated" }));
+	map.insert("status".into(), serde_json::json!(if desktop || !pixels { "partial" } else { "calibrated" }));
 	map.insert("cpuCalibrated".into(), serde_json::json!(true));
-	map.insert("gpuCalibrated".into(), serde_json::json!(!desktop || pixels));
+	map.insert("gpuCalibrated".into(), serde_json::json!(pixels));
 	map.insert("pixelsCounted".into(), serde_json::json!(pixels));
 	map.insert("cpuBasis".into(), serde_json::json!("fitted"));
-	map.insert("gpuBasis".into(), serde_json::json!(if !desktop { "anchored" } else if pixels { "fitted" } else { "uncalibrated" }));
-	map.insert("msIncludesGpu".into(), serde_json::json!(!desktop));
+	map.insert("gpuBasis".into(), serde_json::json!(if !pixels { "uncalibrated" } else if desktop { "fitted" } else { "anchored" }));
+	map.insert("msIncludesGpu".into(), serde_json::json!(!desktop && pixels));
 	map.insert("memoryBasis".into(), serde_json::json!("upper-bound-estimate"));
 	map.insert("memoryCalibrated".into(), serde_json::json!(false));
 	if desktop {
@@ -1065,6 +1083,11 @@ pub fn fidelity(preset: &Preset, pixels: bool) -> serde_json::Value {
 				}),
 			);
 		}
+	} else if !pixels {
+		map.insert("gpuRefusal".into(), serde_json::json!({
+			"reason": "Pixel counts are missing or incomplete. The phone frame estimate omits the corresponding GPU work and waits.",
+			"settleWith": "Count pixels for every view or frame without --no-pixels.",
+		}));
 	}
 	serde_json::Value::Object(map)
 }
@@ -1099,7 +1122,11 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 		serde_json::json!({
 			"kind": "mobileTextures",
 			"scope": "memory",
-			"reason": "Mobile texture bytes assume ETC2 at the uploaded image's size: 8 bytes per 4x4 block for an image without alpha, 16 with it. Which format a phone's client keeps an image in is not known here.",
+			"reason": if preset.mobile.is_some() {
+				"Full mip chains at upload dimensions use ETC2 (8 bytes per 4x4 block, 16 with alpha), RGBA8 for eligible uncompressed images and twice RGBA8 for GUI images. The GUI rule comes from desktop. Phone residency is unknown."
+			} else {
+				"Mobile texture bytes assume ETC2 at the uploaded image's size: 8 bytes per 4x4 block for an image without alpha, 16 with it. Which format a phone's client keeps an image in is not known here."
+			},
 			"settleWith": "Memory figures of a phone's client for the same place.",
 		}),
 	];
@@ -1128,6 +1155,14 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 				quality.level
 			),
 			"settleWith": "Measure client slider bars 1-10 directly in the Roblox client for both distance culling and sun-shadow switches.",
+		}));
+	}
+	if preset.mobile.is_some() {
+		items.push(serde_json::json!({
+			"kind": "mobileScreen",
+			"scope": "cpu,gpu",
+			"reason": "Phone prices use the original screen and quality 2 GPU anchor. ScreenGui draws and triangles pay generic rates. UI changes and rebuilds are not measured or priced separately.",
+			"settleWith": "Measure the same views, including unchanged and rebuilt screens, on a phone at this size and render level.",
 		}));
 	}
 	if preset.name == "phone" && quality.level == 2 {
@@ -1189,6 +1224,25 @@ mod tests {
 		let sum = 600.0 * (REMAKE.object_ms + REMAKE.picture_ms + REMAKE.stroke_ms);
 		let expected = REMAKE.screen_ms + 2.0 * REMAKE.kind_ms + REMAKE.mixed * sum;
 		assert!((REMAKE.ms(&content) - expected).abs() < 1e-12);
+	}
+
+	#[test]
+	fn mobile_launch_requires_counted_layers_for_calibration() {
+		for preset in [Preset::named("phone").unwrap(), Preset::custom(960, 540, 5)] {
+			let full = fidelity(&preset, true);
+			assert_eq!(full["status"], "calibrated");
+			assert_eq!(full["gpuBasis"], "anchored");
+			assert_eq!(full["gpuCalibrated"], true);
+			assert_eq!(full["msIncludesGpu"], true);
+			let missing = fidelity(&preset, false);
+			assert_eq!(missing["status"], "partial");
+			assert_eq!(missing["gpuBasis"], "uncalibrated");
+			assert_eq!(missing["gpuCalibrated"], false);
+			assert_eq!(missing["msIncludesGpu"], false);
+			assert_eq!(missing["pixelsCounted"], false);
+			assert_eq!(missing["cpuCalibrated"], true);
+			assert!(missing["gpuRefusal"]["reason"].is_string());
+		}
 	}
 
 	#[test]

@@ -50,8 +50,15 @@ Note: `--grid STUDS` only generates top-down maps ([cost.md](cost.md)) and does 
 ## Target presets
 
 - `--preset phone`: 2532 x 1170 px (844 x 390 pt at 3x) at graphics quality **2** (parts drawn to 800 studs; pass `--quality 4` for 1,600 studs with shadows and bloom still off). The phone GPU price was set while quality 2 left out parts past 300 studs, so GPU ms reads high where much stands between 300 and 800 studs (`unmodeled` says so).
+- `--preset phone --size 960x540@1.25 --quality 5 --saved-quality 3` uses a 960 × 540 device screen and 768 × 432 GUI bounds for stills and timelines. A plain size without `@SCALE` keeps the phone's fixed screen. Studio sets the viewport for `--check`, so that option rejects an explicit scale.
 - `--preset desktop` defaults to 1920 x 1080 px at graphics quality **21**. Match the player's window with `--size`, for example `--preset desktop --size 1280x720`. The camera and pixel counts use that window for both still views and timelines.
 - Without `--preset`, `r-object` uses `--size` and `--quality` (or `--client-quality <1-10>`) and prices the frame with the calibrated phone model so baselines and the ranking of GPU-led findings change only when `--preset desktop` is requested. `analysis.json` records `quality.scale` (`"edit"` or `"client"`), `quality.clientLevel` (when client-scale), and `quality.viewDistance`.
+
+For a phone screen with an explicit scale, `preset.mobile.dpiScale` gives device pixels per GUI pixel. Divide `preset.width` and `preset.height` by it to get the logical bounds. `--pixel-scale N` changes the sampling divisor (`preset.analysisScale`) alone. The optional `--saved-quality 0-10` records the saved setting in `preset.mobile.savedQuality` (0 means automatic) and requires an independent `--quality 1-21` for the actual render level. For example, use `1280x720@1.5` with saved 0 and render 8, or `1920x1080@2` with saved 10 and render 15. To estimate the render level from a slider bar instead, use `--client-quality` alone.
+
+These screens include `work.screenDraws` where present, including in timeline frames. The model still uses phone prices for generic draws and triangles, with no separate charge for screen changes or rebuilds. No new phone timings were fitted. Mobile texture estimates count full mip chains at upload size, using ETC2, RGBA8 for eligible uncompressed images and twice RGBA8 for GUI images. The GUI rule comes from desktop measurements.
+
+With `--no-pixels` or incomplete layer data, phone-priced reports set `fidelity.status` to `partial`, `gpuBasis` to `uncalibrated` and `gpuCalibrated` to false. The numeric fields keep their existing format. Missing GPU work and waits can lower the frame estimate.
 
 At client quality levels, a beam or emitter can be too small to draw even inside the view distance. The model tests the diagonal of its box at the depth of its centre, as it does for a part. A stream or burst can still contribute triangles to the shared particle pass after its separate transparent draw disappears. Use the same field of view, camera position and quality level for both measurements.
 

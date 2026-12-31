@@ -161,8 +161,16 @@ pub fn preset_of(options: &CostOptions, (width, height): (u32, u32)) -> Result<P
 		Some(name) => Preset::for_view(name, width, height).with_context(|| format!("--preset {name}: phone or desktop"))?,
 		None => Preset::custom(width, height, options.quality()),
 	};
-	if preset.uses_desktop_pricing() {
+	if let Some(screen) = options.mobile {
+		if !preset.phone || width == 0 || height == 0 || !screen.dpi_scale.is_finite() || screen.dpi_scale <= 0.0 || screen.dpi_scale > 16.0 {
+			bail!("a mobile screen requires --preset phone, nonzero dimensions and a DPI scale in (0, 16]");
+		}
+		if screen.saved_quality.is_some_and(|level| level > 10) || options.quality.is_some_and(|level| !(1..=21).contains(&level)) {
+			bail!("expected --saved-quality 0-10 and --quality 1-21");
+		}
 		(preset.width, preset.height) = (width, height);
+		preset.mobile = Some(screen);
+		preset.quality = options.quality();
 	}
 	if let Some(scale) = options.pixel_scale {
 		preset.analysis_scale = scale.clamp(1, 8);
@@ -189,6 +197,7 @@ pub fn cost(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene
 			.map(|(camera, _, _)| crate::render::ViewRequest {
 				width,
 				height,
+				gui_scale: setup.preset.gui_scale_at(height),
 				camera: camera.spec(),
 				msaa: 1,
 				bloom: false,
@@ -228,7 +237,7 @@ pub fn cost(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene
 		};
 		let culls = !options.full_detail && setup.quality.level < 21;
 		if culls {
-			let requests: Vec<crate::render::ViewRequest> = setup.shots.iter().map(|(camera, _, _)| crate::render::ViewRequest { width, height, camera: camera.spec(), msaa: 1, bloom: false, layers: true, layers_only: true, ..Default::default() }).collect();
+			let requests: Vec<crate::render::ViewRequest> = setup.shots.iter().map(|(camera, _, _)| crate::render::ViewRequest { width, height, gui_scale: setup.preset.gui_scale_at(height), camera: camera.spec(), msaa: 1, bloom: false, layers: true, layers_only: true, ..Default::default() }).collect();
 			for chunk in requests.chunks(8) {
 				let (images, _) = setup.renderer.render_gated(scene, chunk, setup.gpu)?;
 				for image in &images {
@@ -310,6 +319,7 @@ pub fn run(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene:
 		.collect();
 	let tree = attribute::tree(&ids, &costed.works);
 	let profile = prices::Profile::for_preset(&setup.preset).counted(options.pixels);
+	let pixels_counted = options.pixels && !costed.pixels.is_empty() && costed.pixels.iter().all(Option::is_some);
 	let found = findings::find(&findings::Inputs {
 		scene,
 		document,
@@ -320,7 +330,7 @@ pub fn run(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene:
 		works: &costed.works,
 		profile: &profile,
 		quality: &setup.quality,
-		pixels: options.pixels && costed.pixels.iter().all(Option::is_some),
+		pixels: pixels_counted,
 		shown: costed.shown.as_ref(),
 	});
 	let mean = mean_work(&costed.works);
@@ -335,10 +345,10 @@ pub fn run(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene:
 		"quality": setup.quality,
 		"technology": costed.analysis.technology,
 		"prices": prices::table_for(&setup.preset),
-		"fidelity": prices::fidelity(&setup.preset, options.pixels),
+		"fidelity": prices::fidelity(&setup.preset, pixels_counted),
 		"unmodeled": prices::unmodeled(&setup.preset, &setup.quality),
 		"shadowRedrawShare": attribute::SHADOW_REDRAW_SHARE,
-		"pixelsCounted": options.pixels,
+		"pixelsCounted": pixels_counted,
 		"views": views,
 		"mean": mean,
 		"worst": worst_view.map(|work| json!({ "view": work.name, "work": work.total.rounded() })),
@@ -666,7 +676,7 @@ fn whatif(setup: &Setup<'_, impl crate::render::ImageRenderer + ?Sized>, scene: 
 		let (width, height) = setup.preset.analysis_size();
 		((width * 2).min(setup.preset.width), (height * 2).min(setup.preset.height))
 	};
-	let look_requests: Vec<crate::render::ViewRequest> = setup.shots.iter().map(|(camera, _, _)| crate::render::ViewRequest { width: look_width, height: look_height, camera: camera.spec(), ..Default::default() }).collect();
+	let look_requests: Vec<crate::render::ViewRequest> = setup.shots.iter().map(|(camera, _, _)| crate::render::ViewRequest { width: look_width, height: look_height, gui_scale: setup.preset.gui_scale_at(look_height), camera: camera.spec(), ..Default::default() }).collect();
 	let before_images = if options.look { Some(setup.renderer.render_gated(scene, &look_requests, setup.gpu)?.0) } else { None };
 	let mut lines = vec![format!("what-if ({WHATIF_SCHEMA}): {} trials against the same {} views", file.trials().len(), setup.names.len())];
 	let mut trials_json = Vec::new();

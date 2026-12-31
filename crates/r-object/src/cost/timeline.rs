@@ -378,7 +378,7 @@ pub struct FrameCost {
 	pub light_grid: Option<LightGrid>,
 	/// What else changed since then that costs more than a part that moves; `null` as they are.
 	pub changed: Option<Changed>,
-	/// Everything counted in this frame, as a view of `analysis.json` lists it; `null` but on `--preset desktop`.
+	/// Everything counted in this frame, as in analysis.json, for desktop and explicit phone screens.
 	pub work: Option<Work>,
 	pub blended: f64,
 	pub blended_viewports: f64,
@@ -981,6 +981,7 @@ pub fn run(
 	let mut kept = super::KeptParts { check: reuse == crate::scene::extract::Reuse::Check, ..Default::default() };
 	let mut frame_paths = None;
 	let mut inst_acc: BTreeMap<String, InstAcc> = BTreeMap::new();
+	let mut pixels_counted = options.pixels && !times.is_empty();
 	let mut frames = Vec::with_capacity(times.len());
 	let mut technology = options.technology.unwrap_or(5);
 	let mut warnings: Vec<String> = Vec::new();
@@ -1118,6 +1119,7 @@ pub fn run(
 				let req = crate::render::ViewRequest {
 					width: analysis_w,
 					height: analysis_h,
+					gui_scale: preset.gui_scale_at(analysis_h),
 					camera: camera.spec(),
 					msaa: 1,
 					bloom: false,
@@ -1134,6 +1136,7 @@ pub fn run(
 			} else {
 				None
 			};
+			pixels_counted &= counted.is_some();
 			let mut view_work = attribute::view(&scene, &analysis, &owners, ids, &view_cost, &camera, counted.as_ref(), &preset, &quality);
 			let mut stirred = None;
 			let motion = current.map(|now| {
@@ -1178,7 +1181,7 @@ pub fn run(
 				shadow_maps: motion.as_ref().map(ShadowMaps::of),
 				light_grid: motion.as_ref().map(|motion| motion.grid),
 				changed: motion.as_ref().map(Changed::of),
-				work: desktop.then_some(total),
+				work: (desktop || preset.mobile.is_some()).then_some(total),
 				blended: total.blended,
 				blended_viewports: round4(total.blended / viewport_pixels),
 				gpu_units: total.gpu_units,
@@ -1412,7 +1415,7 @@ pub fn run(
 	});
 	let over_budget = budget.as_ref().map_or(0, |b| if b.over { b.frames_over.max(1) } else { 0 });
 
-	let mut fidelity = prices::fidelity(&preset, options.pixels);
+	let mut fidelity = prices::fidelity(&preset, pixels_counted);
 	if let Some(map) = fidelity.as_object_mut() {
 		map.insert("durationSource".into(), serde_json::json!(duration_source.source));
 		map.insert("offscreenEmitters".into(), serde_json::json!(offscreen_emitters.rule));
@@ -1457,7 +1460,7 @@ pub fn run(
 		duration_source,
 		offscreen_emitters,
 		looping,
-		pixels_counted: options.pixels,
+		pixels_counted,
 		memory: memory.clone(),
 		loading,
 		budget,

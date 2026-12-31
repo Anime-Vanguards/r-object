@@ -95,7 +95,8 @@ struct CostArgs {
 	/// Output directory (default <state dir>/out/<input name>-cost)
 	#[arg(long)]
 	out: Option<PathBuf>,
-	/// View size, WIDTHxHEIGHT: its shape decides what is in view (a player's window is about 16:9)
+	/// View size, WIDTHxHEIGHT. With --preset phone, use WIDTHxHEIGHT@SCALE (such as 960x540@1.25)
+	/// to override its fixed screen and set device pixels per GUI pixel
 	#[arg(long, default_value = "1920x1080")]
 	size: String,
 	/// Views: front, back, left, right, top, bottom, iso, default, turntable:N (comma-separated)
@@ -160,6 +161,10 @@ struct CostArgs {
 	/// Client graphics slider level 1-10 (spread evenly over engine levels 1-21: bar 1 -> 1, bar 5 -> 10, bar 10 -> 21)
 	#[arg(long, value_name = "1-10", conflicts_with_all = ["quality", "lod"])]
 	client_quality: Option<u32>,
+	/// Record the saved graphics setting (0 automatic, 1-10 manual) for a phone screen given with
+	/// --size WIDTHxHEIGHT@SCALE. --quality sets the render level independently
+	#[arg(long, value_name = "0-10", requires = "quality", value_parser = clap::value_parser!(u32).range(0..=10))]
+	saved_quality: Option<u32>,
 	/// Frustum culling only (no occlusion culling)
 	#[arg(long)]
 	no_occlusion: bool,
@@ -1951,19 +1956,36 @@ fn excluded_assets(file: Option<&std::path::Path>, flag: &str) -> Result<std::co
 	Ok(ids)
 }
 
+fn cost_screen(args: &CostArgs) -> Result<(u32, u32, Option<r_object::cost::prices::Preset>)> {
+	let (width, height, scale) = parse_view_size(&args.size)?;
+	if scale.is_some() && (args.preset.as_deref() != Some("phone") || args.check) {
+		bail!("--size WIDTHxHEIGHT@SCALE requires --preset phone without --check (Studio sets its own viewport)");
+	}
+	if args.saved_quality.is_some() && scale.is_none() {
+		bail!("--saved-quality requires a phone screen given with --size WIDTHxHEIGHT@SCALE");
+	}
+	if args.preset.is_none() {
+		return Ok((width, height, None));
+	}
+	let options = r_object::cost::CostOptions {
+		preset: args.preset.clone(),
+		mobile: scale.map(|dpi_scale| r_object::cost::prices::MobileScreen { dpi_scale, saved_quality: args.saved_quality }),
+		quality: args.quality,
+		..Default::default()
+	};
+	let preset = r_object::cost::agent::preset_of(&options, (width, height))?;
+	Ok((preset.width, preset.height, Some(preset)))
+}
+
 fn cost(mut args: CostArgs) -> Result<()> {
 	validate_cost_timeline_args(&args, None)?;
+	let (mut width, mut height, preset) = cost_screen(&args)?;
 	if let Some(studio) = &args.studio {
 		let bytes = r_object::studio::export::export(studio, &args.input, true)?;
 		let name: String = args.input.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
 		let path = output::state_dir().join("exports").join(format!("{name}.rbxm"));
 		output::write_atomic(&path, &bytes)?;
 		args.input = path.display().to_string();
-	}
-	let (mut width, mut height) = parse_size(&args.size)?;
-	let preset = args.preset.as_deref().and_then(|name| r_object::cost::prices::Preset::for_view(name, width, height));
-	if let Some(preset) = &preset {
-		(width, height) = (preset.width, preset.height);
 	}
 	// --check: Studio's viewport decides the shape of the views (what is in view)
 	#[cfg(windows)]
@@ -2057,6 +2079,11 @@ fn cost(mut args: CostArgs) -> Result<()> {
 		for view in &mut views {
 			let names = || cameras.keys().cloned().collect::<Vec<_>>().join(", ");
 			view.view.camera = cameras.get(&view.name).cloned().with_context(|| format!("--camera-from {}: it has no view {:?} (it has {})", dir.display(), view.name, names()))?;
+		}
+	}
+	if let Some(screen) = preset.as_ref().and_then(|preset| preset.mobile) {
+		for view in &mut views {
+			view.view.gui_scale = Some(screen.dpi_scale);
 		}
 	}
 	validate_cost_timeline_args(&args, Some(views.len()))?;
@@ -2170,6 +2197,7 @@ fn cost(mut args: CostArgs) -> Result<()> {
 			attribute: args.grid.is_none(),
 			pixels: !args.no_pixels,
 			preset: args.preset.clone(),
+			mobile: preset.and_then(|preset| preset.mobile),
 			pixel_scale: args.pixel_scale,
 			heat: args.heat,
 			edits: args.edits.as_ref().map(|file| -> Result<r_object::cost::edits::EditsFile> {
@@ -2754,6 +2782,30 @@ mod tests {
 			Command::Cost(args) => args,
 			_ => panic!("expected cost command"),
 		}
+	}
+
+	#[test]
+	fn mobile_launch_cli_resolves_the_phone_screen_only_with_an_explicit_scale() {
+		let resolve = |flags: &[&str]| cost_screen(&parse_cost(flags));
+		let (width, height, preset) = resolve(&["--preset", "phone", "--size", "960x540"]).unwrap();
+		assert_eq!((width, height, preset.unwrap().quality), (2532, 1170, 2));
+		for (size, saved, render, physical, gui) in [
+			("960x540@1.25", "3", "5", (960, 540), [768.0, 432.0]),
+			("1280x720@1.5", "0", "8", (1280, 720), [1280.0 / 1.5, 480.0]),
+			("1920x1080@2", "10", "15", (1920, 1080), [960.0, 540.0]),
+		] {
+			let (width, height, preset) = resolve(&["--preset", "phone", "--size", size, "--saved-quality", saved, "--quality", render]).unwrap();
+			let preset = preset.unwrap();
+			assert_eq!((width, height), physical);
+			assert_eq!(preset.gui_size(), gui);
+			assert_eq!(preset.mobile.unwrap().saved_quality, Some(saved.parse().unwrap()));
+			assert_eq!(preset.quality, render.parse::<u32>().unwrap());
+		}
+		assert!(resolve(&["--preset", "phone", "--size", "960x540@1.25", "--quality", "22"]).is_err());
+		assert!(resolve(&["--preset", "desktop", "--size", "960x540@1.25"]).is_err());
+		assert!(resolve(&["--size", "960x540@1.25"]).is_err());
+		assert!(resolve(&["--preset", "phone", "--size", "960x540@1.25", "--check"]).is_err());
+		assert!(resolve(&["--preset", "phone", "--saved-quality", "3", "--quality", "5"]).is_err());
 	}
 
 	#[test]

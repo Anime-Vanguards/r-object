@@ -105,7 +105,7 @@ pub struct Work {
 	/// The triangles of the ScreenGuis, BillboardGuis, SurfaceGuis, names and health bars but those that soften the edges of what is turned; `triangles` holds them all.
 	#[serde(default, skip_serializing_if = "is_zero")]
 	pub gui_triangles: f64,
-	/// What the draws of ScreenGuis cost by, apart from their number; counted for a desktop alone.
+	/// ScreenGui counts for desktop and explicit phone screens. Only desktop has separate prices for them.
 	#[serde(default, skip_serializing_if = "ScreenWork::is_empty")]
 	pub screen_draws: ScreenWork,
 	/// What a desktop's card draws it by, apart from `triangles`, `pixels`, `light_pixels` and `screen_pixels`; counted where the pixels are.
@@ -317,8 +317,10 @@ impl Work {
 	/// GPU wait share added only when the profile has GPU calibration (otherwise `gpu_ms` is `None`).
 	fn priced(mut self, units: f64, profile: &prices::Profile) -> Work {
 		self.gpu_units += units;
-		self.cpu_ms += (self.draws - self.screen_draws.draws) * profile.draw_ms
-			+ self.screen_draws.ms(&profile.screens)
+		// Phone screen draws still pay the generic draw price, even when reported in detail.
+		let separately_priced = if profile.desktop { self.screen_draws } else { ScreenWork::default() };
+		self.cpu_ms += (self.draws - separately_priced.draws) * profile.draw_ms
+			+ separately_priced.ms(&profile.screens)
 			+ self.triangles / 1000.0 * profile.kilo_triangle_ms
 			+ self.parts * profile.part_ms
 			+ self.frames * profile.frame_ms
@@ -333,7 +335,7 @@ impl Work {
 			+ self.beams * profile.beam_ms
 			+ self.screens * profile.screens.view_ms
 			+ self.guis * profile.gui_ms
-			+ (self.gui_triangles - self.screen_draws.triangles) * profile.gui_triangle_ms
+			+ (self.gui_triangles - separately_priced.triangles) * profile.gui_triangle_ms
 			+ self.viewports * profile.viewport_ms
 			+ self.names * profile.name_ms
 			+ self.movers * profile.mover_ms
@@ -1206,14 +1208,16 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 			let hard = triangles.saturating_sub(gui.soft.into()) as f64;
 			entry.gui_triangles += hard;
 			entry.viewports += f64::from(gui.viewports);
-			if preset.uses_desktop_pricing() && let Some(draw) = gui.screen {
-				if draw.kind == QuadKind::Letters {
-					entry.card.letters += draw.pixels;
-				} else {
-					entry.card.interface += draw.pixels;
-				}
-				if draw.gradients > 0 {
-					entry.card.interface_gradient += draw.pixels;
+			if (profile.desktop || preset.mobile.is_some()) && let Some(draw) = gui.screen {
+				if profile.desktop {
+					if draw.kind == QuadKind::Letters {
+						entry.card.letters += draw.pixels;
+					} else {
+						entry.card.interface += draw.pixels;
+					}
+					if draw.gradients > 0 {
+						entry.card.interface_gradient += draw.pixels;
+					}
 				}
 				entry.screen_draws = entry.screen_draws.with(&ScreenWork::of(draw, hard, gui.soft.into()), |a, b| a + b);
 			}
@@ -1260,6 +1264,8 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 		for away in scene.particles.iter().filter(|emitter| emitter.enabled).filter_map(|emitter| emitter.referent).filter(|id| !shown.contains(id)) {
 			work.entry(away).or_default().away_emitters += 1.0;
 		}
+	}
+	if profile.desktop || preset.mobile.is_some() {
 		for &gui in analysis.screen_areas.keys() {
 			work.entry(gui).or_default().screen_draws.guis += 1.0;
 		}
@@ -2296,6 +2302,17 @@ mod tests {
 		assert_eq!(work.by_instance[&plain].card.interface, 3_600.0);
 		assert_eq!(work.by_instance[&repeated].card.interface, 10_800.0);
 		assert_eq!(work.total.card.interface, work.by_instance[&turned].card.interface + 14_400.0);
+
+		// Detailed screen counts must leave the generic phone draws and triangles fully priced.
+		let mut phone = Preset::named("phone").unwrap();
+		let measure = |preset: &Preset| view(&scene, &analysis, &owners, &InstanceIds::new(&document), &cost, &camera, None, preset, &Quality::of_scale(5, None, true));
+		let legacy = measure(&phone);
+		phone.mobile = Some(prices::MobileScreen { dpi_scale: 1.25, saved_quality: Some(3) });
+		let mobile = measure(&phone);
+		assert!(legacy.total.screen_draws.is_empty());
+		assert_eq!(mobile.total.screen_draws, work.total.screen_draws);
+		assert_eq!(mobile.total.card.interface, 0.0);
+		assert_eq!(mobile.total.cpu_ms.to_bits(), legacy.total.cpu_ms.to_bits());
 	}
 
 	/// A wall takes the draws of what stands behind it, not the CPU time of its emitters, beams and groups of parts; and the copies of one batch are a

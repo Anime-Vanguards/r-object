@@ -363,6 +363,9 @@ pub struct CostOptions {
 	/// `phone` or `desktop` (cost::prices::Preset): the device the pixels are counted for.
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub preset: Option<String>,
+	/// An explicit phone screen, using the view's size instead of the preset's fixed size.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub mobile: Option<prices::MobileScreen>,
 	/// Pixels counted at this fraction of the preset's resolution each way (1: every pixel; the
 	/// preset's own when absent: a third for the phone, a half for the desktop).
 	#[serde(default, skip_serializing_if = "Option::is_none")]
@@ -396,7 +399,7 @@ impl CostOptions {
 		if let Some(bar) = self.client_quality {
 			crate::lod::client_to_engine_quality(bar)
 		} else {
-			self.quality.unwrap_or(21).clamp(1, 21)
+			self.quality.unwrap_or(if self.mobile.is_some() { prices::Preset::PHONE_QUALITY } else { 21 }).clamp(1, 21)
 		}
 	}
 }
@@ -3716,6 +3719,7 @@ pub fn run(
 				requests.push(crate::render::ViewRequest {
 					width: *width,
 					height: *height,
+					gui_scale: options.mobile.map(|screen| screen.dpi_scale),
 					camera: camera.spec(),
 					background: view.view.background,
 					msaa: 4,
@@ -4865,6 +4869,10 @@ mod tests {
 	}
 
 	fn shown_in_window(objects: Vec<InstanceBuilder>, size: (u32, u32)) -> (u64, u64) {
+		shown_with_options(objects, size, &CostOptions { preset: Some("desktop".into()), ..Default::default() })
+	}
+
+	fn shown_with_options(objects: Vec<InstanceBuilder>, size: (u32, u32), options: &CostOptions) -> (u64, u64) {
 		let mut model = ModelBuilder::new("World");
 		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
 		model.child(player_gui, InstanceBuilder::new("ScreenGui").with_children(objects));
@@ -4872,11 +4880,68 @@ mod tests {
 		let scene = crate::scene::extract::extract(&document);
 		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-		let options = CostOptions { preset: Some("desktop".into()), ..Default::default() };
-		let preset = agent::preset_of(&options, size).unwrap();
-		let analysis = Analysis::with_screen(&scene, &document, &assets, &options, &HashMap::new(), Some(preset.gui_size()));
+		let preset = agent::preset_of(options, size).unwrap();
+		let analysis = Analysis::with_screen(&scene, &document, &assets, options, &HashMap::new(), Some(preset.gui_size()));
 		let count = view(&analysis).passes.get(&Pass::Ui2d).copied().unwrap_or_default();
 		(count.draws, count.triangles)
+	}
+
+	#[test]
+	fn mobile_launch_keeps_the_legacy_screen_until_a_scale_is_given() {
+		let phone = CostOptions { preset: Some("phone".into()), ..Default::default() };
+		let preset = agent::preset_of(&phone, (960, 540)).unwrap();
+		assert_eq!(serde_json::to_value(&preset).unwrap(), serde_json::json!({
+			"name": "phone", "width": 2532, "height": 1170, "analysisScale": 3, "quality": 2, "phone": true
+		}));
+		assert_eq!(preset.gui_size(), [844.0, 390.0]);
+		assert_eq!(preset.analysis_size(), (844, 390));
+		assert_eq!(preset.gui_scale_at(390), None);
+		let desktop = CostOptions { preset: Some("desktop".into()), ..Default::default() };
+		let window = agent::preset_of(&desktop, (1280, 720)).unwrap();
+		assert_eq!(serde_json::to_value(&window).unwrap(), serde_json::json!({
+			"name": "desktop", "width": 1280, "height": 720, "analysisScale": 2, "quality": 21, "phone": false
+		}));
+		assert_eq!(window.gui_size(), [1280.0, 720.0]);
+		assert_eq!(window.gui_scale_at(360), None);
+	}
+
+	fn mobile_launch_options(saved: u32, render: u32, divisor: u32) -> CostOptions {
+		serde_json::from_value(serde_json::json!({
+			"preset": "phone", "mobile": { "dpiScale": 1.25, "savedQuality": saved },
+			"quality": render, "pixelScale": divisor
+		})).unwrap()
+	}
+
+	#[test]
+	fn mobile_launch_separates_sampling_from_the_screen_and_render_level() {
+		for (saved, render) in [(3, 5), (0, 8), (10, 15), (3, 12)] {
+			for divisor in [1, 2, 3, 4, 8] {
+				let options = mobile_launch_options(saved, render, divisor);
+				let preset = agent::preset_of(&options, (960, 540)).unwrap();
+				assert_eq!(preset.gui_size(), [768.0, 432.0]);
+				assert_eq!(preset.analysis_size(), (960 / divisor, 540 / divisor));
+				let height = preset.analysis_size().1;
+				assert!((height as f32 / preset.gui_scale_at(height).unwrap() - 432.0).abs() < 0.001);
+				assert_eq!(serde_json::to_value(&preset).unwrap()["mobile"]["savedQuality"], saved);
+				let quality = prices::Quality::of_scale(options.quality(), options.client_quality, preset.phone);
+				assert_eq!((preset.quality, quality.level, quality.max_rate), (render, render, 100.0));
+				assert!(!preset.uses_desktop_pricing());
+			}
+		}
+	}
+
+	#[test]
+	fn mobile_launch_clips_a_frame_visible_on_the_legacy_phone() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+		let frame = || InstanceBuilder::new("Frame")
+			.with_property("BorderSizePixel", 0i32)
+			.with_property("Position", UDim2::new(UDim::new(0.0, 800), UDim::new(0.0, 10)))
+			.with_property("Size", UDim2::new(UDim::new(0.0, 20), UDim::new(0.0, 20)));
+		let phone = CostOptions { preset: Some("phone".into()), ..Default::default() };
+		assert_eq!(shown_with_options(vec![frame()], (960, 540), &phone), (1, 2));
+		for divisor in [1, 3, 8] {
+			assert_eq!(shown_with_options(vec![frame()], (960, 540), &mobile_launch_options(3, 5, divisor)), (0, 0));
+		}
 	}
 
 	#[test]
