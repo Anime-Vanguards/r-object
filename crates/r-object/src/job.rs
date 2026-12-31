@@ -602,7 +602,8 @@ impl SceneCache {
 
 	/// Gives `scene` another place's MaterialService (`materials_from`) and Lighting (`lighting_from`),
 	/// returning their proven stamps (`None` if absent or if the file moved while being read).
-	pub(crate) fn lend(&self, scene: &mut Scene, materials_from: Option<&str>, lighting_from: Option<&str>) -> Result<(Option<FileStamp>, Option<FileStamp>)> {
+	#[doc(hidden)]
+	pub fn lend(&self, scene: &mut Scene, materials_from: Option<&str>, lighting_from: Option<&str>) -> Result<(Option<FileStamp>, Option<FileStamp>)> {
 		let mat_proven = if let Some(path) = materials_from {
 			let (place, proven) = self.place(Path::new(path))?;
 			scene.take_materials(&place.materials);

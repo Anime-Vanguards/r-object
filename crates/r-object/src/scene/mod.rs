@@ -252,6 +252,8 @@ impl Scene {
 	/// studio-public-api viewport-adornments/adornments.luau; a client's, parity-inbox-154 "frames").
 	pub fn in_viewport_frame(&mut self, lighting: environment::ViewportLighting) {
 		self.environment = Environment::viewport_frame(lighting);
+		// (a frame has its own CurrentCamera)
+		self.camera = None;
 		self.keep_parts_only();
 		// (Reflectance ends at 0 and 1 there: -1 shows as 0, and 1.5 and 2 as 1; Studio's edit view, studio-public-api
 		// viewport-reflections/sides.luau)

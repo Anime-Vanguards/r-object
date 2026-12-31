@@ -1126,6 +1126,143 @@
 		assert!(!resolved.changes_only_lighting(&document), "the light fades too");
 		let lighting_only = Playback { actions: playback.actions.clone(), tweens: vec![spec::tween("Lighting.Ambient=1,0,0").unwrap()], ..Default::default() };
 		assert!(lighting_only.touches_lighting() && lighting_only.resolve(&document).unwrap().changes_only_lighting(&document));
+		// (a part kept in the Lighting is drawn once it is put into the world, also in a post effect or a Folder, in it from the start or
+		// put into it, while the effect alone draws nothing)
+		document.dom.insert(lighting, rbx_dom_weak::InstanceBuilder::new("Part").with_name("Kept"));
+		let [glow, _] = ["Glow", "Plain"].map(|name| document.dom.insert(lighting, rbx_dom_weak::InstanceBuilder::new("BloomEffect").with_name(name)));
+		document.dom.insert(glow, rbx_dom_weak::InstanceBuilder::new("Part").with_name("Shade"));
+		let looks = document.dom.insert(lighting, rbx_dom_weak::InstanceBuilder::new("Folder").with_name("Looks"));
+		document.dom.insert(looks, rbx_dom_weak::InstanceBuilder::new("Sky").with_name("Sky"));
+		for (moves, only) in [
+			(vec!["Lighting.Kept=Hit@0.3"], false),
+			(vec!["Lighting.Glow=Hit@0.3"], false),
+			(vec!["Lighting.Plain=Hit@0.3"], true),
+			(vec!["Lighting.Kept=Lighting.Plain@0.2", "Lighting.Plain=Hit@0.3"], false),
+			(vec!["Lighting.Looks=Hit@0.3"], true),
+			(vec!["Lighting.Looks.Sky=Lighting@0.3"], true),
+			(vec!["Lighting.Kept=Lighting.Looks@0.2", "Lighting.Looks=Hit@0.3"], false),
+		] {
+			let playback = Playback { actions: moves.iter().map(|text| spec::parent(text).unwrap()).collect(), ..Default::default() };
+			assert_eq!(playback.resolve(&document).unwrap().changes_only_lighting(&document), only, "{moves:?}");
+			// (what it says by the whole walk: the parts drawn stay the file's)
+			let undo = state_at(&playback, &mut document, 0.4);
+			let parts = crate::scene::extract::extract(&document).parts.len();
+			undo.restore(&mut document);
+			assert_eq!(parts == crate::scene::extract::extract(&document).parts.len(), only, "{moves:?}");
+		}
+		// (a GUI is drawn from all it holds: an effect or a Folder that comes into one, or leaves it, changes it)
+		let hit = resolve(&document, "Hit").unwrap()[0];
+		let sign = document.dom.insert(hit, rbx_dom_weak::InstanceBuilder::new("SurfaceGui").with_name("Sign"));
+		let label = document.dom.insert(sign, rbx_dom_weak::InstanceBuilder::new("TextLabel").with_name("Label"));
+		let held = document.dom.insert(label, rbx_dom_weak::InstanceBuilder::new("Folder").with_name("Held"));
+		document.dom.insert(held, rbx_dom_weak::InstanceBuilder::new("BlurEffect").with_name("Blur"));
+		for (parent, only) in [
+			("Lighting.Looks=Lighting", true),
+			("Lighting.Looks=Hit.Sign", false),
+			("Lighting.Looks.Sky=Hit.Sign.Label", false),
+			("Hit.Sign.Label.Held=Lighting", false),
+			("Hit.Sign.Label.Held.Blur=Lighting", false),
+		] {
+			let playback = Playback { actions: vec![spec::parent(&format!("{parent}@0.3")).unwrap()], ..Default::default() };
+			assert_eq!(playback.resolve(&document).unwrap().changes_only_lighting(&document), only, "{parent}");
+		}
+	}
+
+	/// A playback that says it changes only the look leaves the rest of the scene as the file has it, at each moment: random moves of post effects,
+	/// Skies, Atmospheres and Folders between GUIs, their frames, a character, cameras, the Terrain, the Lighting and out of the world, and
+	/// effects that are switched off.
+	#[test]
+	fn a_playback_of_the_look_alone_leaves_the_rest_as_the_file_has_it() {
+		use crate::scene::extract;
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		// (each instance with the index of what holds it)
+		let instances: [(&str, Option<usize>, &str); 33] = [
+			("Workspace", None, "Workspace"),
+			("Workspace.Floor", Some(0), "Part"),
+			("Workspace.Floor.Sign", Some(1), "SurfaceGui"),
+			("Workspace.Floor.Sign.Label", Some(2), "TextLabel"),
+			("Workspace.Floor.Sign.Held", Some(2), "Folder"),
+			("Workspace.Floor.Sign.Held.Rays", Some(4), "SunRaysEffect"),
+			("Workspace.Floor.Tag", Some(1), "BillboardGui"),
+			("Workspace.Floor.Tag.Row", Some(6), "Frame"),
+			("Workspace.Rig", Some(0), "Model"),
+			("Workspace.Rig.Humanoid", Some(8), "Humanoid"),
+			("Workspace.Rig.Torso", Some(8), "Part"),
+			("Workspace.Rig.Mark", Some(8), "Highlight"),
+			("Workspace.Camera", Some(0), "Camera"),
+			("Workspace.Side", Some(0), "Camera"),
+			("Workspace.Terrain", Some(0), "Terrain"),
+			("Workspace.Terrain.Clouds", Some(14), "Clouds"),
+			("Workspace.Fx", Some(0), "Folder"),
+			("Workspace.Fx.Blur", Some(16), "BlurEffect"),
+			("Workspace.Fx.Deep", Some(16), "Folder"),
+			("Workspace.Fx.Deep.Glow", Some(18), "BloomEffect"),
+			("StarterGui", None, "StarterGui"),
+			("StarterGui.Screen", Some(20), "ScreenGui"),
+			("StarterGui.Screen.View", Some(21), "ViewportFrame"),
+			("StarterGui.Screen.View.Ball", Some(22), "Part"),
+			("StarterGui.Screen.View.Stars", Some(22), "Sky"),
+			("ReplicatedStorage", None, "ReplicatedStorage"),
+			("ReplicatedStorage.Haze", Some(25), "DepthOfFieldEffect"),
+			("ReplicatedStorage.Haze.Shade", Some(26), "Part"),
+			("Lighting", None, "Lighting"),
+			("Lighting.Sky", Some(28), "Sky"),
+			("Lighting.Air", Some(28), "Atmosphere"),
+			("Lighting.Look", Some(28), "Folder"),
+			("Lighting.Look.Tint", Some(31), "ColorCorrectionEffect"),
+		];
+		let mut place = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let mut made: Vec<Ref> = Vec::new();
+		for (path, holder, class) in instances {
+			let holder = holder.map_or(place.root_ref(), |index| made[index]);
+			made.push(place.insert(holder, InstanceBuilder::new(class).with_name(path.rsplit('.').next().unwrap())));
+		}
+		place.get_by_ref_mut(made[0]).unwrap().properties.insert("CurrentCamera".into(), Variant::Ref(made[12]));
+		place.get_by_ref_mut(made[3]).unwrap().properties.insert("BackgroundTransparency".into(), Variant::Float32(1.0));
+		let mut bytes = Vec::new();
+		rbx_binary::to_writer(&mut bytes, &place, place.root().children()).unwrap();
+		let mut document = crate::scene::load::read_bytes(&bytes).unwrap();
+		let file = extract::extract(&document);
+		assert_eq!((file.guis.len(), file.parts.len()), (3, 2), "the GUIs and the parts of the world");
+		let moved: Vec<usize> = (0..instances.len()).filter(|&index| matches!(instances[index].2, "Folder" | "Sky" | "Atmosphere") || instances[index].2.ends_with("Effect")).collect();
+		let mut state = 1u64;
+		let mut below = |count: usize| {
+			state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+			(state >> 33) as usize % count
+		};
+		let (mut alone, mut more) = (0, 0);
+		for case in 0..400 {
+			let mut parents = instances.map(|(_, parent, _)| parent);
+			let mut actions = Vec::new();
+			for at in 1..=1 + below(3) {
+				let index = moved[below(moved.len())];
+				let (target, _, class) = instances[index];
+				if class.ends_with("Effect") && below(3) == 0 {
+					actions.push(serde_json::json!({"at": at, "target": target, "set": {"Enabled": false}}));
+					continue;
+				}
+				let to = below(instances.len());
+				// (a playback refuses to put anything under what the file has in it, moved out by then or not)
+				let mut above = std::iter::successors(Some(to), |&index| parents[index]).chain(std::iter::successors(Some(to), |&index| instances[index].1));
+				let out = above.any(|holder| holder == index);
+				actions.push(serde_json::json!({"at": at, "target": target, "parent": if out { "" } else { instances[to].0 }}));
+				parents[index] = (!out).then_some(to);
+			}
+			let playback: Playback = serde_json::from_value(serde_json::json!({"actions": actions})).unwrap();
+			if !playback.resolve(&document).unwrap().changes_only_lighting(&document) {
+				more += 1;
+				continue;
+			}
+			alone += 1;
+			for time in [0.5, 1.5, 2.5, 3.5] {
+				let undo = state_at(&playback, &mut document, time);
+				let mut kept = file.clone();
+				kept.set_environment(extract::environment(&document).unwrap_or_default());
+				assert!(kept == extract::extract(&document), "case {case} at {time} s: {actions:?}");
+				undo.restore(&mut document);
+			}
+		}
+		assert!(alone > 80 && more > 80, "{alone} of the look alone, {more} of more");
 	}
 
 	/// `--disable ""` takes every effect out, not the look they play in: a post effect, Sky or Atmosphere

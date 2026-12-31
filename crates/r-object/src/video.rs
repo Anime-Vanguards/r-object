@@ -348,7 +348,8 @@ impl<'a> Builder<'a> {
 	/// [`Builder::scene_at`], a document and its resolved playback taken from `kept` and put back
 	/// there: a later moment of the same document resolves no target or event again
 	/// ([`scene::playback::Resolved::at`]).
-	fn scene_with<'s>(&'s self, time: f32, kept: Option<&Mutex<Vec<Kept<'s>>>>) -> Result<Scene> {
+	#[doc(hidden)]
+	pub fn scene_with<'s>(&'s self, time: f32, kept: Option<&Mutex<Vec<Kept<'s>>>>) -> Result<Scene> {
 		Ok(self.scene_checked(time, kept, scene_reuse(), true)?.0)
 	}
 
@@ -433,7 +434,9 @@ impl<'a> Builder<'a> {
 			// what is drawn stays as in the file: only the Lighting is read again
 			Some((_, base)) => {
 				let mut scene = base.clone();
-				if self.playback.touches_lighting() {
+				// (whatever the playback names: an effect can come into the active camera, or be in one of any name. Another place's
+				// Lighting that is not in the document stays as [`SceneCache::lend`] gave it to the base)
+				if self.lent || self.lend.1.is_none() {
 					scene.set_environment(scene::extract::environment(&document).unwrap_or_default());
 				}
 				scene
@@ -652,7 +655,8 @@ impl<T> Ahead<T> {
 /// A document a clip's producer drew a moment of, with the playback resolved against it (none: the
 /// builder's own document, for a playback that changes no property), and its roots no moment changes
 /// once extracted.
-struct Kept<'s> {
+#[doc(hidden)]
+pub struct Kept<'s> {
 	document: Option<Document>,
 	resolved: scene::playback::Resolved<'s>,
 	roots: Option<scene::extract::RootReuse>,

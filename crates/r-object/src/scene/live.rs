@@ -818,7 +818,7 @@ impl Live {
 			*documents_differed += 1;
 			eprintln!("live check: at {time:.5}: the kept document differs from the state resolved anew: {difference}");
 		}
-		// (checked, the whole walk: a RootReuse walks a stretch where the file has it, not where a parent action puts it)
+		// (checked, the whole walk)
 		let mut scene = if compare.is_some() { super::extract::extract(document) } else { super::extract::extract_reusing(document, &mut reuse.as_mut().expect("made above").2, &undo) };
 		// Extraction already draws a serialized snapshot. Only typed takes bring their voxels separately.
 		if scene.terrain.is_none() {

@@ -82,6 +82,47 @@
 		assert!(held >= 4, "only {held} moments kept the joints");
 	}
 
+	/// The same for a skinned part that a joint under another of the file's roots joins, there from the start (`joined`) or set by the clip,
+	/// with all of them drawn or that part alone.
+	#[test]
+	fn a_clips_moments_read_the_joints_of_other_roots() {
+		use crate::scene::playback::Playback;
+		for (joined, alone) in [(true, false), (false, false), (true, true), (false, true)] {
+			let mut model = ModelBuilder::new("Test");
+			let root = model.model;
+			let part = mesh_part(&mut model, root, Vec3::ZERO, true);
+			let [a, b] = [1.0, 2.0].map(|x| {
+				let rig = rig(&mut model, root, Vec3::new(x, 0.0, 0.0));
+				bone(&mut model, rig, "Shared", Vec3::ZERO);
+				rig
+			});
+			model.dom.get_by_ref_mut(b).unwrap().name = "RigB".into();
+			let joints = model.child(root, InstanceBuilder::new("Folder").with_name("Joints"));
+			let weld = model.child(joints, InstanceBuilder::new("Weld").with_name("Weld").with_property("Part0", Variant::Ref(a)));
+			if joined {
+				model.set(weld, "Part1", Variant::Ref(part));
+			}
+			let mut document = model.into_document();
+			document.roots = if alone { vec![part] } else { vec![part, a, b, joints] };
+			let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [
+				{"at": 1, "target": "Test.Joints.Weld", "set": {"Part1": "Test.Body"}},
+				{"at": 2, "target": "Test.Rig", "set": {"Position": [5, 0, 0]}},
+				{"at": 3, "target": "Test.Joints.Weld", "set": {"Part0": "Test.RigB"}},
+				{"at": 4, "target": "Test.Joints.Weld", "parent": ""},
+			]})).unwrap();
+			let mut reuse = None;
+			for (time, x) in [(0.5f32, joined.then_some(1.0f32)), (1.5, Some(1.0)), (2.5, Some(5.0)), (3.5, Some(2.0)), (4.5, None), (2.25, Some(5.0)), (0.25, joined.then_some(1.0))] {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				let reuse = reuse.get_or_insert_with(|| extract::RootReuse::new(&document, &resolved.touched()));
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let reused = extract::extract_reusing(&document, reuse, &undo);
+				assert_eq!(body_bones(&reused), x.map(|x| ("Shared".to_string(), Vec3::new(x, 0.0, 0.0))).into_iter().collect::<Vec<_>>(), "joined {joined}, alone {alone}, at {time} s");
+				assert!(reused == extract::extract(&document), "joined {joined}, alone {alone}, at {time} s");
+				undo.restore(&mut document);
+			}
+		}
+	}
+
 	/// A skinned part's face (super::face_controls) is its first FaceControls child's, whatever its name,
 	/// each value held in 0 to 1 (a client reads back 1 after JawDrop = 2); a second one, one under the
 	/// part's Model and one with every value 0 give none (a client: the neutral face). Files keep no

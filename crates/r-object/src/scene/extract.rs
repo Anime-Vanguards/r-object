@@ -134,9 +134,14 @@ struct Piece {
 	invisible_glass: Vec<(Ref, Part)>,
 	/// each with whether it is Enabled
 	highlights: Vec<(Ref, bool)>,
-	/// Whether the stretch was in a PlayerGui, for one with a world GUI that holds a ViewportFrame: what such a frame draws goes by
-	/// where the GUI is ([`super::guis::in_player_gui`]), and what is above the stretch may have moved since
-	in_player_gui: Option<bool>,
+	/// Where the stretch stood, when the moment moved what held it ([`Standing::place`])
+	place: Option<u64>,
+	/// The document's wind as the stretch was read, for one with something it blows on ([`super::particles::feels_wind`]): a Workspace a
+	/// playback sets it on needn't be above the stretch
+	wind: Option<Vec3>,
+	/// The place's materials as the stretch was read ([`RootReuse::materials`]), for one with a GUI that holds a ViewportFrame: such a
+	/// frame's world has its own copy of them
+	materials: Option<Arc<Materials>>,
 }
 
 /// A stretch of a walk ([`RootReuse`]): one instance alone (a touched root's or container's own step,
@@ -168,9 +173,6 @@ struct LeafPiece {
 
 struct FrameChanges {
 	units: FastMap<usize, Signature>,
-	/// A retargeted joint can connect stretches whose file references were entirely local.
-	/// Their poses now depend on changes outside their signatures.
-	joined_units: FastSet<usize>,
 	leaves: FastMap<Ref, Signature>,
 	/// Containers whose Name or Parent changed this frame (invalidates cached ancestor paths).
 	dirty_ancestors: FastSet<Ref>,
@@ -182,6 +184,78 @@ struct FrameChanges {
 	non_leaf: FastSet<Ref>,
 	/// Whether the moment joins the parts the base document joins ([`super::bones::Joints::hold`])
 	joints_hold: bool,
+	/// Kept stretches that read an instance another one draws at this moment, by a reference the moment sets too (the file's index knows only
+	/// the first ends of a joint): walked anew, and that walk not kept.
+	apart: FastSet<usize>,
+}
+
+/// A stretch of the walk of a moment that moved instances, where it stands then ([`RootReuse::standing`]).
+struct Standing {
+	/// Its index in [`Stretches::units`]; none for what the moment moved out of a stretch, or from where no walk goes
+	/// (a place's ReplicatedStorage), to under an instance walked alone
+	index: Option<usize>,
+	unit: Unit,
+	/// Whether its entries can be kept: no character's limb now, and nothing in [`FrameChanges::apart`].
+	keeps: bool,
+	/// Where it stands ([`Places`]), when what holds it or something above that moved; without one what holds it is as the file has it
+	place: Option<u64>,
+}
+
+/// The places that what moved holds stretches in, a number each: a stretch's entries' paths go by the names above it, and whether a GUI in it
+/// is drawn by what the instances above it are. (A PlayerGui can leave a path to a Folder or a StarterGui of its name.) A place is its holder's
+/// name in the place that is in, so however deep it is, it holds and compares one level. The same number is always the same instances with
+/// the same names; a place that comes back after another may get a new one.
+#[derive(Clone, Default)]
+struct Places {
+	/// Each holder's place as it last was
+	last: FastMap<Ref, Level>,
+	/// How many numbers are given
+	given: u64,
+}
+
+#[derive(Clone)]
+struct Level {
+	parent: Ref,
+	/// The parent's own place, none for one that is as the file has it
+	above: Option<u64>,
+	name: String,
+	place: u64,
+}
+
+impl Places {
+	/// The place that `holder` holds, itself in the place `above`; none while neither it nor anything above it moved.
+	fn under(&mut self, changes: &FrameChanges, holder: &rbx_dom_weak::Instance, above: Option<u64>) -> Option<u64> {
+		if above.is_none() && !changes.dirty_ancestors.contains(&holder.referent()) {
+			return None;
+		}
+		if let Some(last) = self.last.get(&holder.referent())
+			&& (last.parent, last.above) == (holder.parent(), above)
+			&& last.name == holder.name
+		{
+			return Some(last.place);
+		}
+		self.given += 1;
+		self.last.insert(holder.referent(), Level { parent: holder.parent(), above, name: holder.name.clone(), place: self.given });
+		Some(self.given)
+	}
+
+	/// [`Self::under`] of `holder` and what is above it, each instance looked at once a moment (`known`).
+	fn held_by(&mut self, document: &Document, changes: &FrameChanges, holder: Ref, known: &mut FastMap<Ref, Option<u64>>) -> Option<u64> {
+		let (mut path, mut current, mut place) = (Vec::new(), holder, None);
+		while let Some(instance) = document.dom.get_by_ref(current) {
+			if let Some(&found) = known.get(&current) {
+				place = found;
+				break;
+			}
+			path.push(instance);
+			current = instance.parent();
+		}
+		for instance in path.into_iter().rev() {
+			place = self.under(changes, instance, place);
+			known.insert(instance.referent(), place);
+		}
+		place
+	}
 }
 
 /// What a switch that reuses work between frames is set to ([`scene_reuse`], and a clip's frames, video.rs).
@@ -215,6 +289,9 @@ pub struct RootReuse {
 	pieces: Vec<Option<(Signature, Piece)>>,
 	/// Eligible self-contained leaf `BasePart`s inside dirty subtrees, cached by `(parent, sig)`.
 	leaf_parts: FastMap<Ref, Option<(Ref, Signature, LeafPiece)>>,
+	/// The MaterialService's materials at the last moment, the same `Arc` for as long as they stay the same
+	materials: Arc<Materials>,
+	places: Places,
 }
 
 /// What of a [`RootReuse`] no moment changes
@@ -226,6 +303,13 @@ struct Stretches {
 	leaf_of: FastMap<Ref, Ref>,
 	/// Parents that hold a `Humanoid` child in the base document (parts under them are limbs).
 	humanoid_parents: FastSet<Ref>,
+	/// Each of `units` by its instance
+	unit_at: FastMap<Ref, usize>,
+	/// The references of the base document (what names, what it names, whether it is a joint's) whose ends have other touched instances
+	/// nearest above them, by those two: what is moved, one of them or something above it, can part them.
+	parting: FastMap<Ref, Vec<(Ref, Ref, bool)>>,
+	/// The touched instances under each touched one, next below it, that have any of `parting` at or under them
+	parting_under: FastMap<Ref, Vec<Ref>>,
 	/// The base document's joints, for the skinned parts of moments that change none
 	joints: super::bones::Joints,
 	/// Joints in document order, including ones whose first endpoint arrives during playback.
@@ -236,11 +320,13 @@ impl RootReuse {
 	/// Keep self-contained roots unless a playback touches an ancestor (`touched`: `Resolved::touched`).
 	/// Inside a touched root or a folder with external references, keep self-contained Models
 	/// and parts (except character limbs, which read their model's Humanoid, clothing and body
-	/// colours). A kept stretch is walked again only at a moment whose state changes something in
-	/// it otherwise than at its last walk ([`Signature`]): a cutscene's map, its grass and its parts at
-	/// rest are walked once, its animated pieces every frame. A walk through one reads only its own
-	/// instances (and the document's names and services, which a clip's playback changes alike for
-	/// every root, or reads per frame).
+	/// colours). A self-contained root that is such a limb, an accessory or the Humanoid, or that goes by the pivot
+	/// or the parts of a model the playback can move ([`placed_from_elsewhere`]), is walked in every frame too. A kept stretch is walked again only at
+	/// a moment whose state changes something in it otherwise than at its last walk ([`Signature`]): a
+	/// cutscene's map, its grass and its parts at rest are walked once, its animated pieces every frame.
+	/// A walk through one reads its own instances, and of what is outside them what its [`Piece`] says it was read with: what held it, its
+	/// wind and its ViewportFrames' materials. At a moment that moved instances the stretches are walked where they stand then
+	/// ([`RootReuse::standing`]).
 	pub fn new(document: &Document, touched: &[Ref]) -> Self {
 		let touched_set: FastSet<Ref> = touched.iter().copied().collect();
 		// every touched instance and its ancestors: what a moment changes something at or under
@@ -251,23 +337,50 @@ impl RootReuse {
 				current = document.dom.get_by_ref(current).map(|instance| instance.parent()).unwrap_or_else(Ref::none);
 			}
 		}
-		// A joint can be under an undrawn Camera even when none of the drawn roots is
-		// touched. Index incoming references and Humanoid parents once before splitting.
+		// Index incoming references and Humanoid parents once before splitting, also where nothing
+		// that is drawn moves: a joint can be under an undrawn Camera.
 		let mut named_by: FastMap<Ref, Vec<Ref>> = Default::default();
 		let mut humanoid_parents: FastSet<Ref> = Default::default();
 		let any_dirty_root = document.roots.iter().any(|root| dirty.contains(root));
+		let mut parting: FastMap<Ref, Vec<(Ref, Ref, bool)>> = Default::default();
+		let mut parting_under: FastMap<Ref, Vec<Ref>> = Default::default();
+		// the nearest touched instance at or above each that has one (a parent comes before its children here)
+		let mut under: FastMap<Ref, Ref> = Default::default();
 		for instance in document.dom.descendants() {
+			let referent = instance.referent();
 			if instance.class == "Humanoid" {
 				humanoid_parents.insert(instance.parent());
 			}
+			if let Some(nearest) = if touched_set.contains(&referent) { Some(referent) } else { under.get(&instance.parent()).copied() } {
+				under.insert(referent, nearest);
+			}
 			for value in instance.properties.values() {
 				if let Variant::Ref(target) = value && target.is_some() {
-					named_by.entry(*target).or_default().push(instance.referent());
+					named_by.entry(*target).or_default().push(referent);
 				}
+			}
+		}
+		for (&target, sources) in &named_by {
+			for &source in sources.iter().filter(|&&source| under.get(&source) != under.get(&target)) {
+				let joint = document.dom.get_by_ref(source).is_some_and(super::bones::is_joint);
+				for &touched in [source, target].iter().filter_map(|end| under.get(end)) {
+					parting.entry(touched).or_default().push((source, target, joint));
+				}
+			}
+		}
+		let mut linked: FastSet<Ref> = Default::default();
+		for &touched in parting.keys() {
+			let mut below = touched;
+			while linked.insert(below)
+				&& let Some(&above) = document.dom.get_by_ref(below).and_then(|instance| under.get(&instance.parent()))
+			{
+				parting_under.entry(above).or_default().push(below);
+				below = above;
 			}
 		}
 		let mut units = Vec::new();
 		let mut any_above = false;
+		let mut placed: FastMap<Ref, Placed> = Default::default();
 		for &root in &document.roots {
 			// a touched instance above the root (a Workspace's property): walked every time
 			let mut above = false;
@@ -278,16 +391,22 @@ impl RootReuse {
 			}
 			any_above |= above;
 			let touched_root = dirty.contains(&root);
-			let kept = !above && !touched_root && self_contained(document, root, &named_by);
+			// (a Humanoid's name is over the Head beside it)
+			let beside = || document.dom.get_by_ref(root).is_some_and(|instance| humanoid_parents.contains(&instance.parent()) && ["BasePart", "Accoutrement", "Humanoid"].iter().any(|class| props::is_a(instance, class)));
+			let contained = !above && !touched_root && self_contained(document, root, &named_by);
+			let kept = contained && !beside() && !placed_from_elsewhere(document, root, &touched_set, &dirty, &mut placed);
 			// A single joined part need not cost the other Models in its folder their cached pieces.
-			if touched_root || (!above && !kept && document.dom.get_by_ref(root).is_some_and(|instance| instance.class == "Folder")) {
+			if touched_root || (!above && !contained && document.dom.get_by_ref(root).is_some_and(|instance| instance.class == "Folder")) {
 				expand(document, root, &dirty, &named_by, &humanoid_parents, above, &mut units);
 			} else {
 				units.push(Unit::Tree { root, kept });
 			}
 		}
 		let mut unit_of: FastMap<Ref, usize> = Default::default();
+		let mut unit_at: FastMap<Ref, usize> = Default::default();
 		for (index, unit) in units.iter().enumerate() {
+			let (Unit::One(at) | Unit::Tree { root: at, .. }) = *unit;
+			unit_at.insert(at, index);
 			if let Unit::Tree { root, kept: true } = *unit {
 				unit_of.extend(walk_all(document, root).into_iter().map(|referent| (referent, index)));
 			}
@@ -315,7 +434,7 @@ impl RootReuse {
 		}
 		let pieces = vec![None; units.len()];
 		let (joints, joint_order) = r_object_scene::scene::extract::clip_joints(document);
-		Self { stretches: Arc::new(Stretches { units, unit_of, leaf_of, humanoid_parents, joints, joint_order }), pieces, leaf_parts }
+		Self { stretches: Arc::new(Stretches { units, unit_of, leaf_of, humanoid_parents, unit_at, parting, parting_under, joints, joint_order }), pieces, leaf_parts, materials: Arc::default(), places: Places::default() }
 	}
 
 	/// The base document's joints ([`super::bones::Joints`]).
@@ -324,38 +443,37 @@ impl RootReuse {
 		&self.stretches.joints
 	}
 
-	/// What `undo`'s moment changed in each kept stretch and leaf part. A changed parent counts in
-	/// the stretches of the instance, of its old parent and of its new one.
+	/// What `undo`'s moment changed in each kept stretch and leaf part: in the one that draws the instance at that
+	/// moment ([`RootReuse::drawn`]). A changed parent counts in the instance's own stretch and in those that draw its
+	/// old parent and its new one.
 	fn changes(&self, document: &Document, undo: &super::playback::Undo) -> FrameChanges {
 		let mut out = FrameChanges {
 			units: Default::default(),
-			joined_units: Default::default(),
 			leaves: Default::default(),
 			dirty_ancestors: Default::default(),
 			extra_humanoid_parents: Default::default(),
 			non_leaf: Default::default(),
 			reparented: false,
 			joints_hold: self.stretches.joints.hold(undo.changes()),
+			apart: Default::default(),
 		};
 		let mut characters = Characters::default();
+		let mut known: FastMap<Ref, Option<usize>> = Default::default();
+		let (mut asked, mut stack): (FastSet<Ref>, Vec<Ref>) = Default::default();
+		out.reparented = undo.changes().any(|change| matches!(change, super::playback::Change::Parent(..)));
 		for change in undo.changes() {
 			match change {
 				super::playback::Change::Property(referent, name) => {
-					// The file's incoming-reference index knows the original endpoints only.
-					// While retargeted, neither endpoint may reuse or replace its file pose.
-					if !out.joints_hold && matches!(name.as_str(), "Part0" | "Part1")
-						&& let Some(joint) = document.dom.get_by_ref(referent)
-						&& (props::is_a(joint, "JointInstance") || joint.class == "WeldConstraint")
-					{
-						for endpoint in ["Part0", "Part1"].into_iter().filter_map(|key| props::reference(joint, key)) {
-							if let Some(&unit) = self.stretches.unit_of.get(&endpoint) {
-								out.joined_units.insert(unit);
-							}
-						}
+					let value = document.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name));
+					if let Some(unit) = self.drawn(document, referent, out.reparented, &mut known).filter(|&unit| self.is_kept(unit)) {
+						out.units.entry(unit).or_default().push((referent, name, value.cloned()));
 					}
-					if let Some(&unit) = self.stretches.unit_of.get(&referent) {
-						let value = document.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name).cloned());
-						out.units.entry(unit).or_default().push((referent, name, value));
+					// (what it names may be in another stretch, and move with that)
+					if let Some(&rbx_dom_weak::types::Variant::Ref(target)) = value
+						&& target.is_some()
+					{
+						let joint = document.dom.get_by_ref(referent).is_some_and(super::bones::is_joint);
+						self.part(document, (referent, target, joint), out.reparented, &mut known, &mut out.apart);
 					}
 					if let Some(&leaf) = self.stretches.leaf_of.get(&referent)
 						&& document.dom.get_by_ref(leaf).is_some_and(|instance| instance.parent().is_some())
@@ -368,33 +486,37 @@ impl RootReuse {
 							out.non_leaf.insert(leaf);
 						}
 					}
-					if name == "Name" && !self.leaf_parts.contains_key(&referent) {
+					if name == "Name" {
 						out.dirty_ancestors.insert(referent);
 					}
 				}
 				super::playback::Change::Parent(referent, old) => {
-					out.reparented = true;
 					let new = document.dom.get_by_ref(referent).map(|instance| instance.parent()).unwrap_or_else(Ref::none);
-					if self.stretches.unit_of.contains_key(&referent) || self.stretches.unit_of.contains_key(&old) || self.stretches.unit_of.contains_key(&new) {
-						let entry = (referent, rbx_dom_weak::ustr("\0Parent"), Some(rbx_dom_weak::types::Variant::Ref(new)));
-						let mut units: [Option<usize>; 3] = [self.stretches.unit_of.get(&referent).copied(), self.stretches.unit_of.get(&old).copied(), self.stretches.unit_of.get(&new).copied()];
-						if units[1] == units[0] {
-							units[1] = None;
-						}
-						if units[2] == units[0] || units[2] == units[1] {
-							units[2] = None;
-						}
-						for unit in units.into_iter().flatten() {
-							out.units.entry(unit).or_default().push(entry.clone());
+					let own = self.stretches.unit_of.get(&referent).copied();
+					let mut within = [own, self.drawn(document, old, true, &mut known), self.drawn(document, new, true, &mut known)].map(|unit| unit.filter(|&unit| self.is_kept(unit)));
+					for at in 1..within.len() {
+						if within[..at].contains(&within[at]) {
+							within[at] = None;
 						}
 					}
-					let is_leaf_root = self.leaf_parts.contains_key(&referent);
-					if !is_leaf_root {
-						out.dirty_ancestors.insert(referent);
-						if document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Humanoid") {
-							out.extra_humanoid_parents.insert(old);
-							out.extra_humanoid_parents.insert(new);
+					for unit in within.into_iter().flatten() {
+						out.units.entry(unit).or_default().push((referent, rbx_dom_weak::ustr("\0Parent"), Some(rbx_dom_weak::types::Variant::Ref(new))));
+					}
+					// (each reference under what moved once a moment, however many instances above it moved too)
+					stack.extend((!self.stretches.parting.is_empty()).then_some(referent));
+					while let Some(at) = stack.pop() {
+						if asked.insert(at) {
+							for &reference in self.stretches.parting.get(&at).into_iter().flatten() {
+								self.part(document, reference, true, &mut known, &mut out.apart);
+							}
+							stack.extend(self.stretches.parting_under.get(&at).into_iter().flatten());
 						}
+					}
+					// (a leaf part too: another part may be in it now)
+					out.dirty_ancestors.insert(referent);
+					if document.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Humanoid") {
+						out.extra_humanoid_parents.insert(old);
+						out.extra_humanoid_parents.insert(new);
 					}
 					// Everything under a Model is in a character or not with its Humanoid ([`Part::in_character`]), and what moves
 					// into or out of a character's Model, in a Folder say, is then too: the stretches there are other ones.
@@ -436,10 +558,124 @@ impl RootReuse {
 		out
 	}
 
+	/// The stretch that draws `referent`, a whole subtree's: the file's and, at a moment that moved instances (`moved`), the
+	/// outermost of those at or above it now, whose walk goes through the others too. `known`: this by the instance.
+	fn drawn(&self, document: &Document, referent: Ref, moved: bool, known: &mut FastMap<Ref, Option<usize>>) -> Option<usize> {
+		if !moved {
+			return self.stretches.unit_of.get(&referent).copied();
+		}
+		let (mut path, mut current, mut drawn) = (Vec::new(), referent, None);
+		while let Some(instance) = document.dom.get_by_ref(current) {
+			if let Some(&found) = known.get(&current) {
+				drawn = found;
+				break;
+			}
+			path.push(current);
+			current = instance.parent();
+		}
+		for &at in path.iter().rev() {
+			drawn = drawn.or_else(|| self.stretches.unit_at.get(&at).copied().filter(|&unit| matches!(self.stretches.units[unit], Unit::Tree { .. })));
+			known.insert(at, drawn);
+		}
+		drawn
+	}
+
+	fn is_kept(&self, unit: usize) -> bool {
+		matches!(self.stretches.units[unit], Unit::Tree { kept: true, .. })
+	}
+
+	/// Adds to `apart` the kept stretches that a reference's other end isn't drawn by: what names reads what it names, and the parts a joint
+	/// joins read each other ([`Skeletons`]).
+	fn part(&self, document: &Document, (names, named, joint): (Ref, Ref, bool), moved: bool, known: &mut FastMap<Ref, Option<usize>>, apart: &mut FastSet<usize>) {
+		let (reads, read) = (self.drawn(document, names, moved, known), self.drawn(document, named, moved, known));
+		if reads != read {
+			apart.extend([reads, read.filter(|_| joint)].into_iter().flatten().filter(|&unit| self.is_kept(unit)));
+		}
+	}
+
+	/// The walk of a moment that moved instances, cut where the file's is: the stretches where they stand at that moment, in
+	/// the whole walk's order, those out of the world and those another one walks through left out, and what the
+	/// moment moved out of a stretch, or into the world, as stretches of their own.
+	fn standing(&mut self, document: &Document, changes: &FrameChanges) -> Vec<Standing> {
+		let Self { stretches, places, .. } = self;
+		let mut found = Vec::with_capacity(stretches.units.len());
+		// each with what its parent is: whether it holds a Humanoid, and the place it holds
+		#[derive(Clone, Copy)]
+		struct Holder {
+			humanoid: bool,
+			place: Option<u64>,
+		}
+		let mut stack: Vec<(Ref, Holder)> = Vec::new();
+		// (a place's roots are mostly children of one)
+		let (mut holders, mut known): (FastMap<Ref, Holder>, FastMap<Ref, Option<u64>>) = Default::default();
+		for root in document.held_roots().into_iter().rev() {
+			let parent = document.dom.get_by_ref(root).map_or_else(Ref::none, |instance| instance.parent());
+			let holder = *holders.entry(parent).or_insert_with(|| Holder { humanoid: holds_humanoid(document, parent), place: places.held_by(document, changes, parent, &mut known) });
+			stack.push((root, holder));
+		}
+		while let Some((referent, holder)) = stack.pop() {
+			let Some(instance) = document.dom.get_by_ref(referent) else {
+				continue;
+			};
+			let index = stretches.unit_at.get(&referent).copied();
+			let unit = index.map_or(Unit::Tree { root: referent, kept: false }, |index| stretches.units[index]);
+			if let Unit::One(_) = unit {
+				let own = Holder { humanoid: holds_humanoid(document, referent), place: places.under(changes, instance, holder.place) };
+				stack.extend(instance.children().iter().rev().map(|&child| (child, own)));
+			}
+			found.push(Standing { index, unit, keeps: !holder.humanoid && index.is_some_and(|index| !changes.apart.contains(&index)), place: holder.place });
+		}
+		found
+	}
+
 	/// How many stretches of the walk are kept.
 	pub fn count(&self) -> usize {
 		self.stretches.units.iter().filter(|unit| matches!(unit, Unit::Tree { kept: true, .. })).count()
 	}
+}
+
+/// Whether `parent` holds a Humanoid: a part in it is a character's limb.
+fn holds_humanoid(document: &Document, parent: Ref) -> bool {
+	document.dom.get_by_ref(parent).is_some_and(|parent| parent.children().iter().any(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "Humanoid")))
+}
+
+/// What of a model above a root ([`placed_from_elsewhere`]) the touched instances can change.
+#[derive(Clone, Copy)]
+struct Placed {
+	/// Its pivot ([`super::beams::model_pivot`])
+	pivot: bool,
+	/// That or its parts: a BillboardGui in it is over their box, a ForceField round its torso
+	parts: bool,
+}
+
+/// Whether what `root` draws goes by a model above it that something touched can move without being above the root itself (`placed`: by
+/// the model): an attachment outside any part is where the nearest model's pivot has it, and that is its PrimaryPart's, or without one
+/// and without a pivot of its own its parts' ([`super::beams::parent_frame`]).
+fn placed_from_elsewhere(document: &Document, root: Ref, touched: &FastSet<Ref>, dirty: &FastSet<Ref>, placed: &mut FastMap<Ref, Placed>) -> bool {
+	let Some(instance) = document.dom.get_by_ref(root) else {
+		return false;
+	};
+	let mut current = instance;
+	while !props::is_a(current, "BasePart") && !props::is_a(current, "Model") {
+		let Some(holder) = document.dom.get_by_ref(current.parent()) else {
+			return false;
+		};
+		current = holder;
+	}
+	if current.referent() == root || !props::is_a(current, "Model") {
+		return false;
+	}
+	let model = current.referent();
+	let of = *placed.entry(model).or_insert_with(|| {
+		let primary = props::reference(current, "PrimaryPart").filter(|&part| super::beams::primary_part(document, part).is_some());
+		let pivot = !props::is_a(current, "WorldRoot") && match primary {
+			// (what moves something moves what is under it)
+			Some(part) => std::iter::successors(document.dom.get_by_ref(part), |instance| document.dom.get_by_ref(instance.parent())).any(|instance| touched.contains(&instance.referent())),
+			None => dirty.contains(&model) && props::cframe(current, "WorldPivotData").is_none(),
+		};
+		Placed { pivot, parts: pivot || dirty.contains(&model) }
+	});
+	if matches!(instance.class.as_str(), "BillboardGui" | "ForceField") { of.parts } else { of.pivot }
 }
 
 /// Returns all referents at and under `root` if `root` is a self-contained leaf `BasePart` whose
@@ -601,15 +837,25 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 		Some((reuse, changes)) => (Some(reuse), Some(changes)),
 		None => (None, None),
 	};
+	// (a stretch is where the file has it, until the moment moves something)
+	let standing: Option<Vec<Standing>> = match (&mut reuse, &changes) {
+		(Some(reuse), Some(changes)) if changes.reparented => Some(reuse.standing(document, changes)),
+		_ => None,
+	};
 	let unchanged: Signature = Vec::new();
 	let signature_of = |index: usize| changes.as_ref().and_then(|c| c.units.get(&index)).unwrap_or(&unchanged);
-	let joined_elsewhere = |index: usize| changes.as_ref().is_some_and(|c| c.joined_units.contains(&index));
 	let mut scene = Scene { environment: environment(document).unwrap_or_default(), setting: document.setting.as_deref().map(super::load::path_segment), play: document.play, ..Default::default() };
 	scene.folder = document.relative_to.clone();
 	scene.materials = match document.material_service.and_then(|service| document.dom.get_by_ref(service)) {
 		Some(service) => read_material_service(document, service),
 		None => without_material_service(document),
 	};
+	let materials = reuse.as_mut().map(|reuse| {
+		if *reuse.materials != scene.materials {
+			reuse.materials = Arc::new(scene.materials.clone());
+		}
+		reuse.materials.clone()
+	});
 	// A new endpoint changes connections but only a reparent can change joint order.
 	let mut own = match (&reuse, &changes) {
 		(Some(reuse), Some(changes)) if changes.joints_hold => Skeletons::with_joints(&reuse.stretches.joints),
@@ -631,49 +877,25 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	// (glass-quirks: balls at Transparency 1, 1.5 and 3 with disabled Highlights; none without one in
 	// glass-transparent; an effect's rings are eight such spheres)
 	let mut invisible_glass: FastMap<Ref, Part> = Default::default();
-	let fallback_units: Vec<Unit>;
-	let unit_count = match reuse.as_ref() {
-		Some(reuse) => {
-			fallback_units = Vec::new();
-			reuse.stretches.units.len()
-		}
-		None => {
-			fallback_units = roots.iter().map(|&root| Unit::Tree { root, kept: false }).collect();
-			fallback_units.len()
-		}
-	};
-	// (each unit, and whether its kept piece stands: read in place below, not copied first)
-	let mut plan: Vec<(usize, bool)> = Vec::with_capacity(unit_count);
-	let mut order = Vec::new();
-	let mut spans: Vec<(usize, usize, std::ops::Range<usize>)> = Vec::new();
+	let fallback_units: Vec<Unit> = if reuse.is_some() { Vec::new() } else { roots.iter().map(|&root| Unit::Tree { root, kept: false }).collect() };
 	let units: &[Unit] = reuse.as_deref().map_or(&fallback_units, |reuse| &reuse.stretches.units);
-	// (a stretch is where the file has it: once the moment reparents anything, one now out of the world is left
-	// out, and one that a whole stretch above it now walks through)
-	let moved: Option<(FastSet<Ref>, FastSet<Ref>)> = changes.as_ref().is_some_and(|changes| changes.reparented).then(|| {
-		let trees = units.iter().filter_map(|unit| match *unit {
-			Unit::Tree { root, .. } => Some(root),
-			Unit::One(_) => None,
-		});
-		(document.roots.iter().copied().collect(), trees.collect())
-	});
-	let placed = |unit: Unit| match unit {
-		Unit::Tree { root, .. } => document.dom.get_by_ref(root).map(|root| super::guis::in_player_gui(document, root)),
-		Unit::One(_) => None,
-	};
-	for (index, &unit) in units.iter().enumerate() {
-		if let Some((roots, trees)) = &moved
-			&& let Unit::One(referent) | Unit::Tree { root: referent, .. } = unit
-			&& !stands(document, referent, roots, trees)
-		{
-			continue;
-		}
+	let count = standing.as_ref().map_or(units.len(), Vec::len);
+	// (each stretch, with whether its kept piece stands, read in place below, not copied first, and whether its new walk is kept)
+	let mut plan: Vec<(Option<usize>, bool, bool)> = Vec::with_capacity(count);
+	let mut order = Vec::new();
+	let mut spans: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
+	let wind = std::cell::LazyCell::new(|| super::particles::global_wind(document));
+	for step in 0..count {
+		let (index, unit, keeps, place) = match &standing {
+			Some(standing) => (standing[step].index, standing[step].unit, standing[step].keeps, standing[step].place),
+			None => (Some(step), units[step], changes.as_ref().is_some_and(|changes| !changes.apart.contains(&step)), None),
+		};
 		// a kept stretch's entries as its last walk left them, while the moment changes in it what that
 		// walk's did
-		let kept = reuse
-			.as_ref()
-			.and_then(|reuse| reuse.pieces.get(index))
-			.and_then(Option::as_ref)
-			.is_some_and(|(signature, piece)| !joined_elsewhere(index) && signature == signature_of(index) && (piece.in_player_gui.is_none() || piece.in_player_gui == placed(unit)));
+		let kept = index
+			.filter(|_| keeps)
+			.and_then(|index| Some((index, reuse.as_ref()?.pieces.get(index)?.as_ref()?)))
+			.is_some_and(|(index, (signature, piece))| signature == signature_of(index) && piece.place == place && piece.wind.is_none_or(|read| read == *wind) && piece.materials.as_ref().is_none_or(|read| materials.as_ref().is_some_and(|now| Arc::ptr_eq(read, now))));
 		if !kept {
 			let start = order.len();
 			match unit {
@@ -685,9 +907,9 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 				}
 				Unit::Tree { root, .. } => order.extend(walk_order(document, root, 0).map(|(referent, _)| referent)),
 			}
-			spans.push((index, plan.len(), start..order.len()));
+			spans.push((step, start..order.len()));
 		}
-		plan.push((index, kept));
+		plan.push((index, kept, keeps && matches!(unit, Unit::Tree { kept: true, .. })));
 	}
 	// the emitters' reads, most of a walk through an effect, on every core ahead of it
 	let read = |&referent: &Ref| {
@@ -709,10 +931,10 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 	let mut kept_indices: Vec<(Ref, usize)> = Vec::new();
 	// Cache ancestor cleanliness per parent container so thousands of sibling grass parts check once.
 	let mut clean_parents: FastMap<Ref, bool> = Default::default();
-	for (step, (index, kept)) in plan.into_iter().enumerate() {
+	for (step, (index, kept, keep)) in plan.into_iter().enumerate() {
 		// a root's entries as its first walk left them (each piece's lists copied straight in: the
 		// parts are shared, `Arc`s)
-		if kept && let Some((_, piece)) = reuse.as_deref().and_then(|reuse| reuse.pieces[index].as_ref()) {
+		if kept && let Some((_, piece)) = index.and_then(|index| reuse.as_deref()?.pieces[index].as_ref()) {
 			let base = scene.parts.len();
 			kept_indices.extend(piece.part_indices.iter().map(|&(referent, at)| (referent, base + at)));
 			invisible_glass.extend(piece.invisible_glass.iter().cloned());
@@ -728,15 +950,10 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			scene.warnings.extend_from_slice(&piece.warnings);
 			continue;
 		}
-		let Some((_, _, range)) = spans.next_if(|span| span.1 == step) else {
+		let Some((_, range)) = spans.next_if(|span| span.0 == step) else {
 			continue;
 		};
 		// what a kept stretch's walk adds, with what the moment changed in it
-		let unit = match reuse.as_ref() {
-			Some(reuse) => reuse.stretches.units[index],
-			None => fallback_units[index],
-		};
-		let keep = matches!(unit, Unit::Tree { kept: true, .. }) && !joined_elsewhere(index);
 		let before = (scene.parts.len(), scene.lights.len(), scene.beams.len(), scene.particles.len(), scene.trails.len(), scene.guis.len(), scene.skipped_guis.len(), scene.materials.variants.len(), scene.warnings.len(), highlights.len());
 		let mut met: Vec<Ref> = Vec::new();
 		let use_leaves = !keep && reuse.as_ref().is_some_and(|r| !r.leaf_parts.is_empty());
@@ -804,22 +1021,25 @@ fn extract_with(document: &Document, roots: &[Ref], reuse: Option<(&mut RootReus
 			}
 			walk_one(document, referent, &mut scene, skeletons, &mut characters, &mut part_indices, &mut highlights, &mut invisible_glass, &mut emitters);
 		}
-		if keep && let Some(reuse) = reuse.as_deref_mut() {
+		if keep && let (Some(index), Some(reuse)) = (index, reuse.as_deref_mut()) {
 			let base = before.0;
+			let guis = &scene.guis[before.5..];
 			reuse.pieces[index] = Some((signature_of(index).clone(), Piece {
 				parts: scene.parts[before.0..].to_vec(),
 				lights: scene.lights[before.1..].to_vec(),
 				beams: scene.beams[before.2..].to_vec(),
 				particles: scene.particles[before.3..].to_vec(),
 				trails: scene.trails[before.4..].to_vec(),
-				guis: scene.guis[before.5..].to_vec(),
+				guis: guis.to_vec(),
 				skipped_guis: scene.skipped_guis[before.6..].to_vec(),
 				variants: scene.materials.variants[before.7..].to_vec(),
 				warnings: scene.warnings[before.8..].to_vec(),
 				part_indices: met.iter().filter_map(|referent| part_indices.get(referent).map(|&at| (*referent, at - base))).collect(),
 				invisible_glass: met.iter().filter_map(|referent| invisible_glass.get(referent).map(|part| (*referent, part.clone()))).collect(),
 				highlights: highlights[before.9..].to_vec(),
-				in_player_gui: scene.guis[before.5..].iter().any(|gui| holds_world_viewport(document, gui.referent)).then(|| placed(unit)).flatten(),
+				place: standing.as_ref().and_then(|standing| standing[step].place),
+				wind: scene.particles[before.3..].iter().any(|emitter| emitter.referent.and_then(|referent| document.dom.get_by_ref(referent)).is_some_and(super::particles::feels_wind)).then(|| *wind),
+				materials: materials.clone().filter(|_| guis.iter().any(|gui| super::guis::holds_viewport(document, gui.referent))),
 			}));
 		}
 	}
@@ -989,33 +1209,6 @@ impl Lineages {
 			scene.lineage.entry(path.clone()).or_insert_with(|| self.get(document, referent));
 		}
 	}
-}
-
-/// Whether an instance is a SurfaceGui or BillboardGui that holds a ViewportFrame.
-fn holds_world_viewport(document: &Document, referent: Ref) -> bool {
-	document.dom.get_by_ref(referent).is_some_and(|instance| matches!(instance.class.as_str(), "SurfaceGui" | "BillboardGui")) && super::guis::holds_viewport(document, referent)
-}
-
-/// Whether a stretch at `referent` is walked now that the moment moved instances: it stands in the world, under
-/// a root walked from where it is ([`Document::holds_root`]) and no GUI, and no whole stretch above it (`trees`,
-/// their roots) walks through it.
-fn stands(document: &Document, referent: Ref, roots: &FastSet<Ref>, trees: &FastSet<Ref>) -> bool {
-	let mut current = referent;
-	let mut held = false;
-	for _ in 0..4096 {
-		held = held || roots.contains(&current) && document.holds_root(current);
-		let Some(parent) = document.dom.get_by_ref(current).map(|instance| instance.parent()) else {
-			return false;
-		};
-		let Some(holder) = document.dom.get_by_ref(parent) else {
-			break;
-		};
-		if trees.contains(&parent) || walk_stops(document, parent, holder.class.as_str()) {
-			return false;
-		}
-		current = parent;
-	}
-	held
 }
 
 /// The instances at or under `root` in the order a walk through it meets them, each with its depth (`depth` the root's):
@@ -2969,7 +3162,9 @@ mod reuse_tests {
 	use rbx_dom_weak::types::Variant;
 
 	use super::{RootReuse, extract, extract_reusing};
+	use crate::scene::Scene;
 	use crate::scene::build::{ModelBuilder, PartSpec};
+	use crate::scene::load::Document;
 
 	#[test]
 	fn flat_folder_with_an_external_reference_keeps_independent_parts() {
@@ -3081,6 +3276,622 @@ mod reuse_tests {
 		}
 	}
 
+	/// What is under another part than the file has it under is drawn as it is set there: an emitter and an attachment's light in a part
+	/// that nothing else changes, and an emitter in an attachment that is moved into one itself.
+	#[test]
+	fn what_is_moved_into_a_part_is_drawn_as_it_is_set_there() {
+		use crate::scene::playback::Playback;
+		let mut model = ModelBuilder::new("Roots");
+		let spec_of = |name: &str, x: f32| PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), ..Default::default() };
+		let [from, _, _] = [("From", 0.0), ("Into", 6.0), ("Other", 12.0)].map(|(name, x)| model.part(&spec_of(name, x)));
+		model.child(from, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("Speed", rbx_dom_weak::types::NumberRange::new(5.0, 5.0)));
+		let lamp = model.child(from, InstanceBuilder::new("Attachment").with_name("Lamp"));
+		model.child(lamp, InstanceBuilder::new("PointLight").with_name("Light").with_property("Brightness", 1.0f32));
+		let mut document = model.into_document();
+		let (dust, lamp, light) = ("Roots.From.Dust", "Roots.From.Lamp", "Roots.From.Lamp.Light");
+		let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [
+			{"at": 1, "target": dust, "parent": "Roots.Into"},
+			{"at": 2, "target": dust, "set": {"Speed": [7, 7]}},
+			{"at": 3, "target": lamp, "parent": "Roots.Other"},
+			{"at": 4, "target": light, "set": {"Brightness": 2}},
+			{"at": 5, "target": dust, "parent": lamp},
+			{"at": 6, "target": dust, "set": {"Speed": [9, 9]}},
+			{"at": 7, "target": lamp, "parent": "Roots.From"},
+			{"at": 8, "target": dust, "set": {"Speed": [11, 11]}},
+			{"at": 8, "target": light, "set": {"Brightness": 3}},
+		]})).unwrap();
+		let mut reuse: Option<RootReuse> = None;
+		for time in [0.5f32, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5, 6.25, 5.25, 4.25, 2.25, 1.25, 0.25] {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+			assert_eq!(reuse.count(), 3, "all parts kept");
+			let reused = extract_reusing(&document, reuse, &undo);
+			let speed = if time < 2.0 { 5.0 } else if time < 6.0 { 7.0 } else if time < 8.0 { 9.0 } else { 11.0 };
+			assert_eq!((reused.particles[0].speed, reused.lights[0].brightness), ((speed, speed), if time < 4.0 { 1.0 } else if time < 8.0 { 2.0 } else { 3.0 }), "at {time} s");
+			assert!(reused == extract(&document), "at {time} s");
+			undo.restore(&mut document);
+		}
+	}
+
+	/// A scene with something of each kind to move: parts that hold an emitter, a light on an attachment, a beam and its two
+	/// attachments, other parts; folders; a character; a model whose PrimaryPart places a light in a folder beside it; and a folder that
+	/// no root holds, as a place's ReplicatedStorage. The Workspace whose wind blows on the emitters holds none of it.
+	fn scene_to_move() -> Document {
+		let mut model = ModelBuilder::new("Roots");
+		let top = model.dom.root_ref();
+		let storage = model.child(top, InstanceBuilder::new("Folder").with_name("Storage"));
+		model.child(top, InstanceBuilder::new("Workspace"));
+		let mut count = 0.0;
+		let mut part = |model: &mut ModelBuilder, holder, name: &str| {
+			count += 5.0;
+			let part = model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(count, 0.0, 0.0)), ..Default::default() });
+			model.dom.transfer_within(part, holder);
+			part
+		};
+		let emitter = |name: &str| InstanceBuilder::new("ParticleEmitter").with_name(name).with_property("Drag", 1.0f32).with_property("WindAffectsDrag", true);
+		let lamp = |model: &mut ModelBuilder, holder, name: &str| {
+			let lamp = model.child(holder, InstanceBuilder::new("Attachment").with_name(name));
+			model.child(lamp, InstanceBuilder::new("PointLight").with_name("Light"));
+		};
+		let roots = model.model;
+		let first = part(&mut model, roots, "A");
+		model.child(first, emitter("Dust"));
+		lamp(&mut model, first, "Lamp");
+		part(&mut model, roots, "B");
+		let rope = part(&mut model, roots, "Rope");
+		let ends = ["End0", "End1", "Spare"].map(|name| model.child(rope, InstanceBuilder::new("Attachment").with_name(name)));
+		model.child(rope, InstanceBuilder::new("Beam").with_name("Line").with_property("Attachment0", Variant::Ref(ends[0])).with_property("Attachment1", Variant::Ref(ends[1])));
+		let holder = part(&mut model, roots, "Holder");
+		part(&mut model, holder, "Child");
+		part(&mut model, holder, "Other");
+		model.child(roots, InstanceBuilder::new("Folder").with_name("Store"));
+		let cart = model.child(roots, InstanceBuilder::new("Model").with_name("Cart"));
+		let base = part(&mut model, cart, "Base");
+		model.set(cart, "PrimaryPart", Variant::Ref(base));
+		let pack = model.child(cart, InstanceBuilder::new("Folder").with_name("Pack"));
+		lamp(&mut model, pack, "Lamp");
+		let gear = model.child(roots, InstanceBuilder::new("Folder").with_name("Gear"));
+		let piece = part(&mut model, gear, "Piece");
+		model.child(piece, emitter("Spark"));
+		let case = model.child(gear, InstanceBuilder::new("Folder").with_name("Case"));
+		part(&mut model, case, "Inner");
+		let rig = model.child(roots, InstanceBuilder::new("Model").with_name("Rig"));
+		model.child(rig, InstanceBuilder::new("Humanoid"));
+		part(&mut model, rig, "Torso");
+		let template = part(&mut model, storage, "Template");
+		model.child(template, emitter("Puff"));
+		let kit = model.child(storage, InstanceBuilder::new("Model").with_name("Kit"));
+		let blade = part(&mut model, kit, "Blade");
+		lamp(&mut model, blade, "Glint");
+		model.into_document()
+	}
+
+	/// The scenes of a clip's frames at `times`, one after another, of all or of the instance `selected`, each compared with the whole walk of
+	/// its moment (`what`: for a failure).
+	fn frames_of(selected: Option<&str>, actions: &serde_json::Value, times: &[f32], what: &str) -> Vec<Scene> {
+		let mut document = scene_to_move();
+		if let Some(path) = selected {
+			document.select(path).unwrap();
+		}
+		let playback: crate::scene::playback::Playback = serde_json::from_value(serde_json::json!({ "actions": actions })).unwrap();
+		let mut reuse: Option<RootReuse> = None;
+		let frame = |&time: &f32| {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reused = extract_reusing(&document, reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched())), &undo);
+			assert!(reused == extract(&document), "{what}, at {time} s: {actions}");
+			undo.restore(&mut document);
+			reused
+		};
+		times.iter().map(frame).collect()
+	}
+
+	/// What a playback moves is drawn where it comes to, and no longer where it was.
+	#[test]
+	fn what_moves_is_drawn_where_it_comes_to() {
+		let times = [0.5f32, 1.5, 2.5, 1.25, 0.25];
+		let moved = |target: &str, parent: &str| serde_json::json!({"at": 1, "target": target, "parent": parent});
+		// a light, out of an attachment that was moved before it
+		let frames = frames_of(None, &serde_json::json!([moved("Roots.A.Lamp", "Roots.B"), {"at": 2, "target": "Roots.A.Lamp.Light", "parent": "Roots.Rope"}]), &times, "a light");
+		assert!(frames.iter().all(|scene| scene.lights.len() == 2));
+		// a part, out of another one and out of a folder that no root holds
+		for (target, parts, emitters) in [("Roots.Holder.Child", [10, 10], [2, 2]), ("Storage.Template", [10, 11], [2, 3])] {
+			let frames = frames_of(None, &serde_json::json!([moved(target, "Roots.Store")]), &times[..2], target);
+			assert_eq!([&frames[0], &frames[1]].map(|scene| (scene.parts.len(), scene.particles.len())), [(parts[0], emitters[0]), (parts[1], emitters[1])], "{target}");
+		}
+		// a folder: what is in it has another path
+		let frames = frames_of(None, &serde_json::json!([moved("Roots.Gear", "Roots.Store")]), &times, "a folder");
+		assert!(frames[1].particles.iter().any(|emitter| emitter.path == "Roots.Store.Gear.Piece.Spark"));
+		// (a part that another one was put into, and the only one drawn, in a folder that moves)
+		let frames = frames_of(None, &serde_json::json!([moved("Roots.Holder.Child", "Roots.Holder.Other"), {"at": 2, "target": "Roots.Holder.Other", "parent": "Roots.Store"}]), &times, "a part with one in it");
+		assert!(frames[2].parts.iter().any(|part| part.path == "Roots.Store.Other.Child"));
+		let frames = frames_of(Some("Roots.B"), &serde_json::json!([moved("Roots.B", "Roots.Gear"), {"at": 2, "target": "Roots.Gear", "parent": "Roots.Store"}]), &times, "a selected part");
+		assert_eq!(frames.iter().map(|scene| scene.parts[0].path.as_str()).collect::<Vec<_>>(), ["Roots.B", "Roots.Gear.B", "Roots.Store.Gear.B", "Roots.Gear.B", "Roots.B"]);
+		// a beam's attachment, moved into a part, given it from one, or given it once it is there, that moves then
+		let given = |attachment: &str| serde_json::json!({"at": 1, "target": "Roots.Rope.Line", "set": {"Attachment1": attachment}});
+		for (first, then) in [(moved("Roots.Rope.End1", "Roots.B"), given("Roots.Rope.End1")), (given("Roots.A.Lamp"), given("Roots.A.Lamp")), (moved("Roots.Rope.Spare", "Roots.B"), given("Roots.Rope.Spare"))] {
+			let frames = frames_of(None, &serde_json::json!([first, then, {"at": 2, "target": "Roots.A", "set": {"Position": [0, 0, 20]}}, {"at": 2, "target": "Roots.B", "set": {"Position": [0, 0, 20]}}]), &times, "a beam");
+			assert!(frames[1].beams != frames[2].beams);
+		}
+	}
+
+	/// Whatever a playback moves and sets, a clip's frame is the whole walk of its moment: random moves between parts, attachments,
+	/// folders and a character, out of the world and in from outside the roots, and what is set in between, references and the wind too.
+	#[test]
+	fn a_clips_frames_are_whole_walks_whatever_moves() {
+		// each instance with the index of what holds it, and what can be set on it
+		let instances: [(&str, Option<usize>, &str); 33] = [
+			("Roots", None, "model"),
+			("Roots.A", Some(0), "part"),
+			("Roots.A.Dust", Some(1), "emitter"),
+			("Roots.A.Lamp", Some(1), "attachment"),
+			("Roots.A.Lamp.Light", Some(3), "light"),
+			("Roots.B", Some(0), "part"),
+			("Roots.Rope", Some(0), "part"),
+			("Roots.Rope.End0", Some(6), "attachment"),
+			("Roots.Rope.End1", Some(6), "attachment"),
+			("Roots.Rope.Line", Some(6), "beam"),
+			("Roots.Holder", Some(0), "part"),
+			("Roots.Holder.Child", Some(10), "part"),
+			("Roots.Store", Some(0), "folder"),
+			("Roots.Gear", Some(0), "folder"),
+			("Roots.Gear.Piece", Some(13), "part"),
+			("Roots.Gear.Piece.Spark", Some(14), "emitter"),
+			("Roots.Gear.Case", Some(13), "folder"),
+			("Roots.Gear.Case.Inner", Some(16), "part"),
+			("Roots.Rig", Some(0), "model"),
+			("Roots.Rig.Humanoid", Some(18), "humanoid"),
+			("Roots.Rig.Torso", Some(18), "part"),
+			("Storage.Template", None, "part"),
+			("Storage.Template.Puff", Some(21), "emitter"),
+			("Storage.Kit", None, "model"),
+			("Storage.Kit.Blade", Some(23), "part"),
+			("Storage.Kit.Blade.Glint", Some(24), "attachment"),
+			("Roots.Rope.Spare", Some(6), "attachment"),
+			("Roots.Holder.Other", Some(10), "part"),
+			("Roots.Cart", Some(0), "model"),
+			("Roots.Cart.Base", Some(28), "part"),
+			("Roots.Cart.Pack", Some(28), "folder"),
+			("Roots.Cart.Pack.Lamp", Some(30), "attachment"),
+			("Roots.Cart.Pack.Lamp.Light", Some(31), "light"),
+		];
+		let mut state = 1u64;
+		let mut below = |count: usize| {
+			state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+			(state >> 33) as usize % count
+		};
+		for case in 0..300 {
+			let mut parents = instances.map(|(_, parent, _)| parent);
+			let mut actions = Vec::new();
+			for at in 1..=12 {
+				let index = 1 + below(instances.len() - 1);
+				let (target, _, kind) = instances[index];
+				let number = 1 + below(9);
+				if below(8) == 0 {
+					actions.push(serde_json::json!({"at": at, "target": "Workspace", "set": {"GlobalWind": [number, 0, 0]}}));
+				}
+				if below(3) == 0 {
+					let set = match kind {
+						"part" if number < 5 => serde_json::json!({"Transparency": number as f32 / 10.0}),
+						"part" => serde_json::json!({"Position": [number, 0, 20]}),
+						"emitter" => serde_json::json!({"Speed": [number, number]}),
+						"light" => serde_json::json!({"Brightness": number}),
+						"beam" => {
+							let ends: Vec<&str> = instances.iter().filter(|(.., kind)| *kind == "attachment").map(|(path, ..)| *path).collect();
+							serde_json::json!({["Attachment0", "Attachment1"][number % 2]: ends.get(below(ends.len() + 1))})
+						}
+						_ => continue,
+					};
+					actions.push(serde_json::json!({"at": at, "target": target, "set": set}));
+					continue;
+				}
+				let to = below(instances.len());
+				// (a playback refuses to put anything under what the file has in it, moved out by then or not)
+				let mut above = std::iter::successors(Some(to), |&index| parents[index]).chain(std::iter::successors(Some(to), |&index| instances[index].1));
+				if matches!(instances[to].2, "emitter" | "light" | "beam" | "humanoid") || above.any(|holder| holder == index) {
+					actions.push(serde_json::json!({"at": at, "target": target, "parent": ""}));
+					parents[index] = None;
+				} else {
+					actions.push(serde_json::json!({"at": at, "target": target, "parent": instances[to].0}));
+					parents[index] = Some(to);
+				}
+			}
+			let mut times: Vec<f32> = (0..=12).map(|at| at as f32 + 0.5).collect();
+			times.extend((0..12).map(|_| below(13) as f32 + 0.25));
+			// (every other one draws one instance alone)
+			let selected = [None, Some("Roots.A"), None, Some("Roots.Holder"), None, Some("Roots.Gear"), None, Some("Roots.Rig"), None, Some("Roots.Cart.Pack")][case % 10];
+			frames_of(selected, &serde_json::Value::Array(actions), &times, &format!("case {case}, {selected:?}"));
+		}
+	}
+
+	/// The wind on what a clip keeps is the moment's, also where what it is set on holds none of that: an emitter, a Fire and a Smoke in a
+	/// folder of ReplicatedStorage that is drawn alone, whether it is moved into the Workspace first or stays there, and the wind a
+	/// recorder wrote onto the Terrain, with that drawn too.
+	#[test]
+	fn a_clip_has_the_wind_of_each_moment() {
+		use crate::scene::playback::Playback;
+		for (blows, moves, alone) in [("Workspace", true, true), ("Workspace", false, true), ("Terrain", false, true), ("Terrain", true, true), ("Terrain", false, false)] {
+			let mut model = ModelBuilder::new("Unused");
+			let top = model.dom.root_ref();
+			let storage = model.child(top, InstanceBuilder::new("ReplicatedStorage"));
+			let fx = model.child(storage, InstanceBuilder::new("Folder").with_name("Fx"));
+			for class in ["ParticleEmitter", "Fire", "Smoke"] {
+				let part = model.part(&PartSpec { name: class.into(), ..Default::default() });
+				model.dom.transfer_within(part, fx);
+				let effect = InstanceBuilder::new(class);
+				model.child(part, if class == "ParticleEmitter" { effect.with_property("Drag", 1.0f32).with_property("WindAffectsDrag", true) } else { effect });
+			}
+			let workspace = model.child(top, InstanceBuilder::new("Workspace"));
+			model.child(workspace, InstanceBuilder::new("Folder").with_name("Stage"));
+			let terrain = (blows == "Terrain").then(|| model.child(top, InstanceBuilder::new("Terrain").with_property("GlobalWind", rbx_dom_weak::types::Vector3::new(0.0, 0.0, 0.0))));
+			let mut document = model.into_document();
+			if alone {
+				document.select("ReplicatedStorage.Fx").unwrap();
+			} else {
+				document.roots = [fx].into_iter().chain(terrain).collect();
+			}
+			let mut actions = vec![serde_json::json!({"at": 0.8, "target": blows, "set": {"GlobalWind": [20, 0, 0]}})];
+			if moves {
+				actions.push(serde_json::json!({"at": 0.4, "target": "ReplicatedStorage.Fx", "parent": "Workspace.Stage"}));
+			}
+			let playback: Playback = serde_json::from_value(serde_json::json!({ "actions": actions })).unwrap();
+			let mut reuse: Option<RootReuse> = None;
+			for (time, wind) in [(0.2f32, 0.0f32), (0.6, 0.0), (1.0, 20.0), (0.6, 0.0), (0.2, 0.0)] {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let reused = extract_reusing(&document, reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched())), &undo);
+				assert!(reused == extract(&document), "{blows}, moves {moves}, alone {alone}, at {time} s");
+				undo.restore(&mut document);
+				assert!(reused.particles.len() > 3 && reused.particles.iter().all(|emitter| emitter.wind == Vec3::new(wind, 0.0, 0.0)), "{blows}, moves {moves}, alone {alone}, at {time} s");
+			}
+		}
+	}
+
+	/// A wind that changes leaves what it doesn't blow on as it was read.
+	#[test]
+	fn a_wind_leaves_what_it_does_not_blow_on() {
+		let emitter = |drag: f32, affected: bool| InstanceBuilder::new("ParticleEmitter").with_property("Drag", drag).with_property("WindAffectsDrag", affected);
+		for (effect, blown) in [
+			(InstanceBuilder::new("Sparkles"), false),
+			(emitter(0.0, true), false),
+			(emitter(1.0, false), false),
+			(emitter(1.0, true), true),
+			(InstanceBuilder::new("Fire"), true),
+			(InstanceBuilder::new("Smoke"), true),
+		] {
+			let mut model = ModelBuilder::new("Fx");
+			let top = model.dom.root_ref();
+			let part = model.part(&PartSpec::default());
+			let effect = model.child(part, effect);
+			let class = model.dom.get_by_ref(effect).unwrap().class;
+			let workspace = model.child(top, InstanceBuilder::new("Workspace"));
+			let mut document = model.into_document();
+			let mut reuse = RootReuse::new(&document, &[workspace]);
+			let undo = crate::scene::playback::Undo::default();
+			extract_reusing(&document, &mut reuse, &undo);
+			// (a mark that a new read takes away)
+			reuse.pieces[0].as_mut().unwrap().1.warnings.push("kept".into());
+			let wind = rbx_dom_weak::types::Vector3::new(20.0, 0.0, 0.0);
+			document.dom.get_by_ref_mut(workspace).unwrap().properties.insert(rbx_dom_weak::ustr("GlobalWind"), wind.into());
+			let scene = extract_reusing(&document, &mut reuse, &undo);
+			assert_eq!(scene.warnings.iter().any(|line| line == "kept"), !blown, "{class}");
+		}
+	}
+
+	/// The parts in a ViewportFrame a clip keeps are drawn with the MaterialService's materials of each moment, wherever that and what is put
+	/// into it are, and its world is read again only when they are others: with a variant that comes into the service or leaves it, one that is
+	/// set there, a base material's variant, and the generation. In a ScreenGui of a PlayerGui and in a BillboardGui on a part, in a
+	/// Folder that is drawn alone.
+	#[test]
+	fn a_clips_viewport_frames_have_the_materials_of_each_moment() {
+		use crate::scene::playback::Playback;
+		let cases = [
+			serde_json::json!({"target": "Storage.Paint", "parent": "MaterialService"}),
+			serde_json::json!({"target": "MaterialService.Kept", "parent": "Storage"}),
+			serde_json::json!({"target": "MaterialService.Kept", "set": {"StudsPerTile": 3}}),
+			serde_json::json!({"target": "MaterialService", "set": {"PlasticName": "Kept"}}),
+			serde_json::json!({"target": "MaterialService", "set": {"Use2022Materials": false}}),
+		];
+		for (holder, class) in [("PlayerGui", "ScreenGui"), ("Folder", "BillboardGui")] {
+			for change in &cases {
+				let what = format!("{class}, {change}");
+				let mut model = ModelBuilder::new("Unused");
+				let top = model.dom.root_ref();
+				let variant = |name: &str| InstanceBuilder::new("MaterialVariant").with_name(name).with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(256));
+				let storage = model.child(top, InstanceBuilder::new("Folder").with_name("Storage"));
+				model.child(storage, variant("Paint"));
+				let service = model.child(top, InstanceBuilder::new("MaterialService").with_property("Use2022MaterialsXml", true));
+				model.child(service, variant("Kept"));
+				let drawn = model.child(top, InstanceBuilder::new("Folder").with_name("Scene"));
+				let holder = model.child(drawn, InstanceBuilder::new(holder));
+				let block = |model: &mut ModelBuilder, parent| {
+					let part = model.part(&PartSpec { name: "Block".into(), material: 256, ..Default::default() });
+					model.set(part, "MaterialVariantSerialized", Variant::String("Paint".into()));
+					model.dom.transfer_within(part, parent);
+					part
+				};
+				let part = block(&mut model, holder);
+				let whole = rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(1.0, 0), rbx_dom_weak::types::UDim::new(1.0, 0));
+				let gui = InstanceBuilder::new(class);
+				let gui = if class == "ScreenGui" { model.child(holder, gui) } else { model.child(part, gui.with_property("Size", whole)) };
+				let frame = model.child(gui, InstanceBuilder::new("ViewportFrame").with_property("Size", whole));
+				let camera = model.child(frame, InstanceBuilder::new("Camera").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::Z * 10.0))));
+				model.set(frame, "CurrentCamera", Variant::Ref(camera));
+				block(&mut model, frame);
+				let mut document = model.into_document();
+				document.select("Scene").unwrap();
+				let mut change = change.clone();
+				change["at"] = serde_json::json!(0.4);
+				let playback: Playback = serde_json::from_value(serde_json::json!({ "actions": [change] })).unwrap();
+				let mut reuse: Option<RootReuse> = None;
+				let frames = [0.2f32, 0.3, 0.4, 0.6, 0.3, 0.2, 0.6].map(|time| {
+					let resolved = playback.resolve_at(&document, time).unwrap();
+					let undo = resolved.apply_state(&mut document).unwrap();
+					let reused = extract_reusing(&document, reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched())), &undo);
+					let whole = extract(&document);
+					undo.restore(&mut document);
+					assert!(whole.guis.len() == 1 && whole.guis[0].viewports[0].scene.parts.len() == 1 && whole.guis[0].viewports[0].scene.materials == whole.materials, "{what}, at {time} s");
+					assert!(reused == whole, "{what}, at {time} s: {:?} and not {:?}", reused.guis[0].viewports[0].scene.materials, whole.materials);
+					reused.guis[0].viewports[0].scene.clone()
+				});
+				assert!(frames[0].materials != frames[2].materials, "{what} changes them");
+				// (read again when they changed, and not for the frame after)
+				let same = |a: usize, b: usize| std::sync::Arc::ptr_eq(&frames[a], &frames[b]);
+				assert_eq!([same(0, 1), same(1, 2), same(2, 3), same(3, 4), same(4, 5), same(5, 6)], [true, false, true, false, true, false], "{what}");
+			}
+		}
+	}
+
+	/// What a ViewportFrame's world keeps has nothing of the place's camera: a clip that moves that keeps the world as it read it.
+	#[test]
+	fn a_clips_viewport_frames_keep_nothing_of_the_places_camera() {
+		use crate::scene::playback::Playback;
+		let mut model = ModelBuilder::new("Unused");
+		let top = model.dom.root_ref();
+		let at = |z: f32| crate::scene::build::cframe(Affine3A::from_translation(Vec3::Z * z));
+		let workspace = model.child(top, InstanceBuilder::new("Workspace"));
+		let camera = model.child(workspace, InstanceBuilder::new("Camera").with_property("CFrame", at(20.0)));
+		model.set(workspace, "CurrentCamera", Variant::Ref(camera));
+		let drawn = model.child(top, InstanceBuilder::new("Folder").with_name("Scene"));
+		let holder = model.child(drawn, InstanceBuilder::new("PlayerGui"));
+		let gui = model.child(holder, InstanceBuilder::new("ScreenGui"));
+		let whole = rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(1.0, 0), rbx_dom_weak::types::UDim::new(1.0, 0));
+		let frame = model.child(gui, InstanceBuilder::new("ViewportFrame").with_property("Size", whole));
+		let own = model.child(frame, InstanceBuilder::new("Camera").with_property("CFrame", at(10.0)));
+		model.set(frame, "CurrentCamera", Variant::Ref(own));
+		let part = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
+		model.dom.transfer_within(part, frame);
+		let mut document = model.into_document();
+		document.select("Scene").unwrap();
+		let playback: Playback = serde_json::from_value(serde_json::json!({ "actions": [{"at": 0.4, "target": "Workspace.Camera", "set": {"CFrame": [0, 5, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]}}] })).unwrap();
+		let mut reuse: Option<RootReuse> = None;
+		let frames = [0.2f32, 0.6, 0.2].map(|time| {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reused = extract_reusing(&document, reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched())), &undo);
+			let whole = extract(&document);
+			undo.restore(&mut document);
+			assert!(reused == whole, "at {time} s: {:?} and {:?}", reused.guis[0].viewports[0].scene.camera, whole.guis[0].viewports[0].scene.camera);
+			reused
+		});
+		assert!(frames[0].camera != frames[1].camera, "the place's camera moves");
+		let world = |frame: usize| &frames[frame].guis[0].viewports[0].scene;
+		assert!(std::sync::Arc::ptr_eq(world(0), world(1)) && std::sync::Arc::ptr_eq(world(0), world(2)), "its world is kept");
+	}
+
+	/// A ScreenGui a clip keeps is drawn while it is in a PlayerGui, also where a Folder or a StarterGui comes to stand at that PlayerGui's
+	/// old path: a PlayerGui goes from A into B and back, and one of these with its name takes its place there, with what was in it.
+	#[test]
+	fn a_clips_screen_guis_go_by_what_holds_them_not_by_its_path() {
+		use crate::scene::playback::Playback;
+		let moved = |at: usize, target: &str, parent: &str| serde_json::json!({"at": at, "target": target, "parent": parent});
+		for taking in ["Folder", "StarterGui"] {
+			let mut model = ModelBuilder::new("Unused");
+			let top = model.dom.root_ref();
+			let folder = |name: &str| InstanceBuilder::new("Folder").with_name(name);
+			let drawn = model.child(top, folder("Scene"));
+			let [a, _, c] = ["A", "B", "C"].map(|name| model.child(drawn, folder(name)));
+			let holder = model.child(a, InstanceBuilder::new("PlayerGui").with_name("Gui"));
+			model.child(c, InstanceBuilder::new(taking).with_name("Gui"));
+			let inner = model.child(holder, folder("Inner"));
+			let held = model.child(inner, InstanceBuilder::new("Model"));
+			let gui = model.child(held, InstanceBuilder::new("ScreenGui"));
+			let whole = rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(1.0, 0), rbx_dom_weak::types::UDim::new(1.0, 0));
+			model.child(gui, InstanceBuilder::new("Frame").with_property("Size", whole));
+			let mut document = model.into_document();
+			document.select("Scene").unwrap();
+			let actions = [moved(1, "Scene.A.Gui", "Scene.B"), moved(2, "Scene.A.Gui", "Scene.A"), moved(2, "Scene.C.Gui", "Scene.B"), moved(2, "Scene.A.Gui.Inner", "Scene.C.Gui")];
+			let playback: Playback = serde_json::from_value(serde_json::json!({ "actions": actions })).unwrap();
+			let mut reuse: Option<RootReuse> = None;
+			for (time, guis) in [(1.5f32, 1), (2.5, 0), (1.5, 1), (0.5, 1), (2.5, 0)] {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let reused = extract_reusing(&document, reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched())), &undo);
+				let whole = extract(&document);
+				undo.restore(&mut document);
+				assert_eq!(whole.guis.len(), guis, "a {taking}, at {time} s");
+				assert!(reused == whole, "a {taking}, at {time} s: {} GUIs, {:?}", reused.guis.len(), reused.skipped_guis);
+			}
+		}
+	}
+
+	/// What is drawn alone (`--select`) and lies in a model outside any part goes by that model's pivot, whatever moves that: its
+	/// PrimaryPart, by itself or with what holds it, or its parts when it has none; a BillboardGui goes by the box of its parts.
+	#[test]
+	fn what_is_selected_goes_by_the_pivot_of_the_model_it_is_in() {
+		use crate::scene::playback::Playback;
+		let place = |time: f32, position: [f32; 3]| serde_json::json!({"at": time, "target": "Roots.Rig.Base", "set": {"Position": position}});
+		let side = serde_json::json!({"at": 1, "target": "Roots.Rig.Side", "set": {"Position": [0, 0, 30]}});
+		let put_in = serde_json::json!({"at": 1, "target": "Roots.Far", "parent": "Roots.Rig"});
+		// (what the model's pivot is, what is selected, what happens at 1 s, whether that moves it, and whether it is kept)
+		let cases = [
+			("its PrimaryPart", "Gear", place(1.0, [0.0, 0.0, 20.0]), true, false),
+			("its PrimaryPart", "Gear.Lamp", place(1.0, [0.0, 0.0, 20.0]), true, false),
+			("its PrimaryPart", "Gear", side.clone(), false, true),
+			("its own", "Gear", place(1.0, [0.0, 0.0, 20.0]), false, true),
+			("its parts'", "Gear", side.clone(), true, false),
+			("its parts'", "Gear", put_in, true, false),
+			("its PrimaryPart", "Sign", side, true, false),
+		];
+		for (pivot, selected, action, moves, kept) in cases {
+			let what = format!("{selected}, by {pivot}, {action}");
+			let mut model = ModelBuilder::new("Roots");
+			let rig = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig"));
+			let [base, side, _] = [("Base", 0.0), ("Side", 10.0), ("Far", 40.0)].map(|(name, x)| model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), ..Default::default() }));
+			model.dom.transfer_within(base, rig);
+			model.dom.transfer_within(side, rig);
+			match pivot {
+				"its PrimaryPart" => model.set(rig, "PrimaryPart", Variant::Ref(base)),
+				"its own" => model.set(rig, "WorldPivotData", Variant::OptionalCFrame(Some(rbx_dom_weak::types::CFrame::new(rbx_dom_weak::types::Vector3::new(1.0, 2.0, 3.0), rbx_dom_weak::types::Matrix3::identity())))),
+				_ => {}
+			}
+			let gear = model.child(rig, InstanceBuilder::new("Folder").with_name("Gear"));
+			let lamp = model.child(gear, InstanceBuilder::new("Attachment").with_name("Lamp"));
+			model.child(lamp, InstanceBuilder::new("PointLight"));
+			let sign = model.child(rig, InstanceBuilder::new("BillboardGui").with_name("Sign").with_property("Size", rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(2.0, 0), rbx_dom_weak::types::UDim::new(2.0, 0))));
+			model.child(sign, InstanceBuilder::new("Frame").with_property("Size", rbx_dom_weak::types::UDim2::new(rbx_dom_weak::types::UDim::new(1.0, 0), rbx_dom_weak::types::UDim::new(1.0, 0))));
+			let mut document = model.into_document();
+			document.select(&format!("Roots.Rig.{selected}")).unwrap();
+			let playback: Playback = serde_json::from_value(serde_json::json!({ "actions": [action] })).unwrap();
+			let mut reuse: Option<RootReuse> = None;
+			let mut frame = |time: f32| {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+				assert_eq!(reuse.count(), kept as usize, "{what}");
+				let reused = extract_reusing(&document, reuse, &undo);
+				assert!(reused == extract(&document), "{what}, at {time} s");
+				assert_eq!(reused.lights.len() + reused.guis.len(), 1, "{what}, at {time} s");
+				undo.restore(&mut document);
+				reused
+			};
+			let frames = [0.5, 1.5, 2.5, 1.25, 0.25].map(&mut frame);
+			let changed = [1, 2, 3, 4].map(|at: usize| frames[at].lights != frames[0].lights || frames[at].guis != frames[0].guis);
+			assert_eq!(changed, [moves, moves, moves, false], "{what}");
+		}
+	}
+
+	/// A reference into a deep tree of folders that a playback all moves is held once for each of its ends, and moving any of those folders
+	/// still has what names something in it read again.
+	#[test]
+	fn a_reference_is_held_once_however_deep_its_ends_are() {
+		use crate::scene::playback::Playback;
+		const DEPTH: usize = 30;
+		let mut model = ModelBuilder::new("Roots");
+		let [rope, _] = [("Rope", 0.0), ("Into", 10.0)].map(|(name, x)| model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), ..Default::default() }));
+		let near = model.child(rope, InstanceBuilder::new("Attachment").with_name("Near"));
+		let mut deepest = rope;
+		for _ in 0..DEPTH {
+			deepest = model.child(deepest, InstanceBuilder::new("Folder").with_name("In"));
+		}
+		let far = model.child(deepest, InstanceBuilder::new("Attachment").with_name("Far"));
+		for _ in 0..40 {
+			model.child(deepest, InstanceBuilder::new("ObjectValue").with_property("Value", Variant::Ref(near)));
+		}
+		model.child(rope, InstanceBuilder::new("Beam").with_name("Line").with_property("Attachment0", Variant::Ref(near)).with_property("Attachment1", Variant::Ref(far)));
+		model.child(model.model, InstanceBuilder::new("Folder").with_name("Store"));
+		let mut document = model.into_document();
+		for depth in [1, DEPTH / 2, DEPTH] {
+			let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [
+				{"at": 1, "target": format!("Roots.Rope{}", ".In".repeat(depth)), "parent": "Roots.Into"},
+				{"at": 2, "target": "Roots.Into", "set": {"Position": [0, 0, 20]}},
+				{"at": 3, "target": "Roots.Rope", "class": "Folder", "parent": "Roots.Store"},
+			]})).unwrap();
+			let mut reuse: Option<RootReuse> = None;
+			let mut beams = Vec::new();
+			for time in [0.5f32, 1.5, 2.5, 3.5, 2.25, 1.25, 0.25] {
+				let resolved = playback.resolve_at(&document, time).unwrap();
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+				let held: usize = reuse.stretches.parting.values().map(Vec::len).sum();
+				let links: usize = reuse.stretches.parting_under.values().map(Vec::len).sum();
+				assert!((41..=2 * 41).contains(&held) && links <= DEPTH, "{held} references held, {links} links");
+				assert_eq!(reuse.count(), 2, "both parts kept");
+				let reused = extract_reusing(&document, reuse, &undo);
+				assert!(reused == extract(&document), "folder {depth}, at {time} s");
+				beams.push(reused.beams.clone());
+				undo.restore(&mut document);
+			}
+			assert!(beams[0] != beams[1] && beams[1] != beams[2] && beams[4] == beams[2] && beams[5] == beams[1] && beams[6] == beams[0], "folder {depth}");
+		}
+	}
+
+	/// What a deep tree of folders holds at each depth is kept as a playback moves the whole tree, and each folder costs one level however deep
+	/// it is, frame after frame and back in time. As a folder within the tree moves too, only what is under that one is read again: of the
+	/// Models beside each folder as many as there are from its depth on.
+	#[test]
+	fn what_a_moved_tree_holds_at_each_depth_costs_a_level_a_folder() {
+		use super::Unit;
+		use crate::scene::playback::Playback;
+		use std::sync::Arc;
+		const DEPTH: usize = 10_000;
+		let mut model = ModelBuilder::new("Roots");
+		let part = |model: &mut ModelBuilder, holder, name: &str, x: f32| {
+			let part = model.part(&PartSpec { name: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), ..Default::default() });
+			model.dom.transfer_within(part, holder);
+		};
+		let roots = model.model;
+		part(&mut model, roots, "Near", 0.0);
+		model.child(roots, InstanceBuilder::new("Folder").with_name("Store"));
+		let mut deepest = roots;
+		for depth in 1..=DEPTH {
+			deepest = model.child(deepest, InstanceBuilder::new("Folder").with_name("In"));
+			model.child(deepest, InstanceBuilder::new("Model").with_name("Empty"));
+			if [DEPTH / 4, DEPTH].contains(&depth) {
+				part(&mut model, deepest, "Held", depth as f32);
+			}
+		}
+		let mut document = model.into_document();
+		let mut actions = vec![
+			serde_json::json!({"at": 1, "target": "Roots.In", "parent": "Roots.Store"}),
+			serde_json::json!({"at": 3, "target": format!("Roots{}", ".In".repeat(DEPTH / 2)), "parent": "Roots.Store"}),
+		];
+		actions.extend((0..40).map(|frame| serde_json::json!({"at": f64::from(frame) / 10.0, "target": "Roots.Near", "set": {"Transparency": f64::from(frame % 9) / 10.0}})));
+		actions.sort_by(|a, b| a["at"].as_f64().unwrap().total_cmp(&b["at"].as_f64().unwrap()));
+		let playback: Playback = serde_json::from_value(serde_json::json!({ "actions": actions })).unwrap();
+		let mut reuse: Option<RootReuse> = None;
+		let mut last: Option<(usize, u64, Scene)> = None;
+		// 40 frames, and the same back
+		for frame in (0..40).chain((0..40).rev()) {
+			let time = (frame as f32 + 0.5) / 10.0;
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reuse = reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched()));
+			assert!(reuse.count() >= DEPTH, "{} stretches kept", reuse.count());
+			let reused = extract_reusing(&document, reuse, &undo);
+			assert!(reused == extract(&document), "at {time} s");
+			undo.restore(&mut document);
+			// (a piece read just now holds no warnings and no room for any: room in it marks it as read by an earlier frame)
+			let stretches = reuse.stretches.clone();
+			let empties = stretches.units.iter().zip(&mut reuse.pieces).filter(|(unit, _)| matches!(unit, Unit::Tree { root, kept: true } if document.dom.get_by_ref(*root).is_some_and(|instance| instance.name == "Empty")));
+			let (mut models, mut read) = (0, 0);
+			for (_, piece) in empties {
+				let warnings = &mut piece.as_mut().unwrap().1.warnings;
+				models += 1;
+				if warnings.capacity() == 0 {
+					read += 1;
+					warnings.reserve(1);
+				}
+			}
+			assert_eq!(models, DEPTH, "at {time} s");
+			let moves = [10, 30].iter().filter(|&&at| frame >= at).count();
+			assert!(reuse.places.last.len() <= DEPTH, "{} levels at {time} s", reuse.places.last.len());
+			if let Some((before, given, scene)) = last {
+				let new = [&reused, &scene].map(|scene| scene.parts.iter().filter(|part| part.path.ends_with(".Held")).cloned().collect::<Vec<_>>());
+				let kept = [0, 1].map(|at| Arc::ptr_eq(&new[0][at], &new[1][at]));
+				let places = (reuse.places.given - given) as usize;
+				match (before, moves) {
+					(0, 1) => assert_eq!((kept, read, places), ([false; 2], DEPTH, DEPTH), "at {time} s"),
+					(1, 0) => assert_eq!((kept, read, places), ([false; 2], DEPTH, 0), "at {time} s"),
+					(1, 2) | (2, 1) => assert_eq!((kept, read, places), ([true, false], DEPTH / 2 + 1, DEPTH / 2 + 1), "at {time} s"),
+					_ => assert_eq!((kept, read, places), ([true; 2], 0, 0), "at {time} s"),
+				}
+			}
+			last = Some((moves, reuse.places.given, reused));
+		}
+	}
+
 	/// The parts under a Model are a character's while its Humanoid is there, kept ones too.
 	#[test]
 	fn parts_are_a_characters_while_its_humanoid_is_there() {
@@ -3106,6 +3917,59 @@ mod reuse_tests {
 			assert!(reused == extract(&document), "at {time} s");
 			let in_character = |name: &str| reused.parts.iter().find(|part| part.path.ends_with(name)).unwrap().in_character;
 			assert_eq!((in_character("Torso"), in_character("Sword")), (!(1.0..2.0).contains(&time), (3.0..4.0).contains(&time)), "at {time} s");
+			undo.restore(&mut document);
+		}
+	}
+
+	/// A limb drawn alone (`--select`) has the colours its character has at each moment.
+	#[test]
+	fn a_selected_limb_has_its_characters_colors() {
+		use crate::scene::playback::{Playback, spec};
+		let red = rbx_dom_weak::types::Color3::new(1.0, 0.0, 0.0);
+		let mut model = ModelBuilder::new("Roots");
+		let rig = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig"));
+		model.child(rig, InstanceBuilder::new("Humanoid"));
+		model.child(rig, InstanceBuilder::new("BodyColors").with_property("HeadColor3", red));
+		let head = model.part(&PartSpec { name: "Head".into(), ..Default::default() });
+		model.dom.transfer_within(head, rig);
+		let mut document = model.into_document();
+		document.select("Roots.Rig.Head").unwrap();
+		let playback = Playback { actions: vec![spec::set("Roots.Rig.BodyColors.HeadColor3=0,1,0@1").unwrap()], ..Default::default() };
+		let mut reuse: Option<RootReuse> = None;
+		for (time, color) in [(0.5f32, Vec3::X), (1.5, Vec3::Y), (0.25, Vec3::X)] {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reused = extract_reusing(&document, reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched())), &undo);
+			assert!(reused == extract(&document) && reused.parts[0].color == color, "at {time} s: {}", reused.parts[0].color);
+			undo.restore(&mut document);
+		}
+	}
+
+	/// A place's Humanoid drawn alone (`--select`) has its name over its character's Head at each moment.
+	#[test]
+	fn a_selected_humanoid_has_its_name_over_its_head() {
+		use crate::scene::playback::Playback;
+		let mut model = ModelBuilder::new("Roots");
+		let top = model.dom.root_ref();
+		let workspace = model.child(top, InstanceBuilder::new("Workspace"));
+		let rig = model.child(workspace, InstanceBuilder::new("Model").with_name("Rig"));
+		model.child(rig, InstanceBuilder::new("Humanoid"));
+		let [root, head] = ["HumanoidRootPart", "Head"].map(|name| model.part(&PartSpec { name: name.into(), ..Default::default() }));
+		model.dom.transfer_within(root, rig);
+		model.dom.transfer_within(head, rig);
+		model.set(rig, "PrimaryPart", Variant::Ref(root));
+		let mut document = model.into_document();
+		document.is_place = true;
+		document.select("Workspace.Rig.Humanoid").unwrap();
+		let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [{"at": 1, "target": "Workspace.Rig.Head", "set": {"Position": [0, 20, 0]}}]})).unwrap();
+		let mut reuse: Option<RootReuse> = None;
+		for (time, height) in [(0.5f32, 0.0), (1.5, 20.0), (0.25, 0.0)] {
+			let resolved = playback.resolve_at(&document, time).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let reused = extract_reusing(&document, reuse.get_or_insert_with(|| RootReuse::new(&document, &resolved.touched())), &undo);
+			assert!(reused == extract(&document), "at {time} s");
+			let crate::scene::guis::GuiKind::NameTag(tag) = &reused.guis[0].kind else { panic!("no name tag at {time} s") };
+			assert_eq!(tag.head.y, height, "at {time} s");
 			undo.restore(&mut document);
 		}
 	}

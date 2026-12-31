@@ -128,6 +128,218 @@
 		assert_eq!(own[1].map(|clouds| (clouds.cover, clouds.density, clouds.color)), Some((0.9, 0.7, Vec3::ONE)));
 	}
 
+	/// With a folder of the Lighting selected, a clip draws what is in the folder, as a still does.
+	#[test]
+	fn a_clip_of_a_folder_in_the_lighting_draws_what_moves_into_it() {
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		let mut place = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = place.root_ref();
+		let workspace = place.insert(root, InstanceBuilder::new("Workspace").with_name("Workspace"));
+		place.insert(workspace, InstanceBuilder::new("Part").with_name("Floor"));
+		let lighting = place.insert(root, InstanceBuilder::new("Lighting").with_name("Lighting"));
+		let pack = place.insert(lighting, InstanceBuilder::new("Folder").with_name("Pack"));
+		place.insert(pack, InstanceBuilder::new("Part").with_name("First"));
+		place.insert(lighting, InstanceBuilder::new("Part").with_name("Kept"));
+		let mut bytes = Vec::new();
+		rbx_binary::to_writer(&mut bytes, &place, &[workspace, lighting]).unwrap();
+		let moves = serde_json::json!([{"at": 0.4, "target": "Lighting.Kept", "parent": "Lighting.Pack"}, {"at": 0.8, "target": "Lighting.Pack.First", "parent": "Lighting"}]);
+		let fades = serde_json::json!([{"at": 0.4, "target": "Lighting.Pack.First", "set": {"Transparency": 0.5}}]);
+		let drawn = |scene: &Scene| {
+			let mut parts: Vec<_> = scene.parts.iter().map(|part| (part.path.clone(), part.transparency)).collect();
+			parts.sort_by(|a, b| a.0.cmp(&b.0));
+			parts
+		};
+		// (what is selected, what happens, and how many parts are drawn at 0.2, 0.6 and 1 s, and their greatest Transparency)
+		for (select, actions, expected) in [
+			(Some("Lighting.Pack"), &moves, [(1, 0.0), (2, 0.0), (1, 0.0)]),
+			(Some("Lighting.Pack"), &fades, [(1, 0.0), (1, 0.5), (1, 0.5)]),
+			(Some("Lighting"), &fades, [(2, 0.0), (2, 0.5), (2, 0.5)]),
+			(None, &moves, [(1, 0.0); 3]),
+		] {
+			let job = VideoJob { select: select.map(str::to_string), playback: Some(serde_json::from_value(serde_json::json!({"actions": actions})).unwrap()), ..clip("place.rbxl") };
+			let scenes = SceneCache::default();
+			let builder = Builder::new(|| Ok(bytes.clone()), &job, &scenes).unwrap();
+			assert!(builder.lit.is_none(), "{select:?}: a scene for each moment");
+			let held = parking_lot::Mutex::new(Vec::new());
+			for (time, expected) in [0.2f32, 0.6, 1.0].into_iter().zip(expected) {
+				let parts = drawn(&builder.scene_with(time, Some(&held)).unwrap());
+				assert_eq!((parts.len(), parts.iter().map(|part| part.1).fold(0.0, f32::max)), expected, "{select:?} at {time} s: {parts:?}");
+				// (a still of the moment: the document read anew and walked whole)
+				let mut document = scene::load::read_bytes(&bytes).unwrap();
+				if let Some(select) = select {
+					document.select(select).unwrap();
+				}
+				let _undo = job.playback.as_ref().unwrap().resolve_at(&document, time).unwrap().apply_state(&mut document).unwrap();
+				assert_eq!(parts, drawn(&scene::extract::extract(&document)), "{select:?} at {time} s: {actions}");
+			}
+		}
+	}
+
+	/// The active camera's post effects are part of the look, whatever the camera is called: a clip that moves or sets one there has the
+	/// effects of a still of the same moment in each frame, backwards too. In another place's Lighting both keep that place's.
+	#[test]
+	fn a_clip_has_the_effects_that_come_into_the_camera() {
+		use rbx_dom_weak::types::Variant;
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		let blur = |size: f32| InstanceBuilder::new("BlurEffect").with_name("Blur").with_property("Enabled", true).with_property("Size", size);
+		let place = |camera: &str, lit: bool| {
+			let mut place = WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = place.root_ref();
+			let workspace = place.insert(root, InstanceBuilder::new("Workspace").with_name("Workspace"));
+			place.insert(workspace, InstanceBuilder::new("Part").with_name("Floor"));
+			let active = place.insert(workspace, InstanceBuilder::new("Camera").with_name(camera));
+			place.get_by_ref_mut(workspace).unwrap().properties.insert("CurrentCamera".into(), Variant::Ref(active));
+			let fx = place.insert(workspace, InstanceBuilder::new("Folder").with_name("Fx"));
+			place.insert(fx, blur(12.0));
+			let lighting = place.insert(root, InstanceBuilder::new("Lighting").with_name("Lighting"));
+			if lit {
+				place.insert(lighting, blur(30.0));
+			}
+			let mut bytes = Vec::new();
+			rbx_binary::to_writer(&mut bytes, &place, &[workspace, lighting]).unwrap();
+			bytes
+		};
+		let state = FixtureState::new("camera-effects");
+		let stage = state.path().join("stage.rbxl");
+		std::io::Write::write_all(&mut std::fs::File::create_new(&stage).unwrap(), &place("Camera", true)).unwrap();
+		let stage = stage.display().to_string();
+		let into = |camera: &str| serde_json::json!({"at": 0.4, "target": "Workspace.Fx.Blur", "parent": format!("Workspace.{camera}")});
+		let gone = serde_json::json!({"at": 0.8, "target": "Workspace.Fx", "parent": ""});
+		// (the camera's name, the place whose Lighting is lent, what happens, and the sizes of the blurs at 0.2, 0.6 and 1 s)
+		for (camera, lighting_from, actions, expected) in [
+			("Camera", None, serde_json::json!([into("Camera"), gone]), [vec![], vec![12.0], vec![12.0]]),
+			("Camera", None, serde_json::json!([into("Camera"), {"at": 0.8, "target": "Workspace.Fx.Blur", "parent": "Workspace.Fx"}]), [vec![], vec![12.0], vec![]]),
+			("View", None, serde_json::json!([into("View"), {"at": 0.8, "target": "Workspace.Fx.Blur", "set": {"Size": 20.0}}]), [vec![], vec![12.0], vec![20.0]]),
+			("Camera", Some(&stage), serde_json::json!([into("Camera"), gone]), [vec![30.0], vec![30.0], vec![30.0]]),
+		] {
+			let bytes = place(camera, false);
+			let job = VideoJob { lighting_from: lighting_from.cloned(), playback: Some(serde_json::from_value(serde_json::json!({"actions": actions})).unwrap()), ..clip("place.rbxl") };
+			let scenes = SceneCache::default();
+			let builder = Builder::new(|| Ok(bytes.clone()), &job, &scenes).unwrap();
+			assert!(builder.lit.is_some(), "only the look changes: one scene for the clip: {actions}");
+			let held = parking_lot::Mutex::new(Vec::new());
+			for (time, moment) in [(0.2f32, 0), (0.6, 1), (1.0, 2), (0.6, 1), (0.2, 0)] {
+				let drawn = builder.scene_with(time, Some(&held)).unwrap().environment;
+				// (a still of the moment: the document read anew and walked whole)
+				let mut document = scene::load::read_bytes(&bytes).unwrap();
+				let _undo = job.playback.as_ref().unwrap().resolve_at(&document, time).unwrap().apply_state(&mut document).unwrap();
+				let mut still = scene::extract::extract(&document);
+				scenes.lend(&mut still, None, job.lighting_from.as_deref()).unwrap();
+				assert_eq!(drawn, still.environment, "at {time} s in {camera}, lent {}: {actions}", lighting_from.is_some());
+				let blurs: Vec<f32> = drawn.effects.iter().filter_map(|effect| if let scene::environment::PostEffect::Blur { size } = effect { Some(*size) } else { None }).collect();
+				assert_eq!(blurs, expected[moment], "at {time} s in {camera}, lent {}: {actions}", lighting_from.is_some());
+			}
+		}
+	}
+
+	/// A GUI in the world is drawn from all it holds: a clip that puts a post effect, or a Folder with one, into a SurfaceGui or takes one out of it
+	/// has the GUI of a still of the same moment in each frame, backwards too.
+	#[test]
+	fn a_clip_has_the_guis_that_an_effect_comes_into_or_leaves() {
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		use scene::guis::TextPanel;
+		let mut place = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = place.root_ref();
+		let workspace = place.insert(root, InstanceBuilder::new("Workspace").with_name("Workspace"));
+		for name in ["Bare", "Full"] {
+			let sign = place.insert(workspace, InstanceBuilder::new("Part").with_name(name));
+			let gui = place.insert(sign, InstanceBuilder::new("SurfaceGui").with_name("Gui"));
+			let label = InstanceBuilder::new("TextLabel").with_name("Label").with_property("BackgroundTransparency", 1.0f32).with_property("Text", name);
+			place.insert(gui, label);
+		}
+		let full = place.descendants().find(|instance| instance.class == "SurfaceGui" && place.get_by_ref(instance.parent()).unwrap().name == "Full").unwrap().referent();
+		for holder in [workspace, full] {
+			let looks = place.insert(holder, InstanceBuilder::new("Folder").with_name("Looks"));
+			place.insert(looks, InstanceBuilder::new("BlurEffect").with_name("Blur"));
+		}
+		let lighting = place.insert(root, InstanceBuilder::new("Lighting").with_name("Lighting"));
+		let mut bytes = Vec::new();
+		rbx_binary::to_writer(&mut bytes, &place, &[workspace, lighting]).unwrap();
+		let (clear, none) = (Some(TextPanel::Clear), None);
+		// (what moves where, and what the letters of the bare GUI and of the full one lie on before, between and after)
+		for (target, into, back, expected) in [
+			("Workspace.Looks", "Workspace.Bare.Gui", "Workspace", [[clear, none], [none, none], [clear, none]]),
+			("Workspace.Looks.Blur", "Workspace.Bare.Gui.Label", "Lighting", [[clear, none], [none, none], [clear, none]]),
+			("Workspace.Full.Gui.Looks", "Lighting", "Workspace.Full.Gui", [[clear, none], [clear, clear], [clear, none]]),
+			("Workspace.Full.Gui.Looks.Blur", "Workspace.Looks", "Workspace.Bare.Gui", [[clear, none], [clear, clear], [none, clear]]),
+		] {
+			let actions = serde_json::json!([{"at": 0.4, "target": target, "parent": into}, {"at": 0.8, "target": target, "parent": back}]);
+			let job = VideoJob { playback: Some(serde_json::from_value(serde_json::json!({"actions": actions})).unwrap()), ..clip("place.rbxl") };
+			let scenes = SceneCache::default();
+			let builder = Builder::new(|| Ok(bytes.clone()), &job, &scenes).unwrap();
+			let held = parking_lot::Mutex::new(Vec::new());
+			for (time, moment) in [(0.2f32, 0), (0.6, 1), (1.0, 2), (0.6, 1), (0.2, 0)] {
+				let mut drawn = builder.scene_with(time, Some(&held)).unwrap().guis;
+				// (a still of the moment: the document read anew and walked whole)
+				let mut document = scene::load::read_bytes(&bytes).unwrap();
+				let _undo = job.playback.as_ref().unwrap().resolve_at(&document, time).unwrap().apply_state(&mut document).unwrap();
+				let mut still = scene::extract::extract(&document).guis;
+				assert_eq!(drawn.iter().map(|gui| gui.text).collect::<Vec<_>>(), expected[moment], "at {time} s: {actions}");
+				for gui in drawn.iter_mut().chain(&mut still) {
+					// (read from the same bytes, but each as a document of its own)
+					gui.referent = rbx_dom_weak::types::Ref::none();
+					scene::guis::kept_world_form(gui);
+				}
+				assert!(drawn == still, "at {time} s: {actions}");
+			}
+		}
+	}
+
+	/// A skinned part goes by its joints wherever they are, in the Lighting too: a clip that gives a Weld there another rig, takes it out
+	/// of the world or takes the Folder it is in out poses the part in each frame as a still of the same moment does, backwards too. So
+	/// does a Sky of a ViewportFrame's own, which is no part of the Lighting.
+	#[test]
+	fn a_clip_poses_a_part_by_the_joints_in_the_lighting() {
+		use rbx_dom_weak::types::{CFrame, ContentId, Matrix3, UDim, UDim2, Variant, Vector3};
+		use rbx_dom_weak::{InstanceBuilder, WeakDom};
+		let mut place = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = place.root_ref();
+		let workspace = place.insert(root, InstanceBuilder::new("Workspace").with_name("Workspace"));
+		let model = place.insert(workspace, InstanceBuilder::new("Model").with_name("Model"));
+		let at = |x: f32| Variant::CFrame(CFrame::new(Vector3::new(x, 0.0, 0.0), Matrix3::identity()));
+		let body = place.insert(model, InstanceBuilder::new("MeshPart").with_name("Body").with_property("MeshId", ContentId::from("rbxassetid://1")).with_property("HasSkinnedMesh", true).with_property("CFrame", at(0.0)));
+		let [first, _] = [("RigA", 1.0), ("RigB", 2.0)].map(|(name, x)| {
+			let rig = place.insert(model, InstanceBuilder::new("Part").with_name(name).with_property("CFrame", at(x)));
+			place.insert(rig, InstanceBuilder::new("Bone").with_name("Shared").with_property("CFrame", at(0.0)));
+			rig
+		});
+		// (a SurfaceGui in the world leaves its ViewportFrames empty)
+		let starter = place.insert(root, InstanceBuilder::new("StarterGui").with_name("StarterGui"));
+		let gui = place.insert(starter, InstanceBuilder::new("ScreenGui").with_name("Gui"));
+		let frame = place.insert(gui, InstanceBuilder::new("ViewportFrame").with_name("View").with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0))));
+		place.insert(frame, InstanceBuilder::new("Part").with_name("Shown").with_property("CFrame", at(0.0)));
+		place.insert(frame, InstanceBuilder::new("Sky").with_name("Sky").with_property("StarCount", 100i32));
+		let lighting = place.insert(root, InstanceBuilder::new("Lighting").with_name("Lighting"));
+		let joints = place.insert(lighting, InstanceBuilder::new("Folder").with_name("Joints"));
+		place.insert(joints, InstanceBuilder::new("Weld").with_name("Weld").with_property("Part0", Variant::Ref(first)).with_property("Part1", Variant::Ref(body)));
+		let mut bytes = Vec::new();
+		rbx_binary::to_writer(&mut bytes, &place, &[workspace, starter, lighting]).unwrap();
+		let read = |scene: &Scene| {
+			let part = scene.parts.iter().find(|part| part.path.ends_with("Body")).expect("Body");
+			let bone = part.skeleton.as_ref().map(|skeleton| skeleton.bones["Shared"].translation.x);
+			let stars = scene.guis.iter().flat_map(|gui| &gui.viewports).find_map(|view| Some(view.scene.environment.sky.as_ref()?.star_count));
+			(bone, stars)
+		};
+		// (where the Bone is and what the frame's Sky has before, between and after the two changes)
+		for (actions, expected) in [
+			(serde_json::json!([{"at": 0.4, "target": "Lighting.Joints.Weld", "set": {"Part0": "Workspace.Model.RigB"}}, {"at": 0.8, "target": "Lighting.Joints.Weld", "parent": ""}]), [(Some(1.0), Some(100)), (Some(2.0), Some(100)), (None, Some(100))]),
+			(serde_json::json!([{"at": 0.4, "target": "Lighting.Joints", "parent": ""}, {"at": 0.8, "target": "Lighting.Joints", "parent": "Lighting"}]), [(Some(1.0), Some(100)), (None, Some(100)), (Some(1.0), Some(100))]),
+			(serde_json::json!([{"at": 0.4, "target": "StarterGui.Gui.View.Sky", "set": {"StarCount": 200}}, {"at": 0.8, "target": "StarterGui.Gui.View.Sky", "parent": ""}]), [(Some(1.0), Some(100)), (Some(1.0), Some(200)), (Some(1.0), None)]),
+		] {
+			let job = VideoJob { playback: Some(serde_json::from_value(serde_json::json!({"actions": actions})).unwrap()), ..clip("place.rbxl") };
+			let scenes = SceneCache::default();
+			let builder = Builder::new(|| Ok(bytes.clone()), &job, &scenes).unwrap();
+			let held = parking_lot::Mutex::new(Vec::new());
+			for (time, moment) in [(0.2f32, 0), (0.6, 1), (1.0, 2), (0.6, 1), (0.2, 0)] {
+				let drawn = read(&builder.scene_with(time, Some(&held)).unwrap());
+				let mut document = scene::load::read_bytes(&bytes).unwrap();
+				let _undo = job.playback.as_ref().unwrap().resolve_at(&document, time).unwrap().apply_state(&mut document).unwrap();
+				assert_eq!(drawn, read(&scene::extract::extract(&document)), "at {time} s: {actions}");
+				assert_eq!(drawn, expected[moment], "at {time} s: {actions}");
+			}
+		}
+	}
+
 	#[test]
 	fn a_clip_counts_what_any_frame_holds() {
 		// an effect the playback parents in after the first frame, as a game clones its effects in

@@ -2040,6 +2040,33 @@ fn environment_class(class: &str) -> bool {
 	matches!(class, "Sky" | "Atmosphere" | "BloomEffect" | "BlurEffect" | "ColorCorrectionEffect" | "ColorGradingEffect" | "DepthOfFieldEffect" | "SunRaysEffect")
 }
 
+#[cfg(test)]
+thread_local! {
+	/// The instances [`in_gui`] has looked at
+	static GUI_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Whether `referent` is a GUI or a GUI object, or in one: whatever it is, it is then part of what that GUI is drawn from (its image goes by all it
+/// holds, an effect too, and a ViewportFrame's Sky is the frame's own). `known`: this by the instance, so that many under the same ones ask those once.
+fn in_gui(document: &Document, referent: Ref, known: &mut std::collections::HashMap<Ref, bool>) -> bool {
+	let (mut path, mut current) = (Vec::new(), referent);
+	let within = loop {
+		if let Some(&within) = known.get(&current) {
+			break within;
+		}
+		let Some(instance) = document.dom.get_by_ref(current) else { break false };
+		#[cfg(test)]
+		GUI_STEPS.set(GUI_STEPS.get() + 1);
+		path.push(current);
+		if props::is_a(instance, "GuiBase") {
+			break true;
+		}
+		current = instance.parent();
+	};
+	known.extend(path.into_iter().map(|at| (at, within)));
+	within
+}
+
 /// The classes `enabled` turns on and off: effects, lights, Highlights, and post effects (with a Sky
 /// and an Atmosphere, which a playback keeps out of the Lighting while their Enabled is false).
 fn switchable(class: &str) -> bool {
@@ -5517,25 +5544,35 @@ impl Resolved<'_> {
 		self.channel(referent, property)?.initial.clone()
 	}
 
-	/// Whether all it changes over time is the Lighting, what is in it, the Terrain's Clouds, and the
-	/// post effects, Skies and Atmospheres it moves (which draw nothing in the world): what is drawn stays
-	/// as in the file, and each moment needs only its Lighting read again (video.rs).
+	/// Whether all it changes over time is the Lighting itself, the Terrain's Clouds, and Skies, Atmospheres and post effects, and all
+	/// it moves is such ones and Folders of them: these draw nothing in the world, so what is drawn stays as in the file, and each
+	/// moment needs only its Lighting read again (video.rs). Anything else in the Lighting counts as drawn. A joint there can pose a part of
+	/// the world (scene::bones), a part comes into the world with a `parent`, and an instance of the Lighting can be selected
+	/// ([`Document::select`]). What is in a GUI, or comes into one or out of it, is that GUI's content ([`in_gui`]).
 	pub fn changes_only_lighting(&self, document: &Document) -> bool {
 		let clouds = document.clouds();
-		let lit = |referent: Ref| -> bool {
-			if document.dom.get_by_ref(referent).is_some_and(|instance| environment_class(instance.class.as_str())) {
-				return true;
-			}
-			let mut current = referent;
-			while let Some(instance) = document.dom.get_by_ref(current) {
-				if Some(current) == document.lighting || Some(current) == clouds {
-					return true;
-				}
-				current = instance.parent();
-			}
-			false
+		let known = std::cell::RefCell::default();
+		let in_gui = |referent: Ref| in_gui(document, referent, &mut known.borrow_mut());
+		let lit = |referent: Ref| {
+			let effect = || document.dom.get_by_ref(referent).is_some_and(|instance| environment_class(instance.class.as_str())) && !in_gui(referent);
+			Some(referent) == document.lighting || Some(referent) == clouds || effect()
 		};
-		self.tracks.is_empty() && self.channels.iter().all(|channel| lit(channel.referent)) && self.parents.iter().all(|(referent, _)| lit(*referent)) && self.refs.iter().all(|(referent, ..)| lit(*referent))
+		let moves_only_lit = || {
+			let mut met = std::collections::HashSet::new();
+			let mut stack: Vec<Ref> = self.parents.iter().map(|(referent, _)| *referent).collect();
+			while let Some(referent) = stack.pop() {
+				if met.insert(referent)
+					&& let Some(instance) = document.dom.get_by_ref(referent)
+				{
+					if instance.class != "Folder" && !lit(referent) {
+						return false;
+					}
+					stack.extend(instance.children());
+				}
+			}
+			!self.parents.iter().any(|(moved, parents)| in_gui(*moved) || parents.iter().any(|&(_, parent)| in_gui(parent)))
+		};
+		self.tracks.is_empty() && self.channels.iter().all(|channel| lit(channel.referent)) && self.refs.iter().all(|(referent, ..)| lit(*referent)) && moves_only_lit()
 	}
 
 	/// Fills the extracted scene's history: each trail's points and each emitter's particles (when
@@ -7392,6 +7429,45 @@ pub mod spec {
 	}
 }
 
+
+#[cfg(test)]
+mod look_tests {
+	use super::*;
+
+	/// However many effects a class-filtered action sends to one deep Folder, and to another beside it, what is above them is looked at once.
+	#[test]
+	fn many_effects_sent_to_one_folder_ask_once_what_is_above_it() {
+		use crate::scene::build::ModelBuilder;
+		use rbx_dom_weak::InstanceBuilder;
+		for (effects, depth) in [(10, 1000), (1000, 1000), (1000, 10)] {
+			let mut model = ModelBuilder::new("Deep");
+			let store = model.child(model.model, InstanceBuilder::new("Folder").with_name("Store"));
+			for _ in 0..effects {
+				model.child(store, InstanceBuilder::new("BlurEffect"));
+			}
+			let mut at = model.model;
+			for level in 0..depth {
+				at = model.child(at, InstanceBuilder::new("Folder").with_name(format!("Level{level}")));
+			}
+			for name in ["First", "Second"] {
+				model.child(at, InstanceBuilder::new("Folder").with_name(name));
+			}
+			let document = model.into_document();
+			let deepest = (0..depth).map(|level| format!("Level{level}.")).collect::<String>();
+			let playback: Playback = serde_json::from_value(serde_json::json!({"actions": [
+				{"at": 1, "target": "Deep.Store", "class": "BlurEffect", "parent": format!("Deep.{deepest}First")},
+				{"at": 2, "target": "Deep.Store", "class": "BlurEffect", "parent": format!("Deep.{deepest}Second")},
+			]})).unwrap();
+			let resolved = playback.resolve(&document).unwrap();
+			assert_eq!(resolved.parents.len(), effects, "each effect moves");
+			let before = GUI_STEPS.get();
+			assert!(resolved.changes_only_lighting(&document));
+			let steps = GUI_STEPS.get() - before;
+			// (the effects, the levels, and the two Folders, the Store, the model and what holds it)
+			assert!((effects + depth..=effects + depth + 6).contains(&steps), "{effects} effects to {depth} levels: {steps} steps");
+		}
+	}
+}
 
 #[cfg(test)]
 mod switch_tests {
