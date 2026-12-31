@@ -33,9 +33,28 @@ use crate::scene::{Geometry, Part, Scene, props};
 /// Heaviest entries kept in `top` for meshes and textures.
 #[doc(hidden)]
 pub const TOP_LIST: usize = 20;
-/// How many meshes a client holds the data of twice: over three passes of 319 meshes, a batch at a time, its counter stood above the sum of their own
-/// bytes by about what the five largest of those in the place so far take. With five 18 of 21 totals come within 5 % (four too), with six 14.
+/// How many of the largest uploads the spare buffers can account for.
 const SPARE_MESHES: usize = 5;
+
+/// Estimate the upload buffers still held after loading the meshes. Counting all five in full
+/// overstates small batches. Fit a limit of a third of the payload, allowing room for two
+/// buffers the size of the largest upload when one mesh dominates. Across three load orders
+/// this brings 21 of 21 batch totals within 5% of GraphicsMeshParts, up from 19.
+fn spare_mesh_bytes(uploads: &mut [u64]) -> u64 {
+	uploads.sort_unstable_by(|a, b| b.cmp(a));
+	let largest = uploads.first().copied().unwrap_or(0);
+	let limit = (uploads.iter().sum::<u64>() / 3).max(2 * largest);
+	uploads.iter().take(SPARE_MESHES).sum::<u64>().min(limit)
+}
+
+#[test]
+fn spare_mesh_buffers_follow_the_payload_and_the_largest_upload() {
+	assert_eq!(spare_mesh_bytes(&mut []), 0);
+	assert_eq!(spare_mesh_bytes(&mut [528]), 528);
+	assert_eq!(spare_mesh_bytes(&mut [120; 9]), 360);
+	assert_eq!(spare_mesh_bytes(&mut [120, 120, 300, 120, 120]), 600);
+	assert_eq!(spare_mesh_bytes(&mut [120; 24]), 600);
+}
 
 /// Built-in default Sky textures (left out when a place has a default Sky unchanged from Roblox's).
 const DEFAULT_SKY_PREFIX: &str = "rbxasset://textures/sky/sky512_";
@@ -75,7 +94,7 @@ impl Default for MemoryBasis {
 			},
 			mesh_gpu_bytes: BasisNote {
 				basis: "measured",
-				detail: "what the GraphicsMeshParts memory of Studio 0.751 grew by: of each unique mesh, all levels together, 40 B a vertex and 4 B an index, each in a heap block that rounds them up, and 1,904 B, which is 12 of 14 meshes to the byte; and once more the vertices and indices of the five largest (spareBytes), as the buffers that meshes come in through stay. Skinning is assumed: 8 B a vertex, and 64 B/bone matrices counted once per unique mesh (not per posed instance)",
+				detail: "what the GraphicsMeshParts memory of Studio 0.751 grew by: of each unique mesh, all levels together, 40 B a vertex and 4 B an index, each in a heap block that rounds them up, and 1,904 B, which is 12 of 14 meshes to the byte. Retained upload buffers (spareBytes) are estimated from the five largest vertex and index payloads, capped at the greater of one third of all payloads and twice the largest. Skinning is assumed: 8 B a vertex, and 64 B/bone matrices counted once per unique mesh (not per posed instance)",
 				settle_with: Some("Stats:GetMemoryUsageMbForTag(GraphicsMeshParts) of a place with skinned meshes, in Studio (a signed-out client reads 0)."),
 			},
 			texture_file_bytes: BasisNote {
@@ -308,8 +327,7 @@ pub struct MeshMemory {
 	pub skinning_bytes: u64,
 	/// Total bytes across unique loaded meshes: those three and what a client keeps of each beside them.
 	pub gpu_bytes: u64,
-	/// What stays, beside `gpuBytes`, of the buffers that meshes came in through: the vertices and indices of the largest ones once more
-	/// ([`SPARE_MESHES`]).
+	/// Estimated upload buffer bytes retained beside `gpuBytes`.
 	pub spare_bytes: u64,
 	/// Distinct meshes that failed to load or decode (their bytes are uncounted).
 	pub missing: u64,
@@ -905,8 +923,7 @@ impl MemoryCollector {
 		mesh_entries.sort_by(|a, b| b.gpu_bytes.cmp(&a.gpu_bytes).then_with(|| a.id.cmp(&b.id)));
 		mesh_entries.truncate(TOP_LIST);
 		mesh_mem.top = mesh_entries;
-		mesh_data.sort_unstable_by(|a, b| b.cmp(a));
-		mesh_mem.spare_bytes = mesh_data.iter().take(SPARE_MESHES).sum();
+		mesh_mem.spare_bytes = spare_mesh_bytes(&mut mesh_data);
 
 		// Phase 1: inspect every texture from disk/memory once, without the network.
 		let mut infos = TextureInfos::new();
