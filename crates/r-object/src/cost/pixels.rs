@@ -42,10 +42,15 @@ pub struct ViewPixels {
 	pub pane_light: f64,
 	/// Per solid part that its SurfaceAppearance's alpha cuts out: of `part_blended`, no more than [`SHADED_LAYERS`] a pixel. It is not in `part_blended_light`.
 	pub part_cut: HashMap<usize, f64>,
+	/// Distinct pixels under cutouts and the subset exceeding the layer limit.
+	pub cut_pixels: u64,
+	pub cut_over_limit: u64,
 	/// The lights (indices in `Scene::lights`) whose reach is in the view, whatever they light.
 	pub lamps: Vec<usize>,
 	/// Per item (index in `Analysis::items`) of an emitter, beam or trail: its blended fragments.
 	pub effect_blended: HashMap<usize, u64>,
+	/// Effect fragments behind opaque depth, including fully hidden triangles.
+	pub effect_hidden: HashMap<usize, u64>,
 	pub effect_units: HashMap<usize, f64>,
 	/// Per light (index in `Scene::lights`): opaque pixels in its range, and their units (charged when
 	/// the quality lights per pixel).
@@ -142,41 +147,47 @@ struct Flat {
 const LANES: usize = 8;
 
 impl Flat {
-	/// Whether the triangle covers the pixel at `x` of the row at `py`, in front of `depth`.
-	fn covers_one(&self, x: i64, py: f32, depth: f32) -> bool {
+	/// Coverage before and after the opaque depth test.
+	fn covers_one(&self, x: i64, py: f32, depth: f32) -> (bool, bool) {
 		let (a, b, c) = (self.a, self.b, self.c);
 		let px = x as f32 + 0.5 + 0.71e-4;
 		let w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / self.area;
 		let w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / self.area;
 		let w2 = 1.0 - w0 - w1;
 		if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-			return false;
+			return (false, false);
 		}
-		w0 * a.z + w1 * b.z + w2 * c.z >= depth
+		(true, w0 * a.z + w1 * b.z + w2 * c.z >= depth)
 	}
 
 	/// The covered ones of a row's pixels `x0..=x1` in front of `depths` (the whole row's), told to `pixels` as a first
 	/// pixel and a bit for each of the [`LANES`] from it.
-	fn covers(&self, (x0, x1): (i64, i64), py: f32, depths: &[f32], pixels: &mut impl FnMut(usize, u32)) {
+	fn covers(&self, (x0, x1): (i64, i64), py: f32, depths: &[f32], pixels: &mut impl FnMut(usize, u32)) -> u64 {
+		let mut hidden = 0;
 		let mut x = x0;
 		#[cfg(target_arch = "x86_64")]
 		if std::arch::is_x86_feature_detected!("avx2") {
 			// SAFETY: the processor has AVX2
-			x = unsafe { self.covers_avx2((x0, x1), py, depths, pixels) };
+			(x, hidden) = unsafe { self.covers_avx2((x0, x1), py, depths, pixels) };
 		}
 		while x <= x1 {
-			if self.covers_one(x, py, depths[x as usize]) {
+			let (inside, visible) = self.covers_one(x, py, depths[x as usize]);
+			if visible {
 				pixels(x as usize, 1);
+			} else if inside {
+				hidden += 1;
 			}
 			x += 1;
 		}
+		hidden
 	}
 
 	/// [`Self::covers`] with [`Self::covers_one`]'s operations in their order, as far as the row has eight pixels to
-	/// read: the first pixel left.
+	/// read. Returns the first pixel left and the number rejected by depth.
 	#[cfg(target_arch = "x86_64")]
 	#[target_feature(enable = "avx2")]
-	fn covers_avx2(&self, (x0, x1): (i64, i64), py: f32, depths: &[f32], pixels: &mut impl FnMut(usize, u32)) -> i64 {
+	fn covers_avx2(&self, (x0, x1): (i64, i64), py: f32, depths: &[f32], pixels: &mut impl FnMut(usize, u32)) -> (i64, u64) {
+		let mut hidden = 0;
 		use std::arch::x86_64::*;
 		let all = |value: f32| _mm256_set1_ps(value);
 		let (a, b, c, area) = (self.a, self.b, self.c, all(self.area));
@@ -197,19 +208,23 @@ impl Flat {
 			let z = _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(w0, all(a.z)), _mm256_mul_ps(w1, all(b.z))), _mm256_mul_ps(w2, all(c.z)));
 			let covered = _mm256_andnot_ps(out, _mm256_cmp_ps::<_CMP_GE_OQ>(z, depth));
 			let left = (x1 - x + 1).min(LANES as i64) as u32;
-			let bits = _mm256_movemask_ps(covered) as u32 & ((1 << left) - 1);
+			let mask = (1 << left) - 1;
+			let bits = _mm256_movemask_ps(covered) as u32 & mask;
+			hidden += u64::from((mask & !(_mm256_movemask_ps(out) as u32) & !bits).count_ones());
 			if bits != 0 {
 				pixels(x as usize, bits);
 			}
 			x += LANES as i64;
 		}
-		x
+		(x, hidden)
 	}
 }
 
 /// Rasterizes a world-space triangle into a `width` x `height` raster, calling `pixels` with the covered pixels that lie
 /// in front of `depth` (reversed infinite Z, as the renderer's): the index of the first of eight, and a bit for each.
-fn raster(view: &glam::Mat4, triangle: [Vec3; 3], width: u32, height: u32, depth: &[f32], pixels: &mut impl FnMut(usize, u32)) {
+/// Returns the number of covered samples rejected by opaque depth.
+fn raster(view: &glam::Mat4, triangle: [Vec3; 3], width: u32, height: u32, depth: &[f32], pixels: &mut impl FnMut(usize, u32)) -> u64 {
+	let mut hidden = 0;
 	let clip = triangle.map(|corner| *view * corner.extend(1.0));
 	// clip against the near side (w above a hair), then fan the polygon
 	const NEAR: f32 = 1e-3;
@@ -228,7 +243,7 @@ fn raster(view: &glam::Mat4, triangle: [Vec3; 3], width: u32, height: u32, depth
 		}
 	}
 	if corners < 3 {
-		return;
+		return 0;
 	}
 	let screen = polygon.map(|c| Vec3::new((c.x / c.w * 0.5 + 0.5) * width as f32, (0.5 - c.y / c.w * 0.5) * height as f32, c.z / c.w));
 	for fan in 1..corners - 1 {
@@ -249,9 +264,10 @@ fn raster(view: &glam::Mat4, triangle: [Vec3; 3], width: u32, height: u32, depth
 		for y in y0..=y1 {
 			let py = y as f32 + 0.5 + 1.37e-4;
 			let row = y as usize * width as usize;
-			flat.covers((x0, x1), py, &depth[row..row + width as usize], &mut |x, bits| pixels(row + x, bits));
+			hidden += flat.covers((x0, x1), py, &depth[row..row + width as usize], &mut |x, bits| pixels(row + x, bits));
 		}
 	}
+	hidden
 }
 
 /// The readback has counts by part and by pixel, but no depth or owner for a
@@ -556,6 +572,8 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 				continue;
 			}
 			let cut = cut_layers.map_or(0, |counts| counts[from + x]);
+			out.cut_pixels += u64::from(cut != 0);
+			out.cut_over_limit += u64::from(f64::from(cut) > SHADED_LAYERS);
 			shaded += f64::from(cut).min(SHADED_LAYERS);
 			// Only one owner and one face are unambiguous. Count that face in place of the depth proxy.
 			if let Some(pane) = &pane && !near.is_empty() && total - cut == 1 {
@@ -654,10 +672,10 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			}
 			_ => continue,
 		}
-		let mut fragments = 0u64;
+		let (mut fragments, mut hidden) = (0u64, 0u64);
 		let w = if item.kind == Kind::Emitter { weight::PARTICLE } else { weight::BLENDED };
 		for triangle in triangles {
-			raster(&view_projection, triangle, width, height, &layers.depth, &mut |first, bits| {
+			hidden += raster(&view_projection, triangle, width, height, &layers.depth, &mut |first, bits| {
 				fragments += u64::from(bits.count_ones());
 				if maps {
 					for pixel in (0..LANES).filter(|lane| bits >> lane & 1 != 0).map(|lane| first + lane) {
@@ -666,6 +684,9 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 					}
 				}
 			});
+		}
+		if hidden > 0 {
+			out.effect_hidden.insert(index, (hidden as f64 * share as f64).round() as u64);
 		}
 		if fragments > 0 {
 			let fragments = (fragments as f64 * share as f64).round() as u64;
@@ -760,7 +781,10 @@ mod tests {
 				triangle[2] = triangle[1];
 			}
 			let (mut ours, mut theirs) = (Vec::new(), Vec::new());
-			raster(&view, triangle, width, height, &depth, &mut |first, bits| each(first, bits, &mut |pixel| ours.push(pixel)));
+			let hidden = raster(&view, triangle, width, height, &depth, &mut |first, bits| each(first, bits, &mut |pixel| ours.push(pixel)));
+			let mut submitted = 0;
+			raster_one_by_one(&view, triangle, width, height, &vec![f32::NEG_INFINITY; depth.len()], &mut |_| submitted += 1);
+			assert_eq!(ours.len() as u64 + hidden, submitted, "round {round}");
 			raster_one_by_one(&view, triangle, width, height, &depth, &mut |pixel| theirs.push(pixel));
 			assert_eq!(ours, theirs, "round {round}");
 			total += ours.len();
@@ -779,12 +803,14 @@ mod tests {
 		// a quad over the whole view at distance 8: behind the wall, in front of the sky
 		let quad = [[Vec3::new(-20.0, -20.0, 2.0), Vec3::new(20.0, -20.0, 2.0), Vec3::new(20.0, 20.0, 2.0)], [Vec3::new(-20.0, -20.0, 2.0), Vec3::new(20.0, 20.0, 2.0), Vec3::new(-20.0, 20.0, 2.0)]];
 		let mut covered = vec![0u32; (width * height) as usize];
+		let mut hidden = 0;
 		for triangle in quad {
-			raster(&view, triangle, width, height, &depth, &mut |first, bits| each(first, bits, &mut |pixel| covered[pixel] += 1));
+			hidden += raster(&view, triangle, width, height, &depth, &mut |first, bits| each(first, bits, &mut |pixel| covered[pixel] += 1));
 		}
 		let left: u32 = (0..height).flat_map(|y| (0..16).map(move |x| (y * width + x) as usize)).map(|index| covered[index]).sum();
 		let right: u32 = (0..height).flat_map(|y| (16..32).map(move |x| (y * width + x) as usize)).map(|index| covered[index]).sum();
 		assert_eq!(left, 0, "hidden by the wall");
+		assert_eq!(hidden, 16 * 32);
 		assert_eq!(right, 16 * 32, "every pixel of the right half once (the shared edge drawn once)");
 	}
 
@@ -915,6 +941,7 @@ mod tests {
 		let counted = count(&layers, true);
 		let _ = std::fs::remove_dir_all(&state);
 		assert_eq!(scene.parts.iter().map(|part| cut_out(part)).collect::<Vec<_>>(), [false, true, false]);
+		assert_eq!((counted.cut_pixels, counted.cut_over_limit), (3, 2));
 		assert_eq!(counted.part_cut, HashMap::from([(1, 10.0 + 3.0 + 10.0)]));
 		assert_eq!((counted.lamps.as_slice(), &counted.lights[..]), (&[0][..], &[1, 1, 0, 0][..]));
 		assert_eq!(counted.part_blended_light, HashMap::from([(2, 10.0 + 1.0)]));
@@ -922,6 +949,7 @@ mod tests {
 		layers.cut = Some(vec![40, 0, 8, 0]);
 		let moved = count(&layers, true);
 		assert_eq!(moved.layers, counted.layers);
+		assert_eq!((moved.cut_pixels, moved.cut_over_limit), (2, 1));
 		assert_eq!(moved.part_cut, HashMap::from([(1, 18.0)]));
 		assert_eq!(moved.part_blended_light, HashMap::from([(2, 4.0)]));
 		// Overlap beyond 16 bits in each class. Only the cutouts are capped.
@@ -929,6 +957,7 @@ mod tests {
 		layers.cut = Some(vec![70_000, 0, 0, 0]);
 		layers.part_blended = vec![0, 70_000, 90_000];
 		let overlap = count(&layers, false);
+		assert_eq!((overlap.cut_pixels, overlap.cut_over_limit), (1, 1));
 		assert_eq!(overlap.part_cut, HashMap::from([(1, 10.0)]));
 		assert_eq!(overlap.part_blended_light, HashMap::from([(2, 90_000.0)]));
 		layers.cut = None;
@@ -939,6 +968,7 @@ mod tests {
 		layers.part_blended = vec![0, 0, 160_000];
 		let clear = count(&layers, false);
 		assert!(clear.part_cut.is_empty());
+		assert_eq!((clear.cut_pixels, clear.cut_over_limit), (0, 0));
 		assert_eq!(clear.part_blended_light, HashMap::from([(2, 160_000.0)]));
 	}
 

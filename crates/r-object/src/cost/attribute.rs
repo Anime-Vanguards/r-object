@@ -480,6 +480,21 @@ pub struct CardWork {
 	/// Those of parts that the alpha of a SurfaceAppearance cuts out (a tree's leaves), no more than [`super::pixels::SHADED_LAYERS`] a pixel.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub cut: f64,
+	/// Cutout fragments in front of opaque depth before the per-pixel limit. Includes `cut`.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub cut_raw: f64,
+	/// Distinct pixels covered by cutouts, counted once across the view.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub cut_pixels: f64,
+	/// Of `cut_pixels`, those where the limit discarded layers.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub cut_over_limit: f64,
+	/// Particle fragments behind opaque depth, excluded from `particles`.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub particles_hidden: f64,
+	/// Beam and trail fragments behind opaque depth, excluded from `ribbons`.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub ribbons_hidden: f64,
 	/// Those of particles, and of beams and trails.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub particles: f64,
@@ -598,6 +613,11 @@ impl CardWork {
 			neon: of(self.neon, other.neon),
 			glass: of(self.glass, other.glass),
 			cut: of(self.cut, other.cut),
+			cut_raw: of(self.cut_raw, other.cut_raw),
+			cut_pixels: of(self.cut_pixels, other.cut_pixels),
+			cut_over_limit: of(self.cut_over_limit, other.cut_over_limit),
+			particles_hidden: of(self.particles_hidden, other.particles_hidden),
+			ribbons_hidden: of(self.ribbons_hidden, other.ribbons_hidden),
 			particles: of(self.particles, other.particles),
 			ribbons: of(self.ribbons, other.ribbons),
 			quads: of(self.quads, other.quads),
@@ -711,7 +731,7 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 		let as_drawn = scale * part_times.get(index).copied().unwrap_or(1.0);
 		let fragments = count as f64 * as_drawn;
 		let counts = if let Some(&cut) = pixels.part_cut.get(index) {
-			CardWork { cut: cut * scale, ..Default::default() }
+			CardWork { cut: cut * scale, cut_raw: count as f64 * scale, ..Default::default() }
 		} else if part.transparency > 0.0 && part.material == super::pixels::NEON {
 			CardWork { neon: fragments, ..Default::default() }
 		} else if part.transparency > 0.0 && part.material == super::GLASS && part.surface_appearance.is_none() {
@@ -734,9 +754,20 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 		ribbons |= counts.ribbons > 0.0;
 		add(owners.item(analysis, index), counts);
 	}
+	for (&index, &count) in &pixels.effect_hidden {
+		let hidden = count as f64 * scale * times(index);
+		let counts = if analysis.items[index].kind == Kind::Emitter { CardWork { particles_hidden: hidden, ..Default::default() } } else { CardWork { ribbons_hidden: hidden, ..Default::default() } };
+		add(owners.item(analysis, index), counts);
+	}
 	let shading_passes = [clear, cutout, particles, ribbons, lit].into_iter().filter(|&seen| seen).count() as f64;
 	if solid || shading_passes > 0.0 {
-		add(Ref::none(), CardWork { solid_passes: f64::from(solid), shading_passes, ..Default::default() });
+		add(Ref::none(), CardWork {
+			solid_passes: f64::from(solid),
+			shading_passes,
+			cut_pixels: pixels.cut_pixels as f64 * scale,
+			cut_over_limit: pixels.cut_over_limit as f64 * scale,
+			..Default::default()
+		});
 	}
 	for &light in &pixels.lamps {
 		add(owners.light(light), CardWork { lamps: 1.0, ..Default::default() });
@@ -1937,6 +1968,7 @@ mod tests {
 			part_blended: HashMap::from([(0, 100), (1, 40), (2, 30), (3, 9)]),
 			part_blended_light: HashMap::from([(0, 50.0), (1, 20.0)]),
 			part_cut: HashMap::from([(3, 5.0)]),
+			cut_pixels: 3,
 			..Default::default()
 		};
 		let mut work = view(&scene, &analysis, &owners, &InstanceIds::new(&document), &cost, &camera, Some(&pixels), &preset, &quality);
@@ -1947,10 +1979,10 @@ mod tests {
 		assert_eq!(of(0).card, CardWork { clear: 400.0, lit: 200.0, ..drawn(1.0) });
 		assert_eq!(of(1).card, CardWork { clear: 320.0, lit: 160.0, ..drawn(2.0) });
 		assert_eq!(of(2).card, CardWork { neon: 240.0, ..drawn(2.0) });
-		assert_eq!(of(3).card, CardWork { cut: 20.0, ..drawn(1.0) });
+		assert_eq!(of(3).card, CardWork { cut: 20.0, cut_raw: 36.0, ..drawn(1.0) });
 		let field = CardWork { field: 1920.0 * 1080.0, near_field: 1920.0 * 1080.0, field_full_passes: 2.0, ..Default::default() };
 		assert_eq!(work.by_instance[&blur].card, field);
-		let parts = CardWork { solid_passes: 1.0, shading_passes: 3.0, clear: 720.0, lit: 360.0, neon: 240.0, cut: 20.0, ..drawn(6.0) };
+		let parts = CardWork { solid_passes: 1.0, shading_passes: 3.0, clear: 720.0, lit: 360.0, neon: 240.0, cut: 20.0, cut_raw: 36.0, cut_pixels: 12.0, ..drawn(6.0) };
 		assert_eq!(work.total.card, parts.with(&field, |a, b| a + b));
 		// Two clear parts and a second blur list still share one clear setup.
 		let shared = &work.by_instance[&Ref::none()].card;
