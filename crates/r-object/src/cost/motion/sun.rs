@@ -230,6 +230,8 @@ pub(super) struct Held {
 	apart: HashMap<Ref, Arrival>,
 	visitors: HashMap<u64, Visitors>,
 	windows: [Option<Window>; 4],
+	/// No groups were within shadow reach on the previous update.
+	vacant: bool,
 	/// The last direction drawn, even through consecutive frames without light.
 	light: Option<Vec3>,
 	/// When it first came on or last turned, if it did since the first frame.
@@ -344,6 +346,7 @@ impl Held {
 	fn resume(&mut self, before: &Sky, was: &View, at: f32) {
 		self.turn(before.light, at - 2.0 * FRAME);
 		self.light = before.light;
+		self.vacant = false;
 		self.windows = [None; 4];
 		if let Some(light) = before.light {
 			let axes = Axes::of(light);
@@ -369,6 +372,7 @@ impl Held {
 		let Some(light) = now.light else {
 			// Relighting redraws the windows, but only a turn starts another 300 frames.
 			self.windows = [None; 4];
+			self.vacant = false;
 			return drawn;
 		};
 		let axes = Axes::of(light);
@@ -380,8 +384,11 @@ impl Held {
 		// With no group in reach there is no shadow pass, even on a zoom or when the last group left.
 		// An invisible part or a part that casts nothing still keeps its group in this test.
 		if groups.is_empty() {
+			self.vacant = true;
 			return drawn;
 		}
+		// On return the copies are made again, but the windows and the groups' rest clocks survive.
+		let returned = std::mem::take(&mut self.vacant) && view != was;
 		// (what changed or left has its shadow taken out where it was)
 		let changed = before.groups.0.iter().filter(|(key, group)| now.groups.0.get(*key).is_none_or(|now| now.state != group.state));
 		let left: Vec<Laid> = changed.filter_map(|(_, group)| Some(axes.lay(group.bounds?))).filter(|laid| sight.shows(laid)).collect();
@@ -449,7 +456,7 @@ impl Held {
 				} else {
 					whole
 				};
-				if refresh || inside.iter().any(|(_, _, kept)| kept.turned) {
+				if returned || refresh || inside.iter().any(|(_, _, kept)| kept.turned) {
 					self.lit.remade += ground;
 					drawn.add(others.batches.len() as u64, others.triangles);
 				}
@@ -980,6 +987,30 @@ mod tests {
 		field.next((0.0, -4.0), field.frame, away);
 		field.next((0.0, -4.0), field.frame, ahead);
 		assert_eq!(field.shaken((0.0, -4.0), 4), [(5, 9_522)]);
+	}
+
+	#[test]
+	fn an_empty_view_keeps_the_rest_clock_but_the_copy_is_made_again_on_return() {
+		// Client 0.751, twenty cells of four balls each, with a moving block in its own cell.
+		let home = view(SPOT, 0.0, 0.0, 70.0);
+		let away = view(SPOT + Vec3::X * 4000.0, 0.0, 0.0, 70.0);
+		let block = (0.0, -634.0 / 128.0);
+		for (before, absence) in [(325, 320), (325, 600), (325, 640), (325, 760), (35, 760)] {
+			let mut field = Field::new(6.0, 1, 0, &[]);
+			for x in -5..5 {
+				for y in 0..2 {
+					for n in 0..4 {
+						field.balls.push((Ref::new(), SPOT + Vec3::new((128 * x + 52 + 8 * n) as f32, (64 * y + 20) as f32, -448.0)));
+					}
+				}
+			}
+			field.shaken(block, before);
+			for _ in 0..absence {
+				assert_eq!(field.next(block, field.frame + 1, away), (0, 0));
+			}
+			assert_eq!(field.next(block, field.frame + 1, home), (6, 20_756));
+			assert_eq!(field.shaken(block, 305), [(4, 18)]);
+		}
 	}
 
 	#[test]
