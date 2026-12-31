@@ -2447,7 +2447,9 @@ fn ranked_occluders<'a>(occluders: impl IntoIterator<Item = &'a Occluder>, culle
 				return false;
 			}
 			if let Err((cells, needed)) = occluder.large_enough(culler) {
-				too_detailed(occluder, cells, needed);
+				if occluder.detail.is_some() {
+					too_detailed(occluder, cells, needed);
+				}
 				return false;
 			}
 			culler.screen_extent(occluder.bounds).1 >= OCCLUDER_MIN_PIXELS
@@ -6391,9 +6393,29 @@ mod tests {
 			let needed = detailed(faces, [0.0, 0.0, front], Affine3A::IDENTITY, Vec3::ONE).cells_needed(Vec3::Z * 10.0);
 			assert!((needed / cells - 1.0f32).abs() < 0.07, "{faces} faces filling {front} of the box: {needed}, the client's {cells}");
 		}
-		// a block's own shape at any size
-		let block = Occluder { detail: None, ..detailed(6, [1.0; 3], Affine3A::IDENTITY, Vec3::ONE) };
-		assert_eq!(block.cells_needed(Vec3::Z * 10.0), 0.0);
+		// a block has no mesh detail limit
+		let block = Occluder { positions: None, detail: None, ..detailed(6, [1.0; 3], Affine3A::IDENTITY, Vec3::ONE) };
+		assert_eq!(block.cells_needed(Vec3::Z * 10.0), 16.0);
+	}
+
+	/// A thin upright wall in front of a small block (client 0.751). Its longer edge clears the
+	/// pixel cutoff in both cases. The change in visibility follows projected size across distances.
+	#[test]
+	fn a_small_wall_needs_enough_area_to_hide_a_block() {
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1280, 720);
+		let aspect = 16.0 / 9.0;
+		for distance in [400.0, 8_000.0, 24_000.0] {
+			let cell = distance * 2.0 * 35_f32.to_radians().tan() / 256.0;
+			let target = world_box(&Affine3A::from_translation(-Vec3::Z * distance * 1.6), Vec3::splat(cell * 1.6 * 0.24));
+			for (scale, hides) in [(3.5, false), (4.0, true)] {
+				let size = Vec3::new(0.5, 2.0, 0.08) * (cell * scale);
+				let wall = Occluder { positions: None, detail: None, ..detailed(6, [1.0; 3], Affine3A::from_translation(-Vec3::Z * distance), size) };
+				let mut depth = Culler::measured(&camera, aspect);
+				let ranked = ranked_occluders([&wall], &depth, &camera, |_, _, _| unreachable!());
+				depth.occlude_all(ranked.iter().map(|(_, wall)| (&wall.shape, 0)));
+				assert_eq!(!depth.visible(target), hides, "{distance} studs, scale {scale}");
+			}
+		}
 	}
 
 	/// A mesh whose box alone holds the camera hides what its faces stand before; a part's own shape does not (client 0.751: a building

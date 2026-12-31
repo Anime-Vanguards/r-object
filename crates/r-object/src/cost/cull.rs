@@ -468,10 +468,14 @@ impl Culler {
 	fn sized(camera: &Camera, aspect: f32, (width, height): (u32, u32), extent_height: u32, cells: bool) -> Self {
 		let view = camera.world.inverse();
 		// (as far as 100,000 studs from where the camera stands, which an orthographic one's eye is behind)
-		let projection = Mat4::perspective_rh(camera.fov.to_radians(), aspect, camera.near.max(0.01), camera.pull + 100_000.0);
+		let far = camera.pull + 100_000.0;
+		let projection = Mat4::perspective_rh(camera.fov.to_radians(), aspect, camera.near.max(0.01), far);
 		let clip = projection * Mat4::from(view);
 		let rows = [clip.row(0), clip.row(1), clip.row(2), clip.row(3)];
-		let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[2], rows[3] - rows[2]].map(|plane| plane / plane.truncate().length().max(1e-12));
+		// Subtracting the clip rows loses the far plane to cancellation at this near/far ratio.
+		// In view space the inside half-space is simply z + far >= 0.
+		let far_plane = Mat4::from(view).row(2) + Vec4::W * far;
+		let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[2], far_plane].map(|plane| plane / plane.truncate().length().max(1e-12));
 		Self {
 			view,
 			projection,
@@ -772,11 +776,17 @@ impl Culler {
 	/// The cells of [`grid`] the rectangle on screen around a box's `corners` takes inside the view, half a one more each way
 	/// than it measures (it takes whole cells); all of them for a box reaching the near plane.
 	pub fn cells(&self, corners: [Vec3; 8]) -> f32 {
+		self.cell_area(corners, 0.5)
+	}
+
+	/// Clipped area in grid cells with an allowance on each dimension for partial cells.
+	#[doc(hidden)]
+	pub fn cell_area(&self, corners: [Vec3; 8], extra: f32) -> f32 {
 		let (across, down) = (self.grid.0 as f32 / self.width as f32, self.grid.1 as f32 / self.height as f32);
 		let Some((low, high)) = self.around(corners) else { return (self.grid.0 * self.grid.1) as f32 };
 		let wide = (high.0.min(self.width as f32) - low.0.max(0.0)).max(0.0) * across;
 		let tall = (high.1.min(self.height as f32) - low.1.max(0.0)).max(0.0) * down;
-		(wide + 0.5) * (tall + 0.5)
+		(wide + extra) * (tall + extra)
 	}
 
 	/// A world box's rectangle on screen in the buffer's pixels, its low and high corner; None for a box reaching the near plane.
@@ -1402,6 +1412,19 @@ mod tests {
 		assert!(culler.in_frustum((Vec3::new(-1.0, -1.0, -12.0), Vec3::new(1.0, 1.0, -10.0))));
 		// far off to the side
 		assert!(!culler.in_frustum((Vec3::new(200.0, -1.0, -12.0), Vec3::new(202.0, 1.0, -10.0))));
+	}
+
+	#[test]
+	fn a_distant_camera_keeps_the_full_view_distance() {
+		for pull in [0.0, 5_000.0] {
+			let eye = Vec3::Y * (95_000.0 + pull);
+			let world = Affine3A::from_translation(eye) * Affine3A::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+			let view = Culler::measured(&Camera { eye, world, pull, ..camera() }, 16.0 / 9.0);
+			let sees = |height| view.in_frustum(world_box(&Affine3A::from_translation(Vec3::Y * height), Vec3::splat(2.0)));
+			assert!(sees(-100.0));
+			assert!(sees(-5_000.0));
+			assert!(!sees(-5_002.0));
+		}
 	}
 
 	#[test]

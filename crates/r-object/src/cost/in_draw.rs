@@ -32,7 +32,7 @@ pub struct Occluder {
 	pub size: Vec3,
 	#[doc(hidden)]
 	pub shape: cull::Shape,
-	/// A mesh's distinct vertex positions (None: a part's own shape, which any size occludes).
+	/// A mesh's distinct vertex positions (None: a part's own shape, which has no mesh detail limit).
 	#[doc(hidden)]
 	pub positions: Option<u32>,
 	/// And what it must be large enough on screen for ([`Occluder::cells_needed`]).
@@ -56,19 +56,25 @@ impl Occluder {
 	/// ([`cull::Culler::cells`]) and those it needs.
 	#[doc(hidden)]
 	pub fn large_enough(&self, culler: &Culler) -> Result<(), (f32, f32)> {
-		if self.detail.is_none() {
-			return Ok(());
-		}
-		let (cells, needed) = (culler.cells(cull::box_corners(&self.cframe, self.size)), self.cells_needed(culler.eye));
+		// A long edge alone can admit thin walls covering only a few cells. Measure the box we
+		// actually rasterize, including the smaller box inside a ball or cylinder.
+		let cells = match (&self.shape, self.detail.as_ref()) {
+			(_, Some(_)) => culler.cells(cull::box_corners(&self.cframe, self.size)),
+			(cull::Shape::Block(corners), None) => culler.cell_area(*corners, 0.0),
+			_ => return Ok(()),
+		};
+		let needed = self.cells_needed(culler.eye);
 		if cells >= needed { Ok(()) } else { Err((cells, needed)) }
 	}
 
-	/// The cells of the occlusion buffer it must take on screen before it hides anything from `eye`: none for a part's own shape,
+	/// The cells of the occlusion buffer it must take on screen before it hides anything from `eye`: a fixed area for a block,
 	/// for a mesh [`OCCLUDER_CELLS_PER_FACE`] for each of its faces, and as many more as it leaves its box emptier
 	/// ([`meshes::Detail::fill`]), each axis weighed by how far the camera looks along it.
 	#[doc(hidden)]
 	pub fn cells_needed(&self, eye: Vec3) -> f32 {
-		let Some(detail) = &self.detail else { return 0.0 };
+		let Some(detail) = &self.detail else {
+			return if matches!(self.shape, cull::Shape::Block(_)) { BLOCK_MIN_CELLS } else { 0.0 };
+		};
 		let along = self.inv_cframe.transform_vector3(Vec3::from(self.cframe.translation) - eye).abs();
 		let fill = along.dot(Vec3::from(detail.fill)) / along.dot(Vec3::ONE).max(f32::MIN_POSITIVE);
 		OCCLUDER_CELLS_PER_FACE * detail.faces as f32 / fill.max(f32::MIN_POSITIVE)
@@ -80,6 +86,9 @@ impl Occluder {
 /// it" (client 0.751: the size from which 159 meshes hid a block behind them, and ten of them from six sides
 /// each: notes/occlusion.md "Occluders").
 const OCCLUDER_CELLS_PER_FACE: f32 = 4.1;
+// Approximate area at which a block starts hiding a target (client 0.751, small walls at
+// 400, 8,000 and 24,000 studs). The transition varies with aspect and position within a cell.
+const BLOCK_MIN_CELLS: f32 = 16.0;
 /// Occluders smaller than this many pixels of a 256-pixel-wide view on their longer side are not
 /// rasterized.
 #[doc(hidden)]
