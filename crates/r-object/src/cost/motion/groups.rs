@@ -10,13 +10,21 @@
 
 use std::collections::{HashMap, HashSet};
 
-use glam::IVec3;
+use glam::{IVec3, Vec3};
 use rbx_dom_weak::types::Ref;
 
 use super::{Bounds, hashed};
 
 pub(super) const FRAME: f32 = 1.0 / 60.0;
 const RECENT: f32 = 5.0;
+
+/// A middle just short of a boundary can cast with the cell beyond it. In a corner test
+/// at -0.01437 studs the two adjacent cells gave opposite results for two lamps.
+/// Estimate the margin by the smallest power of two that covers that offset.
+/// Leave the actual boxes alone, including for the planes of each lamp.
+fn lamp_cell(middle: Vec3) -> Option<IVec3> {
+	crate::lod::group_cell(middle + 1.0 / 64.0)
+}
 
 /// The 300 frames after a change are recent too. A copy can first be made in the next frame.
 /// Count from the last frame of the change, the second one where a group comes into the world.
@@ -52,6 +60,21 @@ pub(super) struct Group {
 	/// A Humanoid's model: its parts are too small for a map of the sky's light together or not at all, and draw as one in a lamp's.
 	pub character: bool,
 	pub casters: Vec<Caster>,
+	/// Casters at an edge and the neighboring cell used for the point light's Range test.
+	pub edges: Vec<Edge>,
+}
+
+pub(super) struct Edge {
+	pub casters: std::ops::Range<usize>,
+	pub cell: u64,
+}
+
+impl Edge {
+	/// The box around this part and everything in the adjacent cell, including invisible parts.
+	pub fn bounds(&self, group: &Group, groups: &Groups) -> Bounds {
+		let (low, high) = group.casters[self.casters.start].bounds;
+		groups.0.get(&self.cell).and_then(|other| other.bounds).map_or((low, high), |(a, b)| (a.min(low), b.max(high)))
+	}
 }
 
 pub(super) struct Caster {
@@ -115,6 +138,12 @@ impl Groups {
 		group.bounds = Some(group.bounds.map_or((low, high), |bounds| (bounds.0.min(low), bounds.1.max(high))));
 		let start = group.casters.len();
 		group.casters.extend(part.casters);
+		if part.rig.is_none() && group.casters.len() > start
+			&& let Some(cell) = lamp_cell((low + high) * 0.5)
+			&& cell != part.cell
+		{
+			group.edges.push(Edge { casters: start..group.casters.len(), cell: hashed(&(large, cell.to_array())) });
+		}
 		(!large && part.rig.is_none()).then_some(Member { cell: key, state, casters: start..group.casters.len() })
 	}
 }
@@ -123,7 +152,19 @@ impl Groups {
 mod tests {
 	use super::*;
 
-	use glam::Vec3;
+	#[test]
+	fn a_middle_just_short_of_a_shadow_cell_counts_with_it_on_either_side_of_zero() {
+		for corner in [IVec3::ZERO, IVec3::new(1, -3, 5), IVec3::new(-3, 2, -1)] {
+			let edge = corner.as_vec3() * crate::lod::GROUP_CELL;
+			for axis in IVec3::AXES {
+				assert_eq!(lamp_cell(edge - axis.as_vec3() * 0.01437), Some(corner));
+				assert_eq!(lamp_cell(edge), Some(corner));
+				assert_eq!(lamp_cell(edge + axis.as_vec3() * 0.01437), Some(corner));
+				assert_eq!(lamp_cell(edge - axis.as_vec3() * 0.02), Some(corner - axis));
+			}
+		}
+		assert_eq!(lamp_cell(Vec3::NAN), None);
+	}
 
 	fn part(rig: Option<Ref>, size: Vec3, shown: bool) -> Part {
 		let middle = Vec3::splat(64.0);

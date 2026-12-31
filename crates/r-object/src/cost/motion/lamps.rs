@@ -457,7 +457,18 @@ impl Held {
 		let mut maps: Vec<[Layer; 2]> = lamp.ways.iter().map(|_| Default::default()).collect();
 		let mut were: Vec<[Layer; 2]> = lamp.ways.iter().map(|_| Default::default()).collect();
 		for (&key, group) in &groups.0 {
-			let Some(bounds) = group.bounds.filter(|&bounds| lamp.meets(bounds)) else { continue };
+			let Some(bounds) = group.bounds else { continue };
+			let ordinary = lamp.meets(bounds);
+			// A caster at an edge can be in Range by the other cell's box. Keep the
+			// original group for changes and copies, and the caster box for the planes.
+			let reaches = |edge: &super::groups::Edge| lamp.meets(edge.bounds(group, groups));
+			if !ordinary && !group.edges.iter().any(reaches) {
+				continue;
+			}
+			let in_range = |index: usize| {
+				let at = group.edges.partition_point(|edge| edge.casters.end <= index);
+				group.edges.get(at).filter(|edge| edge.casters.contains(&index)).map_or(ordinary, reaches)
+			};
 			let [rests, rested] = self.groups.get(&key).map_or([false; 2], |kept| kept.rests(own.since, at));
 			let large = |caster: &Caster| caster.longest >= least * lamp.place.distance((caster.bounds.0 + caster.bounds.1) * 0.5);
 			for (index, way) in lamp.ways.iter().enumerate().filter(|(_, way)| lamp.holds(way, bounds)) {
@@ -469,7 +480,10 @@ impl Held {
 						continue;
 					}
 					layer.groups.insert(key);
-					for caster in group.casters.iter().filter(|caster| large(caster) && lamp.holds(way, caster.bounds)) {
+					for (i, caster) in group.casters.iter().enumerate() {
+						if !large(caster) || !lamp.holds(way, caster.bounds) || !in_range(i) {
+							continue;
+						}
 						layer.batches.insert(if group.character { key } else { caster.lamp_batch });
 						layer.triangles += u64::from(caster.triangles.lamps[size]);
 					}
@@ -553,6 +567,71 @@ mod tests {
 		// a column beyond its Range is in the maps above and below it all the same, once its group's box comes within it
 		let column = (Vec3::new(29.0, -100.0, -1.0), Vec3::new(31.0, 100.0, 1.0));
 		assert_eq!((lamp.meets(column), ways(&lamp, column)), (false, 2));
+	}
+
+	#[test]
+	fn a_caster_at_a_cell_edge_reaches_the_lamps_by_its_group_then_by_its_own_box() {
+		// Client 0.751, eight unseen holders and one caster. Switching CastShadow on
+		// added six draws in total. Turning off seven lamps left their holders in place.
+		let lights = [
+			(15.95, -33.892, 24.149, 40.0, 1),
+			(37.0, 18.8, -26.0, 43.0, 1),
+			(15.95, -33.892, -25.851, 40.0, 0),
+			(-6.0, 18.8, 38.0, 43.0, 1),
+			(-41.05, -33.892, 24.149, 40.0, 0),
+			(-6.0, 18.8, -26.0, 43.0, 1),
+			(37.0, 18.8, 38.0, 43.0, 2),
+			(-49.0, 18.8, 38.0, 43.0, 0),
+		];
+		let mut groups = Groups::default();
+		let mut add = |middle: Vec3, size: Vec3, shown| {
+			let bounds = (middle - size * 0.5, middle + size * 0.5);
+			let cell = crate::lod::group_cell(middle).unwrap();
+			let mut part = Part { referent: Ref::new(), rig: None, cell, bounds, state: 0, shown, look: None, casters: Vec::new() };
+			if shown {
+				part.casters.push(Caster { bounds, diagonal: size.length(), longest: size.max_element(), batch: 0, lamp_batch: 0, triangles: super::super::MapTriangles::fixed(12) });
+			}
+			groups.take(part);
+		};
+		for (x, y, z, _, _) in lights {
+			add(Vec3::new(x, y, z), Vec3::splat(0.2), false);
+		}
+		add(Vec3::new(0.0, 2.12738, -0.01437), Vec3::new(3.657, 3.976, 2.7), true);
+		let view = view(Vec3::Z * 80.0);
+		for (x, y, z, range, faces) in lights {
+			let lamp = light(LightKind::Point, Vec3::new(x, y, z), range, 0.0, Vec3::ZERO);
+			let count = Held::default().drawn((&groups, &[lamp]), (&Groups::default(), &[]), &view, &view, 1.0);
+			assert_eq!(count, Count { draws: 12 + faces, triangles: 24 + faces * 12 }, "{x}, {y}, {z}");
+		}
+	}
+
+	#[test]
+	fn an_edge_applies_to_all_of_one_parts_casters_without_moving_its_siblings() {
+		// Looking along a diagonal. The three parts reach the same pair of
+		// pyramids, but only the middle one's neighbor comes within Range.
+		let view = view(Vec3::Z * 40.0);
+		let place = Vec3::new(10.0, 10.0, 0.0);
+		let lamp = light(LightKind::Point, place, 12.0, 0.0, Vec3::ZERO);
+		let mut groups = Groups::default();
+		let mut add = |middle: Vec3, batches: &[u64]| {
+			let bounds = cube(middle, 0.4);
+			let casters = batches.iter().map(|&batch| Caster {
+				bounds, diagonal: 0.4 * 3f32.sqrt(), longest: 0.4, batch, lamp_batch: batch, triangles: super::super::MapTriangles::fixed(12),
+			}).collect();
+			let cell = crate::lod::group_cell(middle).unwrap();
+			groups.take(Part { referent: Ref::new(), rig: None, cell, bounds, state: 0, shown: !batches.is_empty(), look: None, casters });
+		};
+		add(Vec3::new(1.0, 1.0, -0.5), &[1]);
+		add(Vec3::new(1.0, 1.0, -0.01), &[2, 3]);
+		add(Vec3::new(1.0, 1.0, -0.1), &[4]);
+		add(place, &[]);
+		assert_eq!(groups.0.len(), 2);
+		let group = groups.0.values().find(|group| !group.casters.is_empty()).unwrap();
+		assert_eq!(group.all, 3);
+		assert!(!lamp.meets(group.bounds.unwrap()));
+		assert_eq!(group.edges[0].casters, 1..3);
+		let count = Held::default().drawn((&groups, &[lamp]), (&Groups::default(), &[]), &view, &view, 1.0);
+		assert_eq!(count, Count { draws: 16, triangles: 72 });
 	}
 
 	#[test]
