@@ -351,7 +351,8 @@ impl ParticlePipelines {
 	}
 }
 
-/// A client's, so that the card itself puts a particle's light on the steps that one shows (particle.wgsl `MOST_LIGHT`).
+/// A client's, so that the card itself puts a particle's light on the steps that one shows, in the alpha how many times
+/// brighter than the colour it is (particle.wgsl `MOST_LIGHT` and `LIGHT_TIMES`).
 const PICTURES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// The texture a view's light pictures are drawn into, `across` by `down` of them.

@@ -135,11 +135,17 @@ fn vs_particle_layered(input: ParticleInput, layers: LayerInput) -> LayeredOutpu
 // takes 4 at levels 8 to 14 and 2 at 1 to 7, r-object 8 at each). render::particles::in_light::LIGHT_TEXELS
 const LIGHT_TEXELS: f32 = 8.0;
 
-// The most light a texel holds. A client keeps the pictures in 8 bits a channel, so a particle's light lies on whole steps of 0.0466 at the
+// The most light a texel holds as a colour alone. A client keeps the pictures in 8 bits a channel, so a particle's light lies on whole steps of 0.0466 at the
 // texels' middles, and the card puts it there: cut down to 1/4096 of the range, then on the nearest of the 255 steps (all of 130,000 values
 // but 31, written into such a target by a desktop card). By that rule 456 of the 462 lights recorded a step apart come out right, 461
 // with the sun's, Ambient's and OutdoorAmbient's own shares free, which then agree on the step within 0.1 % (studio-automation light-steps)
 const MOST_LIGHT: f32 = 11.877;
+// Brighter light lies in a client on the steps of such a colour and, in the texel's alpha, how many times it, the same for all three channels: a
+// whole number of 255ths, 13 of them up to MOST_LIGHT, and of a brighter light the least that leaves its strongest channel a colour of at most 1,
+// up to all 255 of them. That is 232.97 of light here, about 233 by a client's greys. The rule is the one that fits the recordings
+// (recorded_effect_light_tests.rs), however a client keeps it. Between the texels the colour and the times are each mixed by themselves, as between
+// the lights' voxels (common.wgsl VOXEL_FULL).
+const LIGHT_TIMES: f32 = 13.0;
 
 // The light on a particle. A client works it out as a picture of LIGHT_TEXELS across and down, each texel by the light at its own middle, and
 // draws the picture over the square with its outermost texels' middles at the edges, in straight lines from one middle to the next. So a
@@ -157,7 +163,8 @@ fn carried_light(lit: vec4<f32>) -> vec3<f32> {
 	let row = floor((index + 0.5) / across);
 	// (a pixel at the particle's edge has its middle past it: held to the picture, not to run into the next one)
 	let texel = vec2<f32>(index - row * across, row) * LIGHT_TEXELS + clamp(lit.xy, vec2<f32>(0.5), vec2<f32>(LIGHT_TEXELS - 0.5));
-	return textureSampleLevel(light_pictures, linear_sampler, texel / size, 0.0).rgb * MOST_LIGHT;
+	let held = textureSampleLevel(light_pictures, linear_sampler, texel / size, 0.0);
+	return held.rgb * (held.a * (255.0 / LIGHT_TIMES) * MOST_LIGHT);
 }
 
 // What lights a particle that takes its light at `read_at`: as beams (shadow.wgsl `even_light`), but by the light grid alone, its voxel sun
@@ -197,7 +204,9 @@ fn fs_light_picture(input: LightPicture) -> @location(0) vec4<f32> {
 	let at = fract(input.clip.xy / LIGHT_TEXELS);
 	let across = select(input.third - input.fourth, input.second - input.first, at.x >= at.y);
 	let down = select(input.fourth - input.first, input.third - input.second, at.x >= at.y);
-	return vec4<f32>(light_there(input.first + across * at.x + down * at.y) / MOST_LIGHT, 1.0);
+	let light = light_there(input.first + across * at.x + down * at.y) / MOST_LIGHT;
+	let times = clamp(ceil(max(light.r, max(light.g, light.b)) * LIGHT_TIMES), LIGHT_TIMES, 255.0);
+	return vec4<f32>(light * (LIGHT_TIMES / times), times / 255.0);
 }
 
 // A particle at this pixel: its emitted radiance, its opacity (the particle's times its texel's) and
@@ -305,13 +314,13 @@ fn particle_light(input: ParticleOutput, texel: vec4<f32>) -> ParticleLight {
 	// at -2 EV they brighten to Brightness 15-25 and at +2 EV stop at Brightness 1, each EV's plateau
 	// as this cap gives it; particle-sheets: an effect's soft blue sheets at Brightness 10-25 keep their
 	// hue and read 0.68-0.77 of Studio's light under a plain cap, 0.90-1.02 with this one, 46-73 % of
-	// their pixels within 8 against 9-35 %); a legacy effect's cap is beyond any (its emitter's
-	// `extra.x`). The lit share alone passes it: particles near a bright light (light-particle-voxels
-	// b10: LightInfluence 1 at 0.96 of 19.8 shows 253 at -2 EV where the cap gave 223), while the mix
-	// stays capped (vfx-lit: orange at Brightness 15, LightInfluence 0.25-0.75 in daylight)
-	let cap = input.extra.x / frame.environment.z / max(texel.a * texel.a, 1e-4);
-	let lit_share = albedo * lit * weight;
-	let radiance = max(min(albedo * input.params.x * (1.0 - weight) + lit_share, vec3<f32>(cap)), lit_share);
+	// their pixels within 8 against 9-35 %); the cap of a legacy effect that glows is beyond any (its
+	// emitter's `extra.x`). The light of lamps (and the sun's, which is in the same picture) stops there like its own: under a black particle of
+	// Transparency 0.2 one beside a lamp of Brightness 66 shows the 98 of an unlit one (recorded_effect_light_tests.rs)
+	// A Smoke's light, its `extra.x` below 0, stops there before the texture's alpha is in: at 0 EV its thin puffs get no brighter from a lamp
+	// of 12 on
+	let cap = abs(input.extra.x) / frame.environment.z / select(max(texel.a * texel.a, 1e-4), 1.0, input.extra.x < 0.0);
+	let radiance = min(albedo * (input.params.x * (1.0 - weight) + lit * weight), vec3<f32>(cap));
 	return ParticleLight(radiance, alpha, opacity);
 }
 

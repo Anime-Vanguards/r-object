@@ -9,7 +9,7 @@ use rbx_dom_weak::Instance;
 use rbx_dom_weak::types::Ref;
 
 use super::load::Document;
-use super::particles::{LEAST, NumberKeys, ParticleEmitter, Room, Takes};
+use super::particles::{EMISSION_CAP, LEAST, NumberKeys, ParticleEmitter, Room, Takes};
 use super::props;
 
 #[doc(hidden)]
@@ -661,7 +661,8 @@ fn emitter(document: &Document, referent: Ref, class: &str, system: System, plac
 		seed,
 		emit_count: (system.count > 0).then_some(system.count),
 		mount: Some(mount),
-		cap: f32::MAX,
+		// (the world lights a Smoke, whose light has a limit: recorded_effect_light_tests)
+		cap: if system.light_influence > 0.0 { -EMISSION_CAP } else { f32::MAX },
 		linear: system.linear,
 		white_share: system.white_share,
 		room: system.room,

@@ -160,7 +160,8 @@ pub struct ParticleEmitter {
 	/// playback (`Ref::none()`: a fixed place in the world); a ParticleEmitter's parent when None.
 	pub mount: Option<Ref>,
 	/// The most light a particle emits per channel: transparent Neon's 7.75 for a ParticleEmitter
-	/// (particle-bright); a legacy effect's flames go beyond it (legacy-fire-blend).
+	/// (particle-bright); a legacy effect that glows goes beyond it (legacy-fire-blend).
+	/// Below 0: the limit is the light's before the texel's alpha is in (a Smoke's).
 	pub cap: f32,
 	/// Blends in linear light over what is behind it, as Studio's legacy effects do (a
 	/// ParticleEmitter blends in the √ space: notes/render.md "Particles").
