@@ -474,7 +474,7 @@ impl MapSet {
 	fn processed(&self, infos: &TextureInfos) -> [Option<TextureInfo>; 5] {
 		std::array::from_fn(|channel| {
 			let mut info = infos.get(self.maps[channel].as_ref()?)?.clone()?;
-			if matches!(channel, 2 | 3) {
+			if matches!(channel, 2 | 3) || (self.packed && channel == 4) {
 				info.has_alpha = false;
 			}
 			(info.width, info.height) = self.dimensions(&info, channel == 1);
@@ -483,7 +483,7 @@ impl MapSet {
 	}
 
 	/// The bytes of each of its textures on a desktop where one picture stands `pixels` large on the screen (infinity: whole, 0: no view draws it).
-	/// Metalness and roughness share one opaque texture.
+	/// Metalness and roughness share one opaque texture. Processed surface packs include the emissive mask in it.
 	fn images(&self, processed: &[Option<TextureInfo>; 5], pixels: f32) -> [u64; 4] {
 		let bytes = |channel: usize| {
 			let Some(info) = &processed[channel] else { return 0 };
@@ -497,7 +497,10 @@ impl MapSet {
 			let level = level(width.max(height), pixels);
 			(0..level).map(from).find(|&bytes| bytes <= TAIL_BYTES).unwrap_or_else(|| from(level))
 		};
-		[bytes(0), bytes(1), bytes(2).max(bytes(3)), bytes(4)]
+		let mask = bytes(2).max(bytes(3));
+		let emissive = bytes(4);
+		let (mask, separate) = if self.packed { (mask.max(emissive), 0) } else { (mask, emissive) };
+		[bytes(0), bytes(1), mask, separate]
 	}
 
 	/// All of [`Self::images`].
@@ -524,12 +527,13 @@ impl MapSet {
 	}
 }
 
-/// Packs with different colours can share a normal or a metalness/roughness texture. Keep
+/// Packs with different colours can share a normal or an identical combination of mask channels. Keep
 /// images unique to one look together for eviction, and give shared images their own lifetime.
 fn resident_images(sets: Vec<(MapSet, f32)>, moments: Moments) -> (Vec<(MapSet, f32)>, Moments) {
 	let mut owners = HashMap::<MapSet, Vec<usize>>::new();
 	for (id, (set, _)) in sets.iter().enumerate() {
-		for channels in [0..1, 1..2, 2..4, 4..5] {
+		let mask_end = if set.packed { 5 } else { 4 };
+		for channels in [0..1, 1..2, 2..mask_end, mask_end..5] {
 			if set.maps[channels.clone()].iter().any(Option::is_some) {
 				let maps = std::array::from_fn(|i| if channels.contains(&i) { set.maps[i].clone() } else { None });
 				owners.entry(MapSet { maps, ..*set }).or_default().push(id);
@@ -635,15 +639,17 @@ fn ribbon_studs(length: f32, width: f32, mode: u32, texture_length: f32) -> f32 
 fn effect_picture(analysis: &Analysis, item: usize, eye: Vec3) -> Option<(f32, f32)> {
 	let to_edge = |a: Vec3, b: Vec3| eye.distance(a + (b - a) * ((eye - a).dot(b - a) / (b - a).length_squared().max(1e-12)).clamp(0.0, 1.0));
 	if let Some(held) = analysis.emitters.get(&item) {
-		/// Particles ask for less than a Decal as large as their square, which is twice their Size: at 720 lines a Size of 8 for 1,024 pixels
-		/// somewhere from 6.35 to 8 studs away, one of 2 at a quarter of that.
-		const PARTICLES: f32 = 0.32;
 		let emitter = &held.emitter;
 		let (columns, rows) = emitter.flipbook_grid();
+		// At 720 lines a 1024 sheet of 8 x 8 particles of Size 3.555 promoted at 24.73 studs
+		// from the flight box, but stayed at 512 at 26.39. That bounds the fraction of
+		// twice Size between 0.282 and 0.301. A 4 x 4 sheet of Size 8.15 promoted at 30.96
+		// studs, so use the narrower calibration only for the measured grid.
+		let fraction = if (columns, rows) == (8, 8) { 0.30 } else { 0.32 };
 		// A particle passing near the camera can promote the entire sheet even when its emitter stays far away.
 		let from = emitter.cframe.inverse().transform_point3(eye);
 		let (low, high) = emitter.flight_centers();
-		return Some((PARTICLES * 2.0 * emitter.largest_size() * columns.max(rows) as f32, from.distance(from.clamp(low, high))));
+		return Some((fraction * 2.0 * emitter.largest_size() * columns.max(rows) as f32, from.distance(from.clamp(low, high))));
 	}
 	if let Some(beam) = analysis.beams.get(&item) {
 		let width = beam.width0.abs().max(beam.width1.abs());
@@ -1020,7 +1026,7 @@ pub fn client_textures(sets: &[(MapSet, f32)], world_bytes: u64, infos: &Texture
 		missing_builtin_maps: Vec::new(),
 		basis: BasisNote {
 			basis: "derived",
-			detail: "from the uploads' sizes and a client's GraphicsTexture memory: BC1/BC3 mip chains shared across looks, metalness and roughness in one. Of each picture the smallest version 1.535 times as large as one of it stands on the screen, by how a mesh spreads it, its nearest point and the window's area; a third of that for particles at the closest point of their flight bounds. What no view draws loads its smallest version, an effect out of view nothing. Built-in base maps count when available. seenBytes assumes delivery except for the IDs in excludedAssetIds. A client still loading images can hold less. Use worldBytes for all sets at full size.",
+			detail: "from the uploads' sizes and a client's GraphicsTexture memory: BC1/BC3 mip chains shared across looks, metalness and roughness in one, including the emissive mask on processed surface packs. Of each picture the smallest version 1.535 times as large as one of it stands on the screen, by how a mesh spreads it, its nearest point and the window's area; about a third of that for particles at the closest point of their flight bounds. What no view draws loads its smallest version, an effect out of view nothing. Built-in base maps count when available. seenBytes assumes delivery except for the IDs in excludedAssetIds. A client still loading images can hold less. Use worldBytes for all sets at full size.",
 			settle_with: Some("Stats:GetMemoryUsageMbForTag(GraphicsTexture) of a client that has the place's images, at the same views."),
 		},
 	}

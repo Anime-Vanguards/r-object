@@ -457,6 +457,38 @@
 	}
 
 	#[test]
+	fn a_packed_emissive_mask_changes_which_roughness_image_is_shared() {
+		let dir = std::env::temp_dir().join(format!("r-object-memory-mask-{}", std::process::id()));
+		std::fs::create_dir_all(&dir).unwrap();
+		let [a, b, c, rough, glow] = ["a", "b", "c", "rough", "glow"].map(|name| {
+			let path = dir.join(format!("{name}.png"));
+			write_png(&path, 128, 128, false);
+			format!("file://{}", path.to_string_lossy().replace('\\', "/"))
+		});
+		let mut model = ModelBuilder::new("Mem");
+		for (name, color, mask) in [("A", a, glow.as_str()), ("B", b, glow.as_str()), ("C", c, "")] {
+			let part = model.part(&PartSpec { name: name.into(), ..Default::default() });
+			model.child(part, InstanceBuilder::new("SurfaceAppearance")
+				.with_property("TexturePack", ContentId::from("rbxassetid://2"))
+				.with_property("ColorMap", ContentId::from(color.as_str()))
+				.with_property("RoughnessMap", ContentId::from(rough.as_str()))
+				.with_property("EmissiveMask", ContentId::from(mask)));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir.join("cache")) });
+		let mut collector = MemoryCollector::default();
+		collector.add_scene(&scene, &assets);
+		collector.add_seen(0.0, &scene, &parts([(0, 100.0), (1, 100.0), (2, 0.0)]));
+		let (report, loading) = collector.finish_timeline(&HashMap::new(), &assets);
+		let client = report.client.unwrap();
+		// Two visible colours share one mask. The unlit look has its own colour and mask tails.
+		assert_eq!(client.world_bytes, 5 * 10_936);
+		assert_eq!(client.seen_bytes, 3 * 10_936 + 2 * 2_744);
+		assert_eq!(loading.held.last().unwrap().bytes, client.seen_bytes);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
 	fn packed_colours_use_the_power_of_two_below_the_upload() {
 		let mut model = ModelBuilder::new("Mem");
 		let host = model.part(&PartSpec { class: "MeshPart", ..Default::default() });
@@ -544,6 +576,42 @@
 		assert_eq!(client.world_bytes, 3 * 10_936 + 21_872);
 		assert_eq!(client.seen_bytes, 2 * 10_936 + 21_872 + 2_744);
 		assert_eq!(loading.held.last().unwrap().bytes, client.seen_bytes);
+		let _ = std::fs::remove_dir_all(&dir);
+	}
+
+	#[test]
+	fn flipbook_mip_demand_uses_the_measured_sheet_and_flight_range() {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec::default());
+		model.child(host, InstanceBuilder::new("ParticleEmitter").with_property("Texture", ContentId::from("rbxassetid://1")));
+		let document = model.into_document();
+		let mut scene = crate::scene::extract::extract(&document);
+		let dir = std::env::temp_dir().join(format!("r-object-memory-flight-{}", std::process::id()));
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let options = crate::cost::CostOptions::default();
+		let mut bytes = |layout, size, host_size, speed, z: f32| {
+			let emitter = &mut scene.particles[0];
+			emitter.cframe = Affine3A::IDENTITY;
+			emitter.size = host_size;
+			emitter.size_keys = vec![(0.0, size, 0.0), (1.0, size, 0.0)];
+			emitter.lifetime = (0.5, 0.8);
+			emitter.emission_direction = 2;
+			emitter.speed = speed;
+			emitter.flipbook_layout = layout;
+			emitter.enabled = true;
+			emitter.rate = 50.0;
+			let analysis = crate::cost::Analysis::new(&scene, &document, &assets, &options);
+			let eye = Vec3::Z * z;
+			let camera = Camera::perspective(eye, Affine3A::from_translation(eye), 70.0, 0.1);
+			let mut view = analysis.view("test", &camera, 16.0 / 9.0, &options);
+			let id = analysis.items.iter().position(|item| item.path == scene.particles[0].path).unwrap();
+			view.drawn = vec![(id as u32, 0, 1)];
+			image_bytes(&scene, true, &seen(&scene, &analysis, [(&camera, (1280, 720), &view)]))
+		};
+		let host_size = Vec3::new(2.18, 2.08, 0.64);
+		assert_eq!(bytes(3, 3.5546, host_size, (7.11, 12.44), 36.66), 349_552);
+		assert_eq!(bytes(3, 3.5546, host_size, (7.11, 12.44), 35.0), 1_398_128);
+		assert_eq!(bytes(2, 8.15, Vec3::ZERO, (0.0, 0.0), 30.96), 1_398_128);
 		let _ = std::fs::remove_dir_all(&dir);
 	}
 
