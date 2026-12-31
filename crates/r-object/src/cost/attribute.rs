@@ -313,6 +313,16 @@ impl Work {
 		}
 	}
 
+	/// Keep light coverage in the report even when a voxel grid replaces per-pixel lighting.
+	fn priced_in_view(self, units: f64, profile: &prices::Profile, quality: &Quality) -> Work {
+		if profile.card.is_none() || quality.per_pixel_lights {
+			return self.priced(units, profile);
+		}
+		let card = CardWork { lit: 0.0, pane_lit: 0.0, ..self.card };
+		let billable = Work { light_pixels: 0.0, card, ..self };
+		Work { light_pixels: self.light_pixels, card: self.card, ..billable.priced(units, profile) }
+	}
+
 	/// The prices applied for `profile`: CPU from the counts, GPU units recorded always, GPU ms and
 	/// GPU wait share added only when the profile has GPU calibration (otherwise `gpu_ms` is `None`).
 	fn priced(mut self, units: f64, profile: &prices::Profile) -> Work {
@@ -716,7 +726,9 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 				solid |= part.is_some_and(|(_, p)| matches!(p.geometry, Geometry::Block) && p.class != "MeshPart" && p.transparency == 0.0 && p.surface_appearance.is_none());
 				let mesh = part.and_then(|(_, part)| analysis.meshes.of(&part.geometry)).map(|stats| f64::from(stats.vertices_a_triangle));
 				let share = mesh.unwrap_or(if item.triangles[0] <= 12 { BLOCK_VERTICES } else { ROUND_VERTICES });
-				add(owner, CardWork { copies: f64::from(item.draws) * times, vertices: triangles * share, ..Default::default() });
+				// Recorded triangles include Glass's extra draw, but only one of ForceField's queue entries.
+				let passes = f64::from(item.queued.max(1));
+				add(owner, CardWork { copies: f64::from(item.draws) * times * passes, vertices: triangles * passes * share, ..Default::default() });
 			}
 			Kind::Emitter => add(owner, CardWork { quads: triangles / 2.0, ..Default::default() }),
 			_ => {}
@@ -761,7 +773,7 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 		let counts = if analysis.items[index].kind == Kind::Emitter { CardWork { particles_hidden: hidden, ..Default::default() } } else { CardWork { ribbons_hidden: hidden, ..Default::default() } };
 		add(owners.item(analysis, index), counts);
 	}
-	let shading_passes = [clear, cutout, particles, ribbons, lit].into_iter().filter(|&seen| seen).count() as f64;
+	let shading_passes = [clear, cutout, particles, ribbons, lit && quality.per_pixel_lights].into_iter().filter(|&seen| seen).count() as f64;
 	if solid || shading_passes > 0.0 {
 		add(Ref::none(), CardWork {
 			solid_passes: f64::from(solid),
@@ -1361,7 +1373,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 	keys.dedup();
 	// summed in a fixed order (by id), so the same run gives the same digits
 	for key in keys {
-		let priced = work.get(&key).copied().unwrap_or_default().priced(units.get(&key).copied().unwrap_or(0.0), &profile);
+		let priced = work.get(&key).copied().unwrap_or_default().priced_in_view(units.get(&key).copied().unwrap_or(0.0), &profile, quality);
 		if by_instance.insert(key, priced).is_none() {
 			total.add(&priced);
 		}
@@ -1598,17 +1610,22 @@ mod tests {
 		assert_eq!(desk_ids, vec!["Map", "Map.Beta", "Map.Gamma", "Map.Alpha"]);
 	}
 
-	fn attributed_counts(workspace: InstanceBuilder, lighting: InstanceBuilder) -> ViewWork {
+	fn attributed_counts(workspace: InstanceBuilder, lighting: InstanceBuilder, pixels: Option<&ViewPixels>) -> ViewWork {
 		let dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel").with_child(workspace).with_child(lighting));
 		let document = Document::new(dom);
 		let scene = crate::scene::extract::extract(&document);
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-attribute-test")) });
-		let options = super::super::CostOptions { attribute: true, quality: Some(21), ..Default::default() };
+		let options = super::super::CostOptions { attribute: true, quality: Some(21), technology: Some(2), ..Default::default() };
 		let analysis = Analysis::new(&scene, &document, &assets, &options);
 		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1920, 1080);
 		let cost = analysis.view("test", &camera, 1920.0 / 1080.0, &options);
 		let owners = Owners::new(&document, &scene, &analysis, false);
-		let work = view(&scene, &analysis, &owners, &InstanceIds::new(&document), &cost, &camera, None, &Preset::named("desktop").unwrap(), &Quality::of_scale(21, None, false));
+		let ids = InstanceIds::new(&document);
+		let (preset, quality) = (Preset::named("desktop").unwrap(), Quality::of_scale(21, None, false));
+		let work = view(&scene, &analysis, &owners, &ids, &cost, &camera, pixels, &preset, &quality);
+		if pixels.is_some() {
+			assert_eq!(work.total.cpu_ms, view(&scene, &analysis, &owners, &ids, &cost, &camera, None, &preset, &quality).total.cpu_ms);
+		}
 		assert_eq!((work.total.draws, work.total.triangles), (cost.total.draws as f64, cost.total.triangles as f64));
 		assert_eq!(cost.breakdown.values().map(|counts| counts.0).sum::<u64>(), cost.total.draws);
 		work
@@ -1618,24 +1635,81 @@ mod tests {
 	fn attributed_counts_include_the_transparent_cloud_draw() {
 		let terrain = InstanceBuilder::new("Terrain").with_child(InstanceBuilder::new("Clouds"));
 		let clear = InstanceBuilder::new("Part").with_property("Transparency", 0.5f32).with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::NEG_Z * 20.0)));
-		let work = attributed_counts(InstanceBuilder::new("Workspace").with_child(terrain).with_child(clear), InstanceBuilder::new("Lighting").with_child(InstanceBuilder::new("Atmosphere")));
+		let work = attributed_counts(InstanceBuilder::new("Workspace").with_child(terrain).with_child(clear), InstanceBuilder::new("Lighting").with_child(InstanceBuilder::new("Atmosphere")), None);
 		assert_eq!((work.total.draws, work.total.triangles), (7.0, 18.0));
 	}
 
 	#[test]
 	fn attributed_counts_include_both_forcefield_passes_in_each_list() {
-		for lists in [1.0, 2.0] {
+		use super::super::{FORCEFIELD, GLASS};
+		let counts = [(GLASS, 1.0), (FORCEFIELD, 1.0), (FORCEFIELD, 2.0)].map(|(material, lists)| {
 			let part = InstanceBuilder::new("Part")
-				.with_property("Material", rbx_dom_weak::types::Enum::from_u32(super::super::FORCEFIELD))
+				.with_property("Material", rbx_dom_weak::types::Enum::from_u32(material))
+				.with_property("Transparency", if material == GLASS { 0.5f32 } else { 0.0 })
 				.with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::NEG_Z * 60.0)));
 			let owner = part.referent();
 			let mut lighting = InstanceBuilder::new("Lighting");
 			if lists == 2.0 {
 				lighting = lighting.with_child(InstanceBuilder::new("DepthOfFieldEffect").with_property("FocusDistance", 20.0f32).with_property("InFocusRadius", 10.0f32).with_property("FarIntensity", 0.2f32));
 			}
-			let work = attributed_counts(InstanceBuilder::new("Workspace").with_child(part), lighting);
+			let pixels = ViewPixels { width: 1920, height: 1080, part_blended: HashMap::from([(0, 40)]), ..Default::default() };
+			let work = attributed_counts(InstanceBuilder::new("Workspace").with_child(part), lighting, Some(&pixels));
 			let field = work.by_instance[&owner];
 			assert_eq!((field.draws, field.triangles), (2.0 * lists, 24.0 * lists));
+			assert_eq!((field.blended, field.card.clear + field.card.glass), (40.0, 40.0 * lists));
+			(field.card.copies, field.card.vertices)
+		});
+		assert_eq!(counts, [(2.0, 48.0), (2.0, 48.0), (4.0, 96.0)]);
+	}
+
+	#[test]
+	fn desktop_local_light_work_starts_at_quality_sixteen() {
+		use crate::render::Layers;
+		let charges = [false, true].map(|pane| {
+			let mut model = ModelBuilder::new("Map");
+			let part = model.part(&PartSpec { transparency: if pane { 0.5 } else { 0.0 }, ..Default::default() });
+			model.child(part, InstanceBuilder::new("PointLight").with_property("Range", 30.0f32));
+			let document = model.into_document();
+			let scene = crate::scene::extract::extract(&document);
+			let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-attribute-test")) });
+			let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 60.0 }.place(None, 1280, 720);
+			let preset = Preset::for_view("desktop", 1280, 720).unwrap();
+			let layers = Layers {
+				width: 1, height: 1, opaque: vec![u32::from(!pane)], depth: vec![if pane { 0.0 } else { camera.near / 10.0 }],
+				blended: vec![u32::from(pane)], cut: None, part_blended: vec![u32::from(pane)],
+			};
+			[15, 16].map(|level| {
+				let quality = Quality::of_scale(level, None, false);
+				let options = super::super::CostOptions { attribute: true, quality: Some(level), ..Default::default() };
+				let analysis = Analysis::new(&scene, &document, &assets, &options);
+				let owners = Owners::new(&document, &scene, &analysis, false);
+				let cost = analysis.view("test", &camera, 1280.0 / 720.0, &options);
+				let mut pixels = super::super::pixels::view(&scene, &analysis, &[], &camera, &layers, &quality, false, true);
+				let count = |pixels: &ViewPixels| view(&scene, &analysis, &owners, &InstanceIds::new(&document), &cost, &camera, Some(pixels), &preset, &quality).total;
+				let work = count(&pixels);
+				assert_eq!(work.card.lamps, 1.0);
+				if pane {
+					assert_eq!((pixels.part_blended_light[&0], pixels.pane_light), (1.0, 1.0));
+					assert_eq!((work.card.lit, work.card.pane_lit), (921600.0, 921600.0));
+				} else {
+					assert_eq!((work.light_pixels, work.lit_pixels), (921600.0, 921600.0));
+					assert_eq!(pixels.lights, [1]);
+				}
+				// Same lamp and surface, out of reach. Only the evaluations and their shared setup differ.
+				pixels.light_pixels.clear();
+				pixels.part_light_pixels.clear();
+				pixels.part_blended_light.clear();
+				pixels.pane_light = 0.0;
+				let unlit = count(&pixels);
+				assert_eq!(work.cpu_ms, unlit.cpu_ms);
+				let extra = work.gpu_ms.unwrap() - unlit.gpu_ms.unwrap();
+				(work.card.shading_passes - unlit.card.shading_passes, extra * 1000.0)
+			})
+		});
+		for ([low, high], evaluations_us) in charges.into_iter().zip([19.3536, 6.4512]) {
+			assert_eq!(low, (0.0, 0.0));
+			assert_eq!(high.0, 1.0);
+			assert!((high.1 - evaluations_us - 3.5).abs() < 1e-9);
 		}
 	}
 

@@ -33,9 +33,10 @@ pub struct ViewPixels {
 	/// Per part: blended fragments of it and its decals in front of the opaque surface, and their units.
 	pub part_blended: HashMap<usize, u64>,
 	pub part_blended_units: HashMap<usize, f64>,
+	/// Raw coverage at every quality, including where the voxel grid lights the surface.
 	/// Per part: light evaluations on its opaque pixels (each local light holding one, once).
 	pub part_light_pixels: HashMap<usize, u64>,
-	/// Per part: light evaluations on its blended fragments. The opaque depth behind each stands in for its surface.
+	/// Per part: the same raw coverage on blended fragments. The opaque depth behind each stands in for its surface.
 	/// A single plain transparent block supplies its own depth.
 	pub part_blended_light: HashMap<usize, f64>,
 	/// Of the blended evaluations, those at the single clear pane's own depth.
