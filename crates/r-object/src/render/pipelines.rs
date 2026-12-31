@@ -165,6 +165,9 @@ pub enum Key {
 	BloomLowUp,
 	Resolve,
 	ResolveOpaque,
+	/// `Resolve` for a view with Highlights under a colour correction: also what the correction's cut to 0-1 takes off
+	/// (`fs_resolve_past`)
+	ResolvePast,
 	/// How much of a flat background each pixel hides (`fs_background_share`), before a BlurEffect and the resolve
 	BackgroundShare,
 	/// The opaque parts' depth from the camera, single-sampled, for ForceField's contact glow and soft
@@ -234,7 +237,7 @@ pub enum Key {
 impl Key {
 	/// How many there are ([`Key::index`]).
 	#[doc(hidden)]
-	pub const COUNT: usize = 122;
+	pub const COUNT: usize = 123;
 
 	/// With a sample count the pipelines are made for: one [`SAMPLE_COUNTS`] lacks draws with the
 	/// first's.
@@ -287,6 +290,7 @@ impl Key {
 			Key::BloomUp => 12,
 			Key::Resolve => 13,
 			Key::ResolveOpaque => 58,
+			Key::ResolvePast => 122,
 			Key::BackgroundShare => 94,
 			Key::SceneDepth(double_sided) => 14 + double_sided as usize,
 			Key::SceneDepthCutout(double_sided) => 16 + double_sided as usize,
@@ -353,6 +357,7 @@ impl Key {
 			Key::BloomLowUp,
 			Key::Resolve,
 			Key::ResolveOpaque,
+			Key::ResolvePast,
 			Key::BackgroundShare,
 			Key::FinishedImage,
 		];
@@ -1033,9 +1038,10 @@ impl Pipelines {
 			Key::BloomLowRead => self.bloom_pipeline("fs_low_read", &self.bloom_pipeline_layout),
 			Key::BloomLowDown => self.bloom_pipeline("fs_low_down", &self.bloom_pipeline_layout),
 			Key::BloomLowUp => self.bloom_pipeline("fs_low_up", &self.bloom_pipeline_layout),
-			Key::Resolve => self.resolve_pipeline("fs_resolve", OUTPUT_FORMAT),
-			Key::ResolveOpaque => self.resolve_pipeline("fs_resolve_opaque", OUTPUT_FORMAT),
-			Key::BackgroundShare => self.resolve_pipeline("fs_background_share", HDR_FORMAT),
+			Key::Resolve => self.resolve_pipeline("fs_resolve", &[OUTPUT_FORMAT]),
+			Key::ResolveOpaque => self.resolve_pipeline("fs_resolve_opaque", &[OUTPUT_FORMAT]),
+			Key::ResolvePast => self.resolve_pipeline("fs_resolve_past", &[OUTPUT_FORMAT, HDR_FORMAT]),
+			Key::BackgroundShare => self.resolve_pipeline("fs_background_share", &[HDR_FORMAT]),
 			Key::SceneDepth(double_sided) => self.scene_depth_pipeline(cull(double_sided)),
 			Key::SceneDepthCutout(double_sided) => self.scene_depth_cutout_pipeline(cull(double_sided), "fs_cutout_prepass"),
 			Key::SceneDepthCoverage(double_sided) => self.scene_depth_cutout_pipeline(cull(double_sided), "fs_coverage_prepass"),
@@ -1244,8 +1250,9 @@ impl Pipelines {
 		})
 	}
 
-	fn resolve_pipeline(&self, entry: &str, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+	fn resolve_pipeline(&self, entry: &str, formats: &[wgpu::TextureFormat]) -> wgpu::RenderPipeline {
 		let module = self.module(Module::Resolve);
+		let targets: Vec<_> = formats.iter().map(|&format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })).collect();
 		self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
 			label: Some("resolve"),
 			layout: Some(&self.resolve_pipeline_layout),
@@ -1256,7 +1263,7 @@ impl Pipelines {
 			fragment: Some(wgpu::FragmentState {
 				module,
 				entry_point: Some(entry),
-				targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+				targets: &targets,
 				compilation_options: Default::default(),
 			}),
 			multiview: None,

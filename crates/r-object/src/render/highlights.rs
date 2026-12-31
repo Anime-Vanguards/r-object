@@ -1,5 +1,6 @@
 //! Highlights (notes/render.md "Highlights"): a fill and an outline over the adornee's parts, blended
-//! into the finished (display-space) image. The parts' ids are drawn at the output resolution, one
+//! into the finished (display-space) image, under a ColorCorrectionEffect into what that gives before it is cut to 0-1
+//! ([`GpuComposite`], `recorded_highlight_uncut_tests`). The parts' ids are drawn at the output resolution, one
 //! sample per pixel, [`MASK_OFFSET`] off the picture's own pixel grid; a pixel belongs to a Highlight
 //! when its mask texel does, the outline is the two-pixel band across that mask's edge (a cross
 //! dilation minus a cross erosion), the fill the mask inside it.
@@ -149,7 +150,7 @@ const REGION: usize = 261;
 
 /// Lays a view's Highlights over its finished image on the GPU, as [`composite`] does after a readback, pixel for pixel
 /// (`shaders/highlight_composite.wgsl`): a view kept on the GPU (ViewRequest::texture, r-interface play's window) is never
-/// read back.
+/// read back. And any view's under a ColorCorrectionEffect, over the picture before it was cut, which no readback has.
 pub struct GpuComposite {
 	layout: wgpu::BindGroupLayout,
 	pipeline: wgpu::RenderPipeline,
@@ -174,6 +175,8 @@ impl GpuComposite {
 					ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
 					count: None,
 				},
+				texture(3, wgpu::TextureSampleType::Float { filterable: false }),
+				texture(4, wgpu::TextureSampleType::Float { filterable: false }),
 			],
 		});
 		let source = format!("{}\n{}", super::pipelines::shader_source("fullscreen.wgsl", super::pipelines::FULLSCREEN), super::pipelines::shader_source("highlight_composite.wgsl", include_str!("../../shaders/highlight_composite.wgsl")));
@@ -199,7 +202,8 @@ impl GpuComposite {
 	}
 
 	/// Draws `prepared`'s mask and lays the Highlights over the finished image `image` (`width` x `height`, straight
-	/// alpha, display values) into `out`.
+	/// alpha, display values) into `out`. `past`: what a colour correction's cut to 0-1 took off the image, and `handles`: what was
+	/// drawn over it since; each a single clear texel where there is none.
 	#[allow(clippy::too_many_arguments)]
 	pub fn encode(
 		&self,
@@ -210,7 +214,7 @@ impl GpuComposite {
 		frame_group: &wgpu::BindGroup,
 		draws: &[super::DrawItem],
 		cutouts: &Cutouts,
-		(image, out): (&wgpu::TextureView, &wgpu::TextureView),
+		(image, past, handles, out): (&wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView, &wgpu::TextureView),
 		(width, height): (u32, u32),
 		profile: &super::profile::Profile,
 	) {
@@ -237,6 +241,8 @@ impl GpuComposite {
 				wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(image) },
 				wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&mask) },
 				wgpu::BindGroupEntry { binding: 2, resource: table.as_entire_binding() },
+				wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(past) },
+				wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(handles) },
 			],
 		});
 		let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
