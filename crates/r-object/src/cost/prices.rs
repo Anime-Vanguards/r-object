@@ -243,7 +243,11 @@ impl Remake {
 			// holders past one per leaf when reckoning how much more the mix takes.
 			let leaves = content.objects.saturating_sub(content.holders);
 			let nested = f64::from(content.holders.saturating_sub(leaves)) * (self.object_ms + self.holder_ms);
-			(self.mixed - 1.0) * (sum - nested - f64::from(content.backgrounds) * self.background_ms)
+			let full = (self.mixed - 1.0) * (sum - nested - f64::from(content.backgrounds) * self.background_ms);
+			// Each occurrence outside the most frequent kind can break a run on either side.
+			let counts = shown.map(f64::from);
+			let minority = counts.iter().sum::<f64>() - counts.into_iter().fold(0.0, f64::max);
+			full.min(2.0 * minority * self.kind_ms)
 		} else if kinds == 0 {
 			// A group of plain frames left together keeps the full price of those frames.
 			(self.mixed - 1.0) * f64::from(content.steady_frames) * (self.object_ms + self.background_ms)
@@ -949,7 +953,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "remakeCorner", value: Some(profile.remake.corner_ms), unit: "desktop CPU render ms per UICorner of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
 		Price { key: "remakeShadow", value: Some(profile.remake.shadow_ms), unit: "desktop CPU render ms per UIShadow of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
 		Price { key: "remakeSlice", value: Some(profile.remake.slice_ms), unit: "desktop CPU render ms per quad of a sliced picture past its first of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
-		Price { key: "remakeMixed", value: Some(profile.remake.mixed), unit: "times the sum for two or more kinds of picture, text, frame stroke, gradient, corner or shadow together, leaving out backgrounds and holders past one per leaf, or on groups of unchanged plain frames", basis: Basis::Fitted, source: "600 things of six kinds in turn, flat and five deep, against each kind in a grid of its own" },
+		Price { key: "remakeMixed", value: Some(profile.remake.mixed), unit: "times mixed content excluding backgrounds and excess holders, with the extra capped at two kind charges per occurrence outside the most common kind, or times unchanged plain frames in groups", basis: Basis::Fitted, source: "600 things of six kinds in turn, flat and five deep, and one stroke per 1,024 objects on six screens in client 0.751" },
 		Price { key: "name", value: Some(profile.name_ms), unit: "desktop CPU render ms per Humanoid whose name draws, on top of its draw and triangles", basis: Basis::Measured, source: gui_source },
 		Price { key: "viewport", value: Some(profile.viewport_ms), unit: "desktop CPU render ms per ViewportFrame a ScreenGui draws, whatever its world holds", basis: Basis::Measured, source: gui_source },
 		Price { key: "viewportChanged", value: Some(profile.viewport_changed_ms), unit: "desktop CPU render ms per ViewportFrame with anything of its world changed (timelines)", basis: Basis::Fitted, source: motion_source },
@@ -1163,6 +1167,28 @@ mod tests {
 		assert_eq!(card.grid_ms(&work), card.loading_ms);
 		work.grid_made = 0.0;
 		assert_eq!(card.grid_ms(&work), card.loading_ms);
+	}
+
+	#[test]
+	fn sparse_decorations_only_break_neighboring_runs() {
+		for pictures in [512, 1024, 4096] {
+			let plain = GuiContent { objects: pictures, pictures, ..Default::default() };
+			let once = GuiContent { strokes: 1, ..plain };
+			let twice = GuiContent { strokes: 2, ..plain };
+			let mixed = REMAKE.ms(&once) - REMAKE.ms(&plain);
+			assert!((mixed - REMAKE.stroke_ms - 3.0 * REMAKE.kind_ms).abs() < 1e-12);
+			assert!((REMAKE.ms(&twice) - REMAKE.ms(&once) - REMAKE.stroke_ms - 2.0 * REMAKE.kind_ms).abs() < 1e-12);
+			let corner = GuiContent { corners: 1, ..plain };
+			assert!((REMAKE.ms(&corner) - REMAKE.ms(&once) - REMAKE.corner_ms + REMAKE.stroke_ms).abs() < 1e-12);
+		}
+	}
+
+	#[test]
+	fn a_stroke_on_every_picture_keeps_the_full_mix() {
+		let content = GuiContent { objects: 600, pictures: 600, strokes: 600, ..Default::default() };
+		let sum = 600.0 * (REMAKE.object_ms + REMAKE.picture_ms + REMAKE.stroke_ms);
+		let expected = REMAKE.screen_ms + 2.0 * REMAKE.kind_ms + REMAKE.mixed * sum;
+		assert!((REMAKE.ms(&content) - expected).abs() < 1e-12);
 	}
 
 	#[test]
