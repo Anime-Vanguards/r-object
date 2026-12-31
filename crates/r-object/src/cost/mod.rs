@@ -1710,11 +1710,13 @@ fn gui_content(document: &Document, gui: rbx_dom_weak::types::Ref, area: &Area, 
 			}
 			let turned = turned + props::f32(object, "Rotation", 0.0);
 			stack.push((object.referent(), place.within(document, object, turned != 0.0), turned));
+			let clear = |name: &str| props::f32(object, name, 0.0) >= 1.0;
+			let picture = if matches!(class, "ImageLabel" | "ImageButton") && !clear("ImageTransparency") { slices::image(object) } else { None };
 			if !place.drawn() {
 				content.outside += 1;
+				content.outside_pictures += u32::from(picture.is_some());
 				continue;
 			}
-			let clear = |name: &str| props::f32(object, name, 0.0) >= 1.0;
 			let inner = || object.children().iter().filter_map(|&child| document.dom.get_by_ref(child));
 			content.objects += 1;
 			content.holders += u32::from(inner().any(|child| props::is_a(child, "GuiObject")));
@@ -1722,7 +1724,7 @@ fn gui_content(document: &Document, gui: rbx_dom_weak::types::Ref, area: &Area, 
 				content.backgrounds += 1;
 				content.steady_frames += u32::from(steady && class == "Frame");
 			}
-			if matches!(class, "ImageLabel" | "ImageButton") && !clear("ImageTransparency") && let Some(image) = slices::image(object) {
+			if let Some(image) = picture {
 				content.pictures += 1;
 				content.slices += slices::quads(object, &image, &place) - 1;
 			}
@@ -4792,6 +4794,27 @@ mod tests {
 		assert_eq!(content, prices::GuiContent { outside: 2, objects: 4, holders: 1, backgrounds: 2, pictures: 1, slices: 5, texts: 1, glyphs: 10, ..Default::default() });
 		let shown = prices::GuiContent { outside: 0, ..content };
 		assert!((prices::REMAKE.ms(&content) - prices::REMAKE.ms(&shown) - 2.0 * prices::REMAKE.outside_ms).abs() < 1e-10);
+	}
+
+	#[test]
+	fn rebuilding_a_clipped_picture_costs_one_visit_without_drawing_it() {
+		use rbx_dom_weak::types::{ContentId, UDim, UDim2};
+		let pixels = |x, y| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		let picture = |class| InstanceBuilder::new(class)
+			.with_property("Image", ContentId::from("rbxasset://textures/a.png"))
+			.with_property("Position", pixels(80, 0))
+			.with_property("Size", pixels(20, 20));
+		let holder = InstanceBuilder::new("Frame").with_property("Size", pixels(40, 40)).with_property("ClipsDescendants", true)
+			.with_child(picture("ImageLabel"))
+			.with_child(picture("ImageButton").with_property("ImageTransparency", 1.0f32))
+			.with_child(picture("ImageLabel").with_property("Visible", false));
+		let document = Document::new(rbx_dom_weak::WeakDom::new(InstanceBuilder::new("ScreenGui").with_child(holder)));
+		let pictures = Pictures::default();
+		let area = Area::screen([1280.0, 720.0], crate::scene::guis::ScreenArea::Whole, &pictures);
+		let content = gui_content(&document, document.dom.root_ref(), &area, &HashSet::new());
+		assert_eq!((content.outside, content.outside_pictures, content.pictures, content.slices), (2, 1, 0, 0));
+		let plain = prices::GuiContent { outside_pictures: 0, ..content };
+		assert!((prices::REMAKE.ms(&content) - prices::REMAKE.ms(&plain) - 0.000_053).abs() < 1e-10);
 	}
 
 	/// The 2D draws and triangles of a ScreenGui's objects in a view of 1920 x 1080.

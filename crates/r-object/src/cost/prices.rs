@@ -161,6 +161,8 @@ pub struct Screens {
 pub struct GuiContent {
 	/// Objects outside the view or cut off by a clip, left out of the counts below.
 	pub outside: u32,
+	/// Of those visits, pictures with an image, before any slicing.
+	pub outside_pictures: u32,
 	/// Plain frames in a group under a Frame in which no direct child changed.
 	pub steady_frames: u32,
 	pub objects: u32,
@@ -196,6 +198,7 @@ pub struct Remake {
 	/// Each different look among the draws of all the ScreenGuis made again in a frame, however many of them have it.
 	pub look_ms: f64,
 	pub outside_ms: f64,
+	pub outside_picture_ms: f64,
 	pub object_ms: f64,
 	pub holder_ms: f64,
 	pub background_ms: f64,
@@ -247,7 +250,8 @@ impl Remake {
 		} else {
 			0.0
 		};
-		self.screen_ms + kinds as f64 * self.kind_ms + content.looks * self.look_ms + sum + extra + f64::from(content.outside) * self.outside_ms
+		self.screen_ms + kinds as f64 * self.kind_ms + content.looks * self.look_ms + sum + extra
+			+ f64::from(content.outside) * self.outside_ms + f64::from(content.outside_pictures) * self.outside_picture_ms
 	}
 }
 
@@ -255,7 +259,7 @@ impl Remake {
 /// rest; what the frame, each ScreenGui, each kind and look and their mix cost is one fit of 21 such grids, of 36 screens of a game, whole and one
 /// ScreenGui at a time, and of 59 stacks of six or twelve copies of those (notes/cost.md "What interface costs"). The grids come out 2.8 % off at the
 /// median, the stacks 5.4 %, 51 of them within 10 % and .6 % off in all, one copy of a screen 5.9 %.
-pub const REMAKE: Remake = Remake { frame_ms: 0.025, screen_ms: 0.001_6, kind_ms: 0.002, look_ms: 0.001_2, outside_ms: 0.000_028, object_ms: 0.000_48, holder_ms: 0.000_31, background_ms: 0.000_05, picture_ms: 0.000_66, text_ms: 0.001_39, glyph_ms: 0.000_117, text_stroke_ms: 0.000_2, stroke_glyph_ms: 0.000_116, stroke_ms: 0.000_69, gradient_ms: 0.001_37, corner_ms: 0.000_47, shadow_ms: 0.000_73, slice_ms: 0.000_14, mixed: 1.26 };
+pub const REMAKE: Remake = Remake { frame_ms: 0.025, screen_ms: 0.001_6, kind_ms: 0.002, look_ms: 0.001_2, outside_ms: 0.000_028, outside_picture_ms: 0.000_053, object_ms: 0.000_48, holder_ms: 0.000_31, background_ms: 0.000_05, picture_ms: 0.000_66, text_ms: 0.001_39, glyph_ms: 0.000_117, text_stroke_ms: 0.000_2, stroke_glyph_ms: 0.000_116, stroke_ms: 0.000_69, gradient_ms: 0.001_37, corner_ms: 0.000_47, shadow_ms: 0.000_73, slice_ms: 0.000_14, mixed: 1.26 };
 
 /// A desktop PC's render CPU prices ([`DESKTOP`]).
 #[derive(Clone, Copy, Debug)]
@@ -386,6 +390,7 @@ pub const DESKTOP_CARD: Card = Card {
 	map_triangle_ms: 0.2,
 	moving_ms: 0.104,
 	grid_made_ms: 0.0525,
+	grid_tracked_ms: 0.025,
 	grid_stirred_ms: 0.025,
 	grid_four_ms: 0.035,
 	grid_eight_ms: 0.1125,
@@ -463,6 +468,8 @@ pub struct Card {
 	pub moving_ms: f64,
 	/// A new block in the camera's light grid.
 	pub grid_made_ms: f64,
+	/// Once per build update with changing transform tracks and no visible block changes.
+	pub grid_tracked_ms: f64,
 	/// The whole pass when the changed groups reach one, four or eight blocks.
 	pub grid_stirred_ms: f64,
 	pub grid_four_ms: f64,
@@ -483,7 +490,8 @@ impl Card {
 		} else {
 			self.grid_four_ms + (self.grid_eight_ms - self.grid_four_ms) * ((blocks.min(8.0) - 4.0) / 4.0)
 		};
-		changed.max(card.grid_made * self.grid_made_ms).max(card.loading * self.loading_ms)
+		// The recorded increment persists during loading. Only the build itself shares the loading floor.
+		changed.max(card.grid_made * self.grid_made_ms).max(card.loading * self.loading_ms) + card.grid_tracked * self.grid_tracked_ms
 	}
 
 	/// The GPU ms of a view's or an instance's counts; `frames` is 1 on the view itself alone.
@@ -930,6 +938,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "remakeObject", value: Some(profile.remake.object_ms), unit: "desktop CPU render ms per shown GuiObject of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
 		Price { key: "remakeHolder", value: Some(profile.remake.holder_ms), unit: "desktop CPU render ms per shown GuiObject that holds others, more, of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
 		Price { key: "remakeBackground", value: Some(profile.remake.background_ms), unit: "desktop CPU render ms per shown background of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
+		Price { key: "remakeOutsidePicture", value: Some(profile.remake.outside_picture_ms), unit: "desktop CPU render ms more per picture outside the view or clipped away in a changed ScreenGui (timelines)", basis: Basis::Fitted, source: "three repeats of 59 stacks in client 0.751, with each family of screens left out in turn" },
 		Price { key: "remakePicture", value: Some(profile.remake.picture_ms), unit: "desktop CPU render ms per shown picture of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
 		Price { key: "remakeText", value: Some(profile.remake.text_ms), unit: "desktop CPU render ms per shown text of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
 		Price { key: "remakeGlyph", value: Some(profile.remake.glyph_ms), unit: "desktop CPU render ms per glyph of those of each ScreenGui with anything in it changed (timelines), before remakeMixed", basis: Basis::Fitted, source: remake_source },
@@ -992,6 +1001,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuMapTriangle", value: Some(DESKTOP_CARD.map_triangle_ms), unit: "GPU ms per million triangles in those (timelines)", basis: Basis::Fitted, source: "the same" },
 		Price { key: "gpuMoving", value: Some(DESKTOP_CARD.moving_ms), unit: "GPU ms for motion with no known light grid block (timelines)", basis: Basis::Measured, source: "the same counter over two maps and two moments of a game, with one to seventy things moved" },
 		Price { key: "gpuGridMade", value: Some(DESKTOP_CARD.grid_made_ms), unit: "GPU ms per new light grid block, up to four a frame (timelines)", basis: Basis::Measured, source: "the same counter after camera moves of up to 4096 studs" },
+		Price { key: "gpuGridTracked", value: Some(DESKTOP_CARD.grid_tracked_ms), unit: "GPU ms per light grid build update with advancing recorded motion tracks and no visible block changes", basis: Basis::Fitted, source: "median residual in recorded fights on client 0.751, with each recording group left out in turn" },
 		Price { key: "gpuGridStirred", value: Some(DESKTOP_CARD.grid_stirred_ms), unit: "GPU ms for one changed light grid block, interpolated to gpuGridFour (timelines)", basis: Basis::Measured, source: "the same counter with one part moving within one block" },
 		Price { key: "gpuGridFour", value: Some(DESKTOP_CARD.grid_four_ms), unit: "GPU ms for four changed light grid blocks, interpolated to gpuGridEight (timelines)", basis: Basis::Fitted, source: "the same counter in held views and recorded attacks" },
 		Price { key: "gpuGridEight", value: Some(DESKTOP_CARD.grid_eight_ms), unit: "GPU ms for eight or more changed light grid blocks (timelines)", basis: Basis::Fitted, source: "the same counter in held views and with up to 64 parts moving" },

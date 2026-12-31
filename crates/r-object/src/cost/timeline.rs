@@ -1149,7 +1149,8 @@ pub fn run(
 					super::share_looks(&mut motion.screens, &analysis.screen_areas);
 					motion.changes.extend(now.changes(before, &set));
 					let Motion { moved, carried, clear_moves, shadows, lit, skylit, grid, .. } = now.since(before, &mut held, clock, sun, lamps);
-					Motion { moved, carried, clear_moves, shadows, lit, skylit, grid, ..motion }
+					let tracked = tracks.as_ref().is_some_and(|counts| counts[frame_idx] > 0);
+					Motion { moved, carried, clear_moves, shadows, lit, skylit, grid, tracked, ..motion }
 				}).unwrap_or_default();
 				last = Some((t_f32, now));
 				stirred = Some(attribute::add_motion(&mut view_work, &motion, &profile));

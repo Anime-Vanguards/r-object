@@ -552,6 +552,9 @@ pub struct CardWork {
 	pub grid_made: f64,
 	#[serde(skip_serializing_if = "is_zero")]
 	pub grid_stirred: f64,
+	/// A build during recorded motion with no changed group assigned to a visible block.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub grid_tracked: f64,
 	/// 1 while a map coming into the world keeps the same pass busy.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub loading: f64,
@@ -622,6 +625,7 @@ impl CardWork {
 			moving: of(self.moving, other.moving),
 			grid_made: of(self.grid_made, other.grid_made),
 			grid_stirred: of(self.grid_stirred, other.grid_stirred),
+			grid_tracked: of(self.grid_tracked, other.grid_tracked),
 			loading: of(self.loading, other.loading),
 		}
 	}
@@ -801,6 +805,7 @@ pub(crate) fn add_motion(view: &mut ViewWork, motion: &Motion, profile: &prices:
 		moving: f64::from(u8::from(moving)),
 		grid_made: motion.grid.made.into(),
 		grid_stirred: motion.grid.stirred.into(),
+		grid_tracked: f64::from(motion.tracked && motion.grid.made > 0 && motion.grid.stirred == 0),
 		..Default::default()
 	};
 	let card = if profile.card.is_some() { maps } else { CardWork::default() };
@@ -1663,6 +1668,22 @@ mod tests {
 		assert!((priced / read - 1.0).abs() < 0.01, "{priced:.3} ms in all, measured {read:.3}");
 	}
 
+	#[test]
+	fn a_grid_build_counts_advancing_tracks_once_without_a_visible_change() {
+		let profile = prices::Profile::for_preset(&Preset::named("desktop").unwrap());
+		let card = prices::DESKTOP_CARD;
+		for (tracked, made, stirred, extra) in [(true, 4, 0, 1.0), (false, 4, 0, 0.0), (true, 4, 1, 0.0), (true, 0, 0, 0.0)] {
+			let grid = super::super::motion::grid::LightGrid { made, stirred };
+			let mut view = ViewWork { name: String::new(), by_instance: HashMap::new(), total: Work::empty_for(&profile) };
+			add_motion(&mut view, &Motion { tracked, grid, ..Default::default() }, &profile);
+			assert_eq!(view.total.card.grid_tracked, extra);
+			let expected = f64::from(made) * card.grid_made_ms + extra * 0.025;
+			assert!((view.total.gpu_ms.unwrap() - expected).abs() < 1e-10);
+			assert_eq!(view.by_instance[&Ref::none()].gpu_ms, view.total.gpu_ms);
+			assert_eq!(view.total.cpu_ms, 0.0);
+		}
+	}
+
 	/// What a frame costs more in which one ScreenGui with that content is made again.
 	fn again_ms(content: prices::GuiContent) -> f64 {
 		let remake = prices::DESKTOP.remake;
@@ -1735,31 +1756,31 @@ mod tests {
 	/// Six copies each of the screens of seven moments of a game with one small frame moved in each of their ScreenGuis every frame, in client 0.751 at
 	/// 1920 x 1080 and six of them at 1280 x 720: what that adds to the same at rest (ten rounds, known to 4 %). Beside what was read the different looks
 	/// among all of their draws, and of each ScreenGui what it holds in the order of [`prices::GuiContent`] from objects to corners, then what lies
-	/// outside the view.
+	/// outside the view and how many of those objects are pictures.
 	#[test]
 	fn a_games_screens_cost_what_they_hold_as_they_change() {
-		type Held = [u32; 12];
+		type Held = [u32; 13];
 		const COPIES: usize = 6;
-		let pictures = |count: u32| -> Held { [count + 1, 0, 1, count, 0, 0, 0, 0, 0, 0, 0, 0] };
-		let one: Held = [2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-		let two: Held = [4, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-		let labels: Held = [62, 14, 1, 24, 18, 82, 18, 82, 0, 0, 0, 0];
-		let more: Held = [222, 85, 1, 104, 18, 82, 18, 82, 0, 0, 0, 0];
-		let longer: Held = [62, 14, 1, 24, 18, 114, 18, 114, 0, 0, 0, 0];
+		let pictures = |count: u32| -> Held { [count + 1, 0, 1, count, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+		let one: Held = [2, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+		let two: Held = [4, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+		let labels: Held = [62, 14, 1, 24, 18, 82, 18, 82, 0, 0, 0, 0, 0];
+		let more: Held = [222, 85, 1, 104, 18, 82, 18, 82, 0, 0, 0, 0, 0];
+		let longer: Held = [62, 14, 1, 24, 18, 114, 18, 114, 0, 0, 0, 0, 0];
 		let huds: [(&str, f64, f64, Vec<Held>); 13] = [
-			("ultimate 1", 3.158, 21.0, vec![pictures(6), [197, 83, 32, 48, 16, 121, 17, 122, 22, 52, 34, 3], [59, 19, 2, 27, 9, 11, 9, 11, 2, 3, 4, 0], [3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]]),
-			("fight 2", 4.574, 58.0, vec![pictures(9), longer, [374, 158, 37, 104, 16, 51, 15, 48, 40, 62, 64, 0], two, one]),
-			("fight 3", 3.623, 30.0, vec![pictures(9), [345, 145, 30, 102, 15, 36, 13, 30, 37, 56, 58, 0], [13, 7, 1, 2, 2, 14, 2, 14, 0, 1, 0, 0], one]),
-			("ultimate 2", 4.003, 57.0, vec![pictures(7), labels, [346, 155, 35, 87, 13, 46, 12, 43, 39, 53, 62, 0], two, one]),
-			("ultimate 3", 9.427, 73.0, vec![pictures(7), more, [841, 206, 38, 528, 13, 46, 12, 43, 66, 56, 71, 0], two, one]),
-			("ultimate 4", 6.231, 68.0, vec![pictures(7), labels, [568, 196, 36, 266, 14, 47, 13, 44, 57, 54, 67, 0], two, one]),
-			("ultimate 5", 7.537, 68.0, vec![pictures(7), labels, [692, 196, 36, 390, 14, 47, 13, 44, 57, 54, 67, 0], two, one]),
-			("ultimate 1, small", 0.751, 9.0, vec![pictures(6), [22, 16, 1, 0, 1, 58, 2, 59, 1, 0, 1, 178], [31, 12, 2, 13, 2, 2, 2, 2, 2, 3, 4, 28], [3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]]),
-			("fight 2, small", 2.271, 34.0, vec![pictures(9), longer, [126, 79, 15, 20, 0, 0, 0, 0, 12, 14, 19, 248], two, one]),
-			("fight 3, small", 1.118, 11.0, vec![pictures(9), [104, 68, 13, 12, 0, 0, 0, 0, 10, 12, 17, 241], [4, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 9], one]),
-			("ultimate 3, small", 3.611, 41.0, vec![pictures(7), more, [141, 88, 17, 22, 0, 0, 0, 0, 14, 16, 22, 700], two, one]),
-			("ultimate 4, small", 2.202, 35.0, vec![pictures(7), labels, [140, 88, 17, 21, 0, 0, 0, 0, 14, 16, 22, 428], two, one]),
-			("ultimate 5, small", 2.281, 35.0, vec![pictures(7), labels, [140, 88, 17, 21, 0, 0, 0, 0, 14, 16, 22, 552], two, one]),
+			("ultimate 1", 3.158, 21.0, vec![pictures(6), [197, 83, 32, 48, 16, 121, 17, 122, 22, 52, 34, 3, 0], [59, 19, 2, 27, 9, 11, 9, 11, 2, 3, 4, 0, 0], [3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]),
+			("fight 2", 4.574, 58.0, vec![pictures(9), longer, [374, 158, 37, 104, 16, 51, 15, 48, 40, 62, 64, 0, 0], two, one]),
+			("fight 3", 3.623, 30.0, vec![pictures(9), [345, 145, 30, 102, 15, 36, 13, 30, 37, 56, 58, 0, 0], [13, 7, 1, 2, 2, 14, 2, 14, 0, 1, 0, 0, 0], one]),
+			("ultimate 2", 4.003, 57.0, vec![pictures(7), labels, [346, 155, 35, 87, 13, 46, 12, 43, 39, 53, 62, 0, 0], two, one]),
+			("ultimate 3", 9.427, 73.0, vec![pictures(7), more, [841, 206, 38, 528, 13, 46, 12, 43, 66, 56, 71, 0, 0], two, one]),
+			("ultimate 4", 6.231, 68.0, vec![pictures(7), labels, [568, 196, 36, 266, 14, 47, 13, 44, 57, 54, 67, 0, 0], two, one]),
+			("ultimate 5", 7.537, 68.0, vec![pictures(7), labels, [692, 196, 36, 390, 14, 47, 13, 44, 57, 54, 67, 0, 0], two, one]),
+			("ultimate 1, small", 0.751, 9.0, vec![pictures(6), [22, 16, 1, 0, 1, 58, 2, 59, 1, 0, 1, 178, 24], [31, 12, 2, 13, 2, 2, 2, 2, 2, 3, 4, 28, 14], [3, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]]),
+			("fight 2, small", 2.271, 34.0, vec![pictures(9), longer, [126, 79, 15, 20, 0, 0, 0, 0, 12, 14, 19, 248, 84], two, one]),
+			("fight 3, small", 1.118, 11.0, vec![pictures(9), [104, 68, 13, 12, 0, 0, 0, 0, 10, 12, 17, 241, 90], [4, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 9, 2], one]),
+			("ultimate 3, small", 3.611, 41.0, vec![pictures(7), more, [141, 88, 17, 22, 0, 0, 0, 0, 14, 16, 22, 700, 506], two, one]),
+			("ultimate 4, small", 2.202, 35.0, vec![pictures(7), labels, [140, 88, 17, 21, 0, 0, 0, 0, 14, 16, 22, 428, 245], two, one]),
+			("ultimate 5, small", 2.281, 35.0, vec![pictures(7), labels, [140, 88, 17, 21, 0, 0, 0, 0, 14, 16, 22, 552, 369], two, one]),
 		];
 		let profile = prices::Profile::for_preset(&Preset::named("desktop").unwrap());
 		let (mut priced, mut read) = (0.0, 0.0);
@@ -1767,8 +1788,8 @@ mod tests {
 			let looks = looks / (COPIES * held.len()) as f64;
 			let screens: HashMap<Ref, prices::GuiContent> = std::iter::repeat_n(held, COPIES)
 				.flatten()
-				.map(|[objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners, outside]| {
-					(Ref::new(), prices::GuiContent { objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners, outside, looks, ..Default::default() })
+				.map(|[objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners, outside, outside_pictures]| {
+					(Ref::new(), prices::GuiContent { objects, holders, backgrounds, pictures, texts, glyphs, text_strokes, stroke_glyphs, strokes, gradients, corners, outside, outside_pictures, looks, ..Default::default() })
 				})
 				.collect();
 			let mut view = ViewWork { name: name.into(), by_instance: HashMap::new(), total: Work::empty_for(&profile) };

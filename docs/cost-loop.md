@@ -522,7 +522,8 @@ Top-level fields: `schema`, `input`, `start`, `duration`, `fps`, `frameCount`, `
 
 On desktop, a frame in which anything in any ScreenGui changed costs `remakeFrame` once. Each changed ScreenGui that draws then costs `remakeScreen`,
 `remakeKind` for each kind it shows and its contents, even when every quad joined another screen's draw; and each different look among the draws of all of
-them costs `remakeLook` once. Objects entirely outside the view or clipped away cost next to nothing (`remakeOutside`). Hidden subtrees are skipped. The price
+them costs `remakeLook` once. Objects entirely outside the view or clipped away cost a visit (`remakeOutside`), plus `remakeOutsidePicture` for an image
+that would draw, once before slicing. Hidden subtrees are skipped. The price
 uses the same layout and slice margins as the draws.
 `remakeMixed` applies where two or more kinds of picture, text, frame stroke, gradient, corner or shadow appear together.
 It leaves out backgrounds, holders past one per leaf and the visits to objects outside the view. In a plain screen it
@@ -532,7 +533,7 @@ On desktop, `frames[].lightGrid` gives the number of blocks the GPU makes after 
 changed reach into (`stirred`). The first view starts with a settled grid. After a cut, `made` counts new blocks starting two updates later.
 A distant view can take 64 frames to fill. Changes to existing blocks count on the current update.
 The same counts appear as `gridMade` and `gridStirred` in `work.card`, where `loading` is 1 while a map coming into the world keeps this pass busy.
-Zeroes in `work.card` are omitted. Only the largest of the following times counts towards `gpuMs`.
+Zeroes in `work.card` are omitted. The largest of the following times sets the cost of the pass.
 
 - `gpuGridMade` times `made`.
 - For one, four or eight changed blocks, use `gpuGridStirred`, `gpuGridFour` or `gpuGridEight`. Interpolate between them and stop at eight. When no block is known, a frame with motion uses `gpuMoving`.
@@ -545,7 +546,8 @@ With `--every-frame`, `frames[].replayWork` reports two counts if the playing re
 - `tracks` counts motion tracks with different poses across a key interval that overlaps the update. Each track counts once. The first sample and repeated times report zero. A track can move several parts, or none in view. This follows the recording clock even when a camera cut shows the preceding pose.
 - `worldParts` counts the extracted scene's parts plus the undrawn parts before culling. This omits invisible rig pieces excluded by extraction. Moving the view over a fixed scene leaves this count unchanged.
 
-Neither count carries a price. Keep the lead-in to see changes before an action.
+On desktop, when `tracks` and `made` are positive and `stirred` is zero, `work.card.gridTracked` is 1. This adds `gpuGridTracked` once to the cost of the pass, even during loading.
+This estimates work during a grid build when recorded motion reaches no known changed block. Neither the number of tracks nor the world part count scales this price. Keep the lead-in to see changes before an action.
 
 ### Instance IDs
 

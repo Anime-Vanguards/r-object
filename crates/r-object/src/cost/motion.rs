@@ -57,6 +57,8 @@ pub(crate) struct Motion {
 	pub skylit: Skylit,
 	/// What the grid of light around the camera has the card do.
 	pub grid: grid::LightGrid,
+	/// At least one recorded transform track advanced in this update.
+	pub tracked: bool,
 	/// What costs more than a part that moves ([`Moment::changes`]).
 	pub changes: Vec<(Ref, Change)>,
 	/// What each ScreenGui among them that drew holds, even where it shared a draw.
