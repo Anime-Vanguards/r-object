@@ -437,7 +437,7 @@ Every unit of work in each view is billed back to the instance responsible (`att
 | Local light pixels | Opaque pixels inside a light's range and cone (`lightPixels`) | The light (surfaces report `litPixels` for reference without double-billing) |
 | Shadow triangles | When sun shadows are active, full-detail triangles of casters as far as the quality level's shadows reach (587.5 studs at 21) | The caster |
 | A desktop card's own counts | What one graphics card is charged for beside those (`work.card`): one solid pass (`solidPasses`) and the count of active clear, cutout, particle, ribbon and light passes (`shadingPasses`), copies and vertices of meshes, see-through fragments by kind, leaves up to ten layers a pixel, particles, lights in view, the window under a blur, and once a frame anything that moves | The part, effect, light or post effect; setup, shadow maps drawn again and what moves to `(shared passes)` |
-| Environment & post FX | Sky pixels and each enabled full-screen effect pass (`Sky`, `Clouds`, `Atmosphere`, post effects) | The `Lighting` child (or `(shared passes)` if lent via `--lighting-from`) |
+| Environment & post FX | Sky pixels and full-screen effects (`Sky`, `Clouds`, `Atmosphere`, post effects) | The instance under `Lighting`, `Terrain` or the current camera (or `(shared passes)` if lent via `--lighting-from`) |
 | Legacy effects | Particle draws and fill from `Fire`, `Smoke`, `Sparkles`, and `Explosion` | The effect instance |
 
 On desktop, `work.card.quads` counts particles in the emitter's own draw. Their price includes the shared particle pass.

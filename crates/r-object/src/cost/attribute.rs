@@ -12,7 +12,7 @@
 //!   in the view and shadow maps drawn again ([`CardWork`]), each charged to what causes it.
 //! - Shadows: where the quality draws sun shadows, the triangles each caster within their reach draws
 //!   into the shadow maps (cached by Roblox and redrawn as the camera moves: a share is charged).
-//! - The sky, clouds, the Atmosphere and post effects: charged to their instances in Lighting.
+//! - Sky, clouds, atmosphere and post effects: charged to their instances in Lighting, Terrain or the current camera.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -784,7 +784,7 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 			add(owner("DepthOfFieldEffect"), CardWork::depth_of_field(far, near, window, viewport.1));
 		}
 		if post::sun_rays(effects).is_some() {
-			add(owner("SunRaysEffect"), CardWork { rays: window, ..Default::default() });
+			add(owners.rays.unwrap_or_else(|| owner("SunRaysEffect")), CardWork { rays: window, ..Default::default() });
 		}
 	}
 }
@@ -956,10 +956,12 @@ pub struct Owners {
 	lights: Vec<Ref>,
 	/// Per analysis item of an emitter, beam, trail or GUI: its instance.
 	effects: HashMap<usize, Ref>,
-	/// The enabled full-screen features in Lighting (and the Terrain's Clouds): instance and class.
+	/// Full-screen features in Lighting, the current camera and Terrain: instance and class.
 	pub features: Vec<(Ref, String)>,
 	/// The one BlurEffect drawn over the view, including the current camera's.
 	blur: Ref,
+	/// When the camera contributes to sun rays, the instance setting the combined pass's spread.
+	rays: Option<Ref>,
 	/// The Lighting's Sky instance, if any.
 	pub sky: Option<Ref>,
 }
@@ -1056,7 +1058,7 @@ impl Owners {
 			if scene.environment.clouds.is_some() {
 				features.push((Ref::none(), "Clouds".to_string()));
 			}
-			return Self { parts, by_path, lights, effects, features, blur: Ref::none(), sky };
+			return Self { parts, by_path, lights, effects, features, blur: Ref::none(), rays: None, sky };
 		}
 		if let Some(lighting) = document.lighting.and_then(|referent| dom.get_by_ref(referent)) {
 			for &child in lighting.children() {
@@ -1069,35 +1071,72 @@ impl Owners {
 				}
 			}
 		}
+		let lighting_count = features.len();
+		// extract::environment applies the current camera only to an existing Lighting.
+		if document.lighting.is_some() && !scene.environment.effects.is_empty()
+			&& let Some(camera) = document.current_camera().and_then(|camera| dom.get_by_ref(camera))
+		{
+			for &child in camera.children() {
+				let Some(instance) = dom.get_by_ref(child) else { continue };
+				if feature_units(&instance.class).is_some() && instance.class != "ColorGradingEffect" && props::is_a(instance, "PostEffect") && enabled(instance) {
+					features.push((child, instance.class.to_string()));
+				}
+			}
+		}
+		let (blur, rays) = Self::post_owners(scene, &mut features, lighting_count);
 		if scene.environment.clouds.is_some()
 			&& let Some(clouds) = document.clouds()
 		{
 			features.push((clouds, "Clouds".into()));
 		}
 		features.sort_by_key(|(referent, _)| document.path_of(*referent));
-		Self { parts, by_path, lights, effects, features, blur: Self::blur_owner(document, scene), sky }
+		Self { parts, by_path, lights, effects, features, blur, rays, sky }
 	}
 
-	fn blur_owner(document: &Document, scene: &Scene) -> Ref {
+	fn post_owners(scene: &Scene, features: &mut Vec<(Ref, String)>, lighting_count: usize) -> (Ref, Option<Ref>) {
+		use crate::render::post;
 		use crate::scene::environment::PostEffect;
-		// The scene reads enabled effects in Lighting order, then camera order. The feature list is sorted by path.
+		// Match each class in extraction order before sorting by path.
+		let effects = &scene.environment.effects;
+		let mut sizes = effects.iter().filter_map(|effect| match effect { PostEffect::Blur { size } => Some(*size), _ => None });
+		let mut winner = Ref::none();
 		let mut largest = 0.0;
-		let mut winner = None;
-		for (index, size) in scene.environment.effects.iter().filter_map(|effect| match effect {
-			PostEffect::Blur { size } => Some(*size),
-			_ => None,
-		}).enumerate() {
-			if size > largest {
+		for (owner, class) in features.iter() {
+			if class == "BlurEffect" && let Some(size) = sizes.next() && size > largest {
 				largest = size;
-				winner = Some(index);
+				winner = *owner;
 			}
 		}
-		let Some(index) = winner else { return Ref::none() };
-		[document.lighting, document.current_camera()].into_iter().flatten()
-			.filter_map(|owner| document.dom.get_by_ref(owner))
-			.flat_map(|instance| instance.children().iter().copied())
-			.filter(|&child| document.dom.get_by_ref(child).is_some_and(|i| i.class == "BlurEffect" && props::bool(i, "Enabled", true)))
-			.nth(index).unwrap_or_else(Ref::none)
+		// Preserve the Lighting-only estimates for classes the camera does not contribute to.
+		if features.len() == lighting_count {
+			return (winner, None);
+		}
+		let camera_has = |class: &str| features[lighting_count..].iter().any(|(_, own)| own == class);
+		let field = camera_has("DepthOfFieldEffect");
+		let blur = camera_has("BlurEffect");
+		let rays = camera_has("SunRaysEffect");
+		let bloom = camera_has("BloomEffect");
+		let mut focus = post::depth_of_field(effects);
+		let mut bloom_intensities = effects.iter().filter_map(|effect| match effect { PostEffect::Bloom { intensity, .. } => Some(*intensity), _ => None });
+		let mut ray_intensities = effects.iter().filter_map(|effect| match effect { PostEffect::SunRays { intensity, .. } => Some(*intensity), _ => None });
+		let mut strongest = 0.0;
+		let mut spread = None;
+		features.retain(|(owner, class)| match class.as_str() {
+			"DepthOfFieldEffect" if field => focus.take().is_some_and(|[_, _, far, near]| far > 0.0 || near > 0.0),
+			"BlurEffect" if blur => *owner == winner,
+			"BloomEffect" if bloom => bloom_intensities.next().is_some_and(|intensity| intensity > 0.0),
+			"SunRaysEffect" if rays => {
+				// Intensities add, but the strongest contributor sets the one pass's spread.
+				let intensity = ray_intensities.next().unwrap_or_default();
+				if intensity > strongest {
+					strongest = intensity;
+					spread = Some(*owner);
+				}
+				intensity > 0.0
+			}
+			_ => true,
+		});
+		(winner, spread)
 	}
 
 	/// The instance of an analysis item (a part's, or an effect's by its place among same-named ones).
@@ -2062,6 +2101,113 @@ mod tests {
 		add_motion(&mut work, &motion, &profile);
 		assert!((work.total.cpu_ms - before - profile.mover_ms - 3.0 * profile.carried_ms).abs() < 1e-9);
 		assert_eq!(work.by_instance[&at[0]].carried - had, 3.0);
+	}
+
+	fn post_work(lighting: Vec<InstanceBuilder>, current: Vec<InstanceBuilder>, level: u32) -> ViewWork {
+		let camera = InstanceBuilder::new("Camera").with_children(current);
+		let workspace = InstanceBuilder::new("Workspace").with_property("CurrentCamera", camera.referent())
+			.with_child(InstanceBuilder::new("Camera").with_name("Other").with_child(InstanceBuilder::new("DepthOfFieldEffect")))
+			.with_child(camera);
+		let dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel").with_child(workspace).with_child(InstanceBuilder::new("Lighting").with_children(lighting)));
+		let document = Document::new(dom);
+		let scene = crate::scene::extract::extract(&document);
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-attribute-test")) });
+		let options = super::super::CostOptions { attribute: true, quality: Some(level), ..Default::default() };
+		let analysis = Analysis::new(&scene, &document, &assets, &options);
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1920, 1080);
+		let cost = analysis.view("post", &camera, 1920.0 / 1080.0, &options);
+		let owners = Owners::new(&document, &scene, &analysis, false);
+		let counts = ViewPixels { width: 1920, height: 1080, ..Default::default() };
+		view(&scene, &analysis, &owners, &InstanceIds::new(&document), &cost, &camera, Some(&counts), &Preset::named("desktop").unwrap(), &Quality::of_scale(level, None, false))
+	}
+
+	#[test]
+	fn post_work_camera_effects_match_lighting_by_instance() {
+		for (class, property, value, units) in [
+			("DepthOfFieldEffect", "FarIntensity", 0.45f32, 0.8f64),
+			("BloomEffect", "Intensity", 0.5, 0.5),
+			("ColorCorrectionEffect", "Contrast", 0.2, 0.1),
+			("SunRaysEffect", "Intensity", 0.3, 0.4),
+			("BlurEffect", "Size", 8.0, 0.6),
+		] {
+			let effect = || InstanceBuilder::new(class).with_property(property, value);
+			let (light, lens) = (effect(), effect());
+			let (a, b) = (light.referent(), lens.referent());
+			let original = post_work(vec![light], vec![], 21);
+			let moved = post_work(vec![], vec![lens], 21);
+			assert_eq!(original.by_instance[&a].gpu_units.to_bits(), units.to_bits(), "{class}");
+			assert_eq!(moved.by_instance.get(&b), Some(&original.by_instance[&a]), "{class}");
+			assert_eq!(moved.total, original.total, "{class}");
+			assert_eq!(moved.by_instance.get(&Ref::none()), original.by_instance.get(&Ref::none()), "{class}");
+		}
+	}
+
+	#[test]
+	fn post_work_lighting_only_keeps_per_instance_estimates() {
+		let light = vec![
+			InstanceBuilder::new("ColorGradingEffect"),
+			InstanceBuilder::new("BlurEffect").with_property("Size", 2.0f32),
+			InstanceBuilder::new("BlurEffect").with_property("Size", 8.0f32),
+		];
+		let ids: Vec<_> = light.iter().map(InstanceBuilder::referent).collect();
+		let work = post_work(light, vec![], 21);
+		let profile = prices::Profile::for_preset(&Preset::named("desktop").unwrap()).counted(true);
+		let blur = CardWork { blur: 1920.0 * 1080.0, blur_passes: 1.0, ..Default::default() };
+		assert_eq!(work.by_instance[&ids[0]], Work::default().priced(0.1, &profile));
+		assert_eq!(work.by_instance[&ids[1]], Work::default().priced(0.6, &profile));
+		assert_eq!(work.by_instance[&ids[2]], Work { card: blur, ..Default::default() }.priced(0.6, &profile));
+	}
+
+	#[test]
+	fn post_work_first_enabled_field_wins_before_path_sorting() {
+		let field = |far: f32| InstanceBuilder::new("DepthOfFieldEffect").with_property("FarIntensity", far).with_property("NearIntensity", 0.0f32);
+		for (enabled, far) in [(true, 0.2), (false, 0.2), (true, 0.0)] {
+			let light = field(far).with_property("Enabled", enabled);
+			let first = field(0.45).with_name("Z");
+			let owner = if enabled { light.referent() } else { first.referent() };
+			let work = post_work(vec![light], vec![first, field(0.7).with_name("A")], 21);
+			if far == 0.0 {
+				assert_eq!(work.total.gpu_units, 0.0);
+				assert_eq!(work.total.card.field, 0.0);
+			} else {
+				assert_eq!(work.total.gpu_units, 0.8);
+				assert_eq!(work.by_instance[&owner].card.field, 1920.0 * 1080.0);
+				assert_eq!(work.by_instance[&owner].gpu_units, 0.8);
+			}
+		}
+	}
+
+	#[test]
+	fn post_work_combined_effects_and_winning_passes() {
+		let rays = |intensity: f32| InstanceBuilder::new("SunRaysEffect").with_property("Intensity", intensity);
+		let light = vec![rays(0.1), InstanceBuilder::new("BloomEffect"), InstanceBuilder::new("ColorCorrectionEffect"), InstanceBuilder::new("BlurEffect").with_property("Size", 2.0f32)];
+		let lens = vec![rays(0.4), InstanceBuilder::new("BloomEffect"), InstanceBuilder::new("ColorCorrectionEffect"), InstanceBuilder::new("BlurEffect")];
+		let (a, b) = (light.iter().map(InstanceBuilder::referent).collect::<Vec<_>>(), lens.iter().map(InstanceBuilder::referent).collect::<Vec<_>>());
+		let work = post_work(light, lens, 21);
+		for (i, units) in [0.4, 0.5, 0.1].into_iter().enumerate() {
+			assert_eq!(work.by_instance[&a[i]].gpu_units, units);
+			assert_eq!(work.by_instance[&b[i]].gpu_units, units);
+		}
+		assert_eq!(work.total.card.rays, 1920.0 * 1080.0);
+		assert_eq!(work.by_instance[&b[0]].card.rays, work.total.card.rays);
+		assert!(!work.by_instance.contains_key(&a[3]));
+		assert_eq!(work.by_instance[&b[3]].gpu_units, 0.6);
+		assert_eq!(work.by_instance[&b[3]].card.blur_passes, 1.0);
+	}
+
+	#[test]
+	fn post_work_inactive_and_lighting_only_classes_stay_off_camera() {
+		let lens = vec![
+			InstanceBuilder::new("ColorGradingEffect"), InstanceBuilder::new("Atmosphere"), InstanceBuilder::new("Clouds"),
+			InstanceBuilder::new("ColorCorrectionEffect").with_property("Enabled", false),
+			InstanceBuilder::new("DepthOfFieldEffect").with_property("FarIntensity", 0.0f32).with_property("NearIntensity", 0.0f32),
+			InstanceBuilder::new("BloomEffect").with_property("Intensity", 0.0f32),
+			InstanceBuilder::new("SunRaysEffect").with_property("Intensity", 0.0f32),
+			InstanceBuilder::new("BlurEffect").with_property("Size", 0.0f32),
+		];
+		let baseline = post_work(vec![], vec![], 21);
+		assert_eq!(post_work(vec![], lens, 21).by_instance, baseline.by_instance);
+		assert_eq!(post_work(vec![], vec![InstanceBuilder::new("BloomEffect")], 5).total.gpu_units, 0.0);
 	}
 
 	#[test]
