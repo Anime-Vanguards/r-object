@@ -230,6 +230,9 @@ struct CostArgs {
 	/// Meshes deliberately left out of a replay, as a JSON list of decimal asset id strings.
 	#[arg(long, value_name = "FILE")]
 	excluded_meshes: Option<PathBuf>,
+	/// Keep loaded MeshParts invisible in a timeline. JSON pairs of decimal mesh ID strings and host counts.
+	#[arg(long)]
+	hold_hidden_meshes: Option<PathBuf>,
 	/// Try edits in memory (docs/cost-loop.md): each trial of the file costed against the same views,
 	/// before and after per view (whatif.json)
 	#[arg(long, value_name = "FILE")]
@@ -1880,6 +1883,9 @@ fn path_views(document: &r_object::scene::load::Document, count: usize, fov: f32
 fn validate_cost_timeline_args(args: &CostArgs, view_count: Option<usize>) -> Result<()> {
 	let is_timeline = args.duration.is_some() || args.times.is_some();
 	if !is_timeline {
+		if args.hold_hidden_meshes.is_some() {
+			bail!("--hold-hidden-meshes requires --duration or --times");
+		}
 		if args.camera_track.is_some() {
 			bail!("--camera-track requires --duration or --times");
 		}
@@ -2134,6 +2140,13 @@ fn cost(mut args: CostArgs) -> Result<()> {
 				let ids: std::collections::BTreeSet<String> = serde_json::from_str(&text).with_context(|| format!("--excluded-meshes {}: a list of decimal asset id strings", file.display()))?;
 				anyhow::ensure!(ids.iter().all(|id| !id.starts_with('0') && id.bytes().all(|b| b.is_ascii_digit()) && id.parse::<u64>().is_ok()), "--excluded-meshes {}: expected positive decimal asset ids", file.display());
 				Ok(ids)
+			}).transpose()?.unwrap_or_default(),
+			hold_hidden_meshes: args.hold_hidden_meshes.as_ref().map(|file| -> Result<Vec<(String, usize)>> {
+				let text = std::fs::read_to_string(file).with_context(|| format!("--hold-hidden-meshes {}", file.display()))?;
+				let groups: Vec<(String, usize)> = serde_json::from_str(&text)
+					.with_context(|| format!("--hold-hidden-meshes {}: expected a list of mesh ID and host count pairs", file.display()))?;
+				anyhow::ensure!(!groups.is_empty(), "--hold-hidden-meshes expects at least one group");
+				Ok(groups)
 			}).transpose()?.unwrap_or_default(),
 			mesh_levels: args.mesh_levels.as_ref().map(|file| -> Result<std::collections::BTreeMap<String, Vec<u32>>> {
 				let text = std::fs::read_to_string(file).with_context(|| format!("--mesh-levels {}", file.display()))?;
@@ -2740,6 +2753,10 @@ mod tests {
 		assert!(parse_cost(&["--times", "0,0.2", "--every-frame"]).every_frame);
 		assert!(!parse_cost(&["--times", "0,0.2"]).every_frame);
 		assert!(parse_cost(&[]).excluded_meshes.is_none());
+		assert!(validate_cost_timeline_args(&parse_cost(&["--hold-hidden-meshes", "groups.json"]), None).is_err());
+		let held = parse_cost(&["--times", "0,0.2", "--hold-hidden-meshes", "groups.json"]);
+		assert_eq!(held.hold_hidden_meshes.as_deref(), Some(std::path::Path::new("groups.json")));
+		assert!(validate_cost_timeline_args(&held, None).is_ok());
 		assert_eq!(parse_cost(&["--times", "0,0.2", "--excluded-meshes", "skip.json"]).excluded_meshes, Some(PathBuf::from("skip.json")));
 		assert!(Cli::try_parse_from(["r-object", "cost", "fx.rbxmx", "--every-frame"]).is_err());
 		// Supported timeline flags pass validation.

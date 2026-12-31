@@ -270,6 +270,41 @@ used counters read two updates after each command, with the estimates
 fixed inside the client before applying the next command. They do not
 establish that a separate process can deliver its forecasts in time.
 
+### Keeping loaded meshes hidden
+
+When a client deliberately keeps every MeshPart of a loaded mesh
+invisible, prepare the corresponding count plan with
+`cost --hold-hidden-meshes groups.json`. Use a timeline with `--times`
+or `--duration`. Supply each decimal mesh ID once, paired with the number
+of MeshParts using it across the whole input, including parked parts.
+
+```json
+[["123",2],["456",1]]
+```
+
+All matching parts must already have Transparency 1. The timeline holds
+that property fixed through sets and tweens, including those targeting
+multiple instances. Other properties and other parts still animate.
+The parts keep their geometry, child objects, motion and parent changes.
+Use the same timeline samples in both plans. The hold preserves the
+original playback duration.
+
+The command rejects groups with the wrong number of hosts, visible
+members or conflicting exclusions. It also rejects playback that changes
+a MeshPart mesh ID. Use `--excluded-meshes` for geometry the client could
+not load. An intentional visibility hold needs independent confirmation
+before the first frame. If only some copies are hidden, this whole-group
+option does not represent that scene.
+
+On one desktop camera path, two runs kept 742 parts from 25 loaded meshes
+hidden. At a 55 degree field of view, the hold put all four counts within
+5% on 2,061 of 2,624 frames, up from 935 with mesh exclusion. With earlier
+readings on both plans, 2,107 rose to 2,285. Six earlier matches were
+lost, four by more than 10%. The same GPU time forecast was used with both
+plans. Only 1,613 frames matched all four counts and GPU time together
+with earlier readings. This comparison covers one effect and one desktop
+configuration.
+
 ### Choosing counts before playback
 
 Use `loadedCounts` once for a fixed sequence when the client can identify

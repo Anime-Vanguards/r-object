@@ -313,6 +313,9 @@ pub struct CostOptions {
 	/// Decimal asset ids explicitly omitted from playback. Their parts still move and have bounds.
 	#[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
 	pub excluded_meshes: std::collections::BTreeSet<String>,
+	/// Timeline only. Loaded mesh IDs and expected host counts to keep at Transparency 1.
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub hold_hidden_meshes: Vec<(String, usize)>,
 	/// With `r-object cost --check`: what the capture Studio's edit mode leaves out at `quality` is left out, which it counts with, not what a
 	/// client does ([`levels`]).
 	#[serde(default)]

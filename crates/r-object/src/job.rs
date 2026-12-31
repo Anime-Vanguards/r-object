@@ -873,6 +873,9 @@ fn alone(renderer: &Renderer, scene: &Scene, path: &str, requests: &[ViewRequest
 /// [`run`], each draw admitted within the GPU's free memory by `gpu` (loading, readbacks and PNG encoding
 /// run outside it).
 pub fn run_gated(renderer: &Renderer, scenes: &SceneCache, job: &Job, gpu: Option<&crate::budget::GpuGate>) -> Result<JobResult> {
+	if job.cost.as_ref().is_some_and(|cost| cost.timeline.is_none() && !cost.hold_hidden_meshes.is_empty()) {
+		bail!("holdHiddenMeshes requires a cost timeline");
+	}
 	// within the memory the machine has free, beside the process's other jobs (crate::budget::admit)
 	let pixels: u64 = job.views.iter().map(|named| named.view.width as u64 * named.view.height as u64 * (named.view.supersample.max(1) as u64).pow(2)).sum();
 	let key = format!("render {} {:?} {pixels}", job.input, job.select);
@@ -1908,6 +1911,12 @@ mod tests {
 		model.part(&crate::scene::build::PartSpec { name: "Wall".into(), ..Default::default() });
 		let input = temp.join("recorded.rbxm");
 		std::fs::write(&input, model.to_rbxm().unwrap()).unwrap();
+		let still: Job = serde_json::from_value(serde_json::json!({
+			"input": input, "out": temp.join("out"), "noPng": true,
+			"cost": {"noImages": true, "holdHiddenMeshes": [["123", 2]]}
+		})).unwrap();
+		let error = run(&renderer, &SceneCache::default(), &still).err().expect("a still must reject a visibility hold");
+		assert!(error.to_string().contains("holdHiddenMeshes requires a cost timeline"));
 		for timeline in [None, Some(crate::cost::timeline::TimelineOptions { times: Some(vec![0.0, 0.5]), ..Default::default() })] {
 			let mut job: Job = serde_json::from_value(serde_json::json!({ "input": input, "out": temp.join("out"), "noPng": true, "playback": { "play": true, "playbackVersion": 99 } })).unwrap();
 			let shown = format!("timeline: {}", timeline.is_some());

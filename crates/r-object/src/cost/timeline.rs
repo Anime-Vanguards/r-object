@@ -731,6 +731,34 @@ struct InstAcc {
 	peak_draws: f64,
 }
 
+/// Check all hosts, including parts the playback has not yet brought into the world.
+fn held_mesh_parts(document: &Document, options: &CostOptions) -> Result<std::collections::HashSet<Ref>> {
+	let mut parts = std::collections::HashSet::new();
+	if options.hold_hidden_meshes.is_empty() {
+		return Ok(parts);
+	}
+	let mut left = HashMap::new();
+	for (id, count) in &options.hold_hidden_meshes {
+		anyhow::ensure!(id.parse::<u64>().is_ok_and(|n| n > 0 && n.to_string() == *id) && *count > 0,
+			"expected a positive decimal mesh ID and a positive host count");
+		anyhow::ensure!(!options.excluded_meshes.contains(id), "mesh {id} cannot be both excluded and held hidden");
+		anyhow::ensure!(left.insert(id.as_str(), *count).is_none(), "duplicate hidden mesh {id}");
+	}
+	for part in document.dom.descendants().filter(|part| part.class == "MeshPart") {
+		let Some(uri) = crate::scene::props::content(part, &["MeshContent", "MeshId"]) else { continue };
+		let key = super::meshes::canonical(&uri);
+		let Some(id) = key.strip_prefix("rbxassetid://") else { continue };
+		let Some(n) = left.get_mut(id) else { continue };
+		anyhow::ensure!(crate::scene::props::f32(part, "Transparency", 0.0) == 1.0, "mesh {id} has a host that does not start at Transparency 1");
+		*n = n.checked_sub(1).with_context(|| format!("mesh {id} has more hosts than expected"))?;
+		parts.insert(part.referent());
+	}
+	for (id, n) in left {
+		anyhow::ensure!(n == 0, "mesh {id} has {n} fewer hosts than expected");
+	}
+	Ok(parts)
+}
+
 /// `camera` in `scene`, whose own the current view is, as a single moment's cost has it (job::run).
 fn camera_in(camera: &CameraSpec, scene: &Scene) -> Result<CameraSpec> {
 	if scene.camera.is_none() && matches!(camera, CameraSpec::Current) {
@@ -800,6 +828,7 @@ pub fn run(
 		}
 	}
 
+	let hold = held_mesh_parts(document, options)?;
 	let mut owned_playback = playback.unwrap_or_default();
 	let natural_info = owned_playback.natural_end_info(document);
 	let (times, start, duration, fps_opt) = sample_times_with_info(tl, &natural_info)?;
@@ -888,7 +917,7 @@ pub fn run(
 		let fixed_cam = match &base_camera {
 			CameraSpec::CFrame { .. } | CameraSpec::LookAt { .. } | CameraSpec::Instance(_) => base_camera.place(None, preset.width.max(1), preset.height.max(1)),
 			CameraSpec::Orbit { .. } | CameraSpec::Current => {
-				let init_resolved = owned_playback.resolve_at(document, times[0] as f32)?;
+				let init_resolved = owned_playback.resolve_holding_transparency(document, times[0] as f32, &hold)?;
 				let init_undo = init_resolved.apply_state(document)?;
 				let cam_res = (|| -> Result<crate::render::camera::Camera> {
 					let mut scene0 = crate::scene::extract::extract(document);
@@ -927,14 +956,14 @@ pub fn run(
 	if !tl.all_emitters_running && !options.studio {
 		owned_playback.streams = super::levels::Level::client(options.quality()).streams;
 	}
-	let mut resolved = owned_playback.resolve_owned(document, times[0] as f32)?;
+	let mut resolved = owned_playback.resolve_holding_transparency(document, times[0] as f32, &hold)?;
 	let (recorded, streams_set) = (owned_playback.frames.clone(), owned_playback.streams.is_some());
 	// (a long fight's actions and tweens as the file has them: tens of MB nothing reads once they are resolved)
 	let holds = resolved.holds_to(times.iter().copied().fold(f64::NEG_INFINITY, f64::max) as f32);
 	let mut mem_collector = (options.memory || desktop).then(|| MemoryCollector::preloading(&owned_playback.preloaded));
 	let mut unresolved = Some(owned_playback);
 	let read_again = |playback: &Option<crate::scene::playback::Playback>, document: &Document, at: f32| {
-		playback.as_ref().with_context(|| format!("the playback was resolved for every moment, but not for {at} s"))?.resolve_owned(document, at)
+		playback.as_ref().with_context(|| format!("the playback was resolved for every moment, but not for {at} s"))?.resolve_holding_transparency(document, at, &hold)
 	};
 	// the playback a frame earlier, and the world of the moment counted last: what a frame moved
 	let mut earlier: Option<crate::scene::playback::Resolved<'_>> = None;
@@ -1955,6 +1984,67 @@ mod tests {
 			..Default::default()
 		};
 		(model.into_document(), playback)
+	}
+
+	#[test]
+	fn held_meshes_suppress_only_their_own_transparency_channels() {
+		let mut model = ModelBuilder::new("Root");
+		let parent = model.part(&PartSpec { name: "Carrier".into(), ..Default::default() });
+		let mut mesh = |name: &str, id: &str, alpha: f32| {
+			model.child(parent, InstanceBuilder::new("MeshPart").with_name(name)
+				.with_property("MeshId", rbx_dom_weak::types::ContentId::from(id))
+				.with_property("Transparency", alpha))
+		};
+		let a = mesh("A", "rbxassetid://123", 1.0);
+		let b = mesh("B", "rbxassetid://123", 1.0);
+		let c = mesh("C", "rbxassetid://456", 0.5);
+		let mut doc = model.into_document();
+		let mut options = CostOptions { hold_hidden_meshes: vec![("123".into(), 2)], ..Default::default() };
+		let held = held_mesh_parts(&doc, &options).unwrap();
+		assert_eq!(held, [a, b].into_iter().collect());
+		let playback: Playback = serde_json::from_value(serde_json::json!({
+			"actions": [{"target": "Root.Carrier.*", "set": {"Transparency": 0.25, "CastShadow": false}}],
+			"tweens": [{"target": "Root.Carrier.A", "property": "Transparency", "at": 0.1, "duration": 0.2, "to": 0.0}]
+		})).unwrap();
+		let masked = playback.resolve_holding_transparency(&doc, 1.0, &held).unwrap();
+		let undo = masked.apply_state(&mut doc).unwrap();
+		for (referent, alpha) in [(a, 1.0), (b, 1.0), (c, 0.25)] {
+			let part = doc.dom.get_by_ref(referent).unwrap();
+			assert_eq!(crate::scene::props::f32(part, "Transparency", -1.0), alpha);
+			assert_eq!(part.properties.get(&rbx_dom_weak::ustr("CastShadow")), Some(&rbx_dom_weak::types::Variant::Bool(false)));
+		}
+		undo.restore(&mut doc);
+		let shared: Playback = serde_json::from_value(serde_json::json!({
+			"tweens": [
+				{"target": "Root.Carrier.*", "property": "Transparency", "keys": [{"at": 0, "value": 1.0}, {"at": 1, "value": 0.0}]},
+				{"target": "Root.Carrier.*", "property": "Size", "keys": [{"at": 0, "value": [1, 1, 1]}, {"at": 1, "value": [3, 5, 7]}]}
+			]
+		})).unwrap();
+		let keyed = shared.resolve_holding_transparency(&doc, 1.0, &held).unwrap();
+		for referent in [a, b, c] {
+			let alpha = keyed.changed_value(referent, "Transparency", 0.5);
+			assert_eq!(alpha, (referent == c).then(|| serde_json::json!(0.5)));
+			assert_eq!(keyed.changed_value(referent, "Size", 0.5), Some(serde_json::json!([2.0, 3.0, 4.0])));
+		}
+
+		let normal = playback.resolve_owned(&doc, 1.0).unwrap();
+		let undo = normal.apply_state(&mut doc).unwrap();
+		assert_eq!(crate::scene::props::f32(doc.dom.get_by_ref(a).unwrap(), "Transparency", -1.0), 0.0);
+		undo.restore(&mut doc);
+
+		for set in [serde_json::json!({"Transparency": "bad"}), serde_json::json!({"MeshId": "rbxassetid://456"})] {
+			let invalid: Playback = serde_json::from_value(serde_json::json!({"actions": [{"target": "Root.Carrier.A", "set": set}]})).unwrap();
+			assert!(invalid.resolve_holding_transparency(&doc, 0.0, &held).is_err());
+		}
+		for (id, count) in [("123", 1), ("123", 3), ("456", 1), ("789", 1), ("0123", 2), ("123", 0)] {
+			options.hold_hidden_meshes = vec![(id.into(), count)];
+			assert!(held_mesh_parts(&doc, &options).is_err());
+		}
+		options.hold_hidden_meshes = vec![("123".into(), 2); 2];
+		assert!(held_mesh_parts(&doc, &options).is_err());
+		options.hold_hidden_meshes.pop();
+		options.excluded_meshes.insert("123".into());
+		assert!(held_mesh_parts(&doc, &options).is_err());
 	}
 
 	#[test]

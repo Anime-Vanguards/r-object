@@ -4619,6 +4619,17 @@ impl Playback {
 
 	/// [`Playback::resolve_owned`] finding the targets with `paths`.
 	fn resolve_with(&self, document: &Document, time: f32, paths: &Paths<'_>) -> Result<Resolved<'static>> {
+		self.resolve_channels(document, time, paths, None)
+	}
+
+	/// Resolve an offline replay while keeping the given parts at their initial transparency.
+	/// The caller checks the initial state and group membership on the unmodified document.
+	#[doc(hidden)]
+	pub fn resolve_holding_transparency(&self, document: &Document, time: f32, parts: &std::collections::HashSet<Ref>) -> Result<Resolved<'static>> {
+		self.resolve_channels(document, time, &Paths::new(document), (!parts.is_empty()).then_some(parts))
+	}
+
+	fn resolve_channels(&self, document: &Document, time: f32, paths: &Paths<'_>, hold: Option<&std::collections::HashSet<Ref>>) -> Result<Resolved<'static>> {
 		if time.is_nan() {
 			bail!("playback: the time to draw is not a number");
 		}
@@ -4704,6 +4715,25 @@ impl Playback {
 					channel.keyframes.push(tween.clone());
 				}
 			}
+		}
+		if let Some(parts) = hold {
+			// After resolving targets, one wildcard can still animate a visible sibling.
+			// Ordinary sets are otherwise checked when applied. Validate them before omission.
+			for channel in &state.channels {
+				if matches!(channel.property, "MeshContent" | "MeshId") && document.dom.get_by_ref(channel.referent).is_some_and(|v| v.class == "MeshPart") {
+					bail!("holding transparency requires stable MeshPart mesh IDs throughout playback");
+				}
+				if channel.property == "Transparency" && parts.contains(&channel.referent) {
+					for (_, event) in &channel.events {
+						if let Event::Set(value, _) = event {
+							channel.check_value(document, channel.property, value)?;
+						}
+					}
+				}
+			}
+			state.channels.retain(|channel| channel.property != "Transparency" || !parts.contains(&channel.referent));
+			state.known.clear();
+			state.known.extend(state.channels.iter().enumerate().map(|(i, c)| ((c.referent, c.property), i)));
 		}
 		let StateEvents { mut channels, known, mut parents, parent_by_ref, mut refs, ref_by_key, mut unread } = state;
 		unread.settle();
