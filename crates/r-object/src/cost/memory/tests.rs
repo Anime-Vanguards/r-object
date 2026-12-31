@@ -457,6 +457,23 @@
 	}
 
 	#[test]
+	fn packed_colours_use_the_power_of_two_below_the_upload() {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec { class: "MeshPart", ..Default::default() });
+		model.child(host, InstanceBuilder::new("SurfaceAppearance")
+			.with_property("TexturePack", ContentId::from("rbxassetid://2"))
+			.with_property("ColorMap", ContentId::from("rbxassetid://1")));
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let mut collector = MemoryCollector::default();
+		collector.add_seen(0.0, &scene, &parts([(0, 1000.0)]));
+		let key = collector.sets[0].0.maps[0].clone().unwrap();
+		for (width, height, bytes) in [(360, 360, 87_408), (257, 256, 87_408), (800, 800, 349_552)] {
+			let info = TextureInfo { source: TextureSource::Upload, width, height, layers: 1, depth: 1, format: PixelFormat::Rgba8, has_alpha: true, file_bytes: 0 };
+			assert_eq!(client_textures(&collector.sets, 0, &TextureInfos::from([(key.clone(), Some(info))])).seen_bytes, bytes);
+		}
+	}
+
+	#[test]
 	fn shared_normal_and_roughness_load_once_at_the_largest_demand() {
 		let dir = std::env::temp_dir().join(format!("r-object-memory-shared-{}", std::process::id()));
 		std::fs::create_dir_all(&dir).unwrap();
@@ -525,6 +542,7 @@
 		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..Default::default() });
 		let client = collector.finish(&HashMap::new(), &assets).client.unwrap();
 		assert_eq!(client.requested_asset_ids, BTreeSet::from(["10".into(), "20".into()]));
+		assert_eq!(client.surface_packs["10"].maps, client.surface_packs["20"].maps);
 	}
 
 	#[test]

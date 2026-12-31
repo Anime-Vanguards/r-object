@@ -218,6 +218,15 @@ pub struct MemoryReport {
 	pub client: Option<ClientTextures>,
 }
 
+/// Properties that identify equivalent surface appearances in one loaded place.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SurfacePack {
+	pub maps: [Option<String>; 5],
+	pub alpha_mode: u32,
+	pub pixelated: bool,
+}
+
 /// The textures a desktop client has in memory for the views (`Stats:GetMemoryUsageMbForTag(GraphicsTexture)`, over what it has for an empty view).
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -235,6 +244,9 @@ pub struct ClientTextures {
 	/// Image and processed pack IDs requested before excluding unavailable content.
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
 	pub requested_asset_ids: BTreeSet<String>,
+	/// Compare across scenes loaded into the same place before excluding inaccessible pack IDs.
+	#[serde(skip_serializing_if = "BTreeMap::is_empty")]
+	pub surface_packs: BTreeMap<String, SurfacePack>,
 	/// Subset known to be unavailable for this client.
 	#[serde(skip_serializing_if = "BTreeSet::is_empty")]
 	pub excluded_asset_ids: BTreeSet<String>,
@@ -412,6 +424,7 @@ struct TextureWanted {
 pub struct MapSet {
 	/// Colour, normal, metalness, roughness, emissive mask, by their keys in the [`TextureInfos`].
 	pub maps: [Option<String>; 5],
+	packed: bool,
 	uncompressed: bool,
 	gui: bool,
 }
@@ -419,7 +432,13 @@ pub struct MapSet {
 impl MapSet {
 	fn new(maps: [Option<&str>; 5], uncompressed: bool) -> Option<Self> {
 		let maps = maps.map(|map| map.map(str::trim).filter(|map| !map.is_empty()).map(meshes::canonical));
-		maps.iter().any(Option::is_some).then_some(Self { maps, uncompressed, gui: false })
+		maps.iter().any(Option::is_some).then_some(Self { maps, packed: false, uncompressed, gui: false })
+	}
+
+	// Processed surface packs use power-of-two dimensions. A 360-square colour map loaded
+	// as 256 square and two 800-square ones as 512. Direct images retain their upload sizes.
+	fn side(&self, pixels: u32) -> u32 {
+		if self.packed { 1 << pixels.max(1).ilog2() } else { pixels }
 	}
 
 	/// The bytes of each of its textures on a desktop where one picture stands `pixels` large on the screen (infinity: whole, 0: no view draws it).
@@ -428,11 +447,12 @@ impl MapSet {
 		let bytes = |key: &Option<String>, is_normal: bool, opaque: bool| {
 			let Some(info) = key.as_ref().and_then(|key| infos.get(key)?.as_ref()) else { return 0 };
 			let wanted = TextureWanted { uri: String::new(), is_normal, uncompressed: self.uncompressed, gui: self.gui, references: 1 };
+			let (width, height) = (self.side(info.width), self.side(info.height));
 			let from = |level: u32| {
-				let info = TextureInfo { width: (info.width >> level).max(1), height: (info.height >> level).max(1), has_alpha: info.has_alpha && !opaque, ..info.clone() };
+				let info = TextureInfo { width: (width >> level).max(1), height: (height >> level).max(1), has_alpha: info.has_alpha && !opaque, ..info.clone() };
 				build_texture_entry(String::new(), &wanted, &info).desktop_bc_mip_bytes
 			};
-			let level = level(info.width.max(info.height), pixels);
+			let level = level(width.max(height), pixels);
 			(0..level).map(from).find(|&bytes| bytes <= TAIL_BYTES).unwrap_or_else(|| from(level))
 		};
 		let [color, normal, metalness, roughness, emissive] = &self.maps;
@@ -446,7 +466,7 @@ impl MapSet {
 
 	/// [`Self::images`] at every size of a picture that changes them: from more than how many pixels on, the smallest first.
 	fn steps(&self, infos: &TextureInfos) -> Vec<(f32, Vec<u64>)> {
-		let sides = self.maps.iter().flatten().filter_map(|key| infos.get(key)?.as_ref()).map(|info| info.width.max(info.height));
+		let sides = self.maps.iter().flatten().filter_map(|key| infos.get(key)?.as_ref()).map(|info| self.side(info.width.max(info.height)));
 		// (where `level` goes from one version to the next)
 		let mut from: Vec<f32> = sides.flat_map(|side| (1..=16).map(move |level| side as f32 / (MARGIN * (1u32 << level) as f32))).collect();
 		from.sort_by(f32::total_cmp);
@@ -922,6 +942,7 @@ impl MemoryCollector {
 			client.seen_sets = seen_looks;
 			client.excluded_asset_ids = delivery.requested.intersection(&delivery.excluded).cloned().collect();
 			client.requested_asset_ids = delivery.requested;
+			client.surface_packs = delivery.surface_packs;
 			client.missing_builtin_maps = missing_builtin_maps;
 			client
 		});
@@ -952,6 +973,7 @@ pub fn client_textures(sets: &[(MapSet, f32)], world_bytes: u64, infos: &Texture
 		world_bytes,
 		kept_limit_bytes: loading::KEPT_BYTES,
 		requested_asset_ids: BTreeSet::new(),
+		surface_packs: BTreeMap::new(),
 		excluded_asset_ids: BTreeSet::new(),
 		missing_builtin_maps: Vec::new(),
 		basis: BasisNote {
@@ -1259,6 +1281,7 @@ fn collect_scene_textures(
 /// Conversely a pack can be served without granting access to the individual uploads.
 #[derive(Default)]
 struct Delivery {
+	surface_packs: BTreeMap<String, SurfacePack>,
 	requested: BTreeSet<String>,
 	excluded: BTreeSet<String>,
 	builtins: BTreeSet<String>,
@@ -1331,7 +1354,18 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 		let on_mesh = sight.and_then(|sight| sight.spans).unwrap_or(longest);
 		if let Some(look) = &part.surface_appearance {
 			let maps = [&look.color_map, &look.normal_map, &look.metalness_map, &look.roughness_map, &look.emissive_mask];
-			wear(delivery.maps(maps.map(Option::as_deref), look.texture_pack.as_deref(), packs, look.pixelated), on_mesh);
+			if let Some(pack) = &look.texture_pack
+				&& let Ok(ContentId::Asset { id, version: None }) = ContentId::parse(pack)
+				&& maps.iter().any(|map| map.is_some())
+			{
+				delivery.surface_packs.entry(id.to_string()).or_insert_with(|| SurfacePack {
+					maps: maps.map(|map| map.as_deref().map(meshes::canonical)),
+					alpha_mode: look.alpha_mode,
+					pixelated: look.pixelated,
+				});
+			}
+			let set = delivery.maps(maps.map(Option::as_deref), look.texture_pack.as_deref(), packs, look.pixelated);
+			wear(set.map(|set| MapSet { packed: look.texture_pack.is_some(), ..set }), on_mesh);
 		} else if let Some(texture) = &part.texture {
 			wear(delivery.image(texture), on_mesh);
 		} else if part.composite.is_none() && crate::render::materials::shows_material(part) {
@@ -1391,7 +1425,7 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 	for gui in scene.guis.iter().filter_map(|gui| gui.dom.as_ref()) {
 		add_gui_images(&mut images, &gui.dom, gui.root);
 	}
-	out.extend(images.into_iter().filter(|(_, item)| delivery.available(&item.uri)).map(|(key, _)| whole(MapSet { maps: [Some(key), None, None, None, None], uncompressed: true, gui: true })));
+	out.extend(images.into_iter().filter(|(_, item)| delivery.available(&item.uri)).map(|(key, _)| whole(MapSet { maps: [Some(key), None, None, None, None], packed: false, uncompressed: true, gui: true })));
 	out
 }
 

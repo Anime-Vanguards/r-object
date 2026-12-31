@@ -31,17 +31,30 @@ def unavailable(asset):
 	raise ValueError(f"unresolved delivery for asset {asset}")
 
 
+def exclusions(clients, same_place):
+	ids = sorted({asset for client in clients for asset in client.get("requestedAssetIds", [])})
+	if not ids:
+		raise ValueError("no requested asset IDs in the reports")
+	denied = {asset for asset in ids if unavailable(asset)}
+	if same_place:
+		# A matching public appearance in ReplicatedStorage can supply the visible one.
+		packs = {asset: json.dumps(look, sort_keys=True) for client in clients
+			for asset, look in client.get("surfacePacks", {}).items() if asset in ids}
+		available = {look for asset, look in packs.items() if asset not in denied}
+		denied = {asset for asset in denied if packs.get(asset) not in available}
+	return len(ids), sorted(denied)
+
+
 def main():
 	parser = argparse.ArgumentParser(description=__doc__)
 	parser.add_argument("reports", type=Path, nargs="+")
 	parser.add_argument("--out", type=Path, required=True)
+	parser.add_argument("--same-place", action="store_true", help="share equivalent surface packs across scenes stored together in one place")
 	args = parser.parse_args()
-	ids = sorted({asset for path in args.reports for asset in json.loads(path.read_bytes())["memory"]["client"].get("requestedAssetIds", [])})
-	if not ids:
-		parser.error("no requested asset IDs in the reports")
-	denied = [asset for asset in ids if unavailable(asset)]
+	clients = [json.loads(path.read_bytes())["memory"]["client"] for path in args.reports]
+	count, denied = exclusions(clients, args.same_place)
 	args.out.write_text(json.dumps(denied) + "\n", encoding="utf-8")
-	print(f"{len(denied)} of {len(ids)} texture IDs unavailable to a signed-out client")
+	print(f"{len(denied)} of {count} texture IDs excluded for a signed-out client")
 
 
 if __name__ == "__main__":
