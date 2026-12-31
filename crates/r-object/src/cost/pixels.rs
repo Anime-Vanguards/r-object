@@ -45,7 +45,7 @@ pub struct ViewPixels {
 	/// Distinct pixels under cutouts and the subset exceeding the layer limit.
 	pub cut_pixels: u64,
 	pub cut_over_limit: u64,
-	/// The lights (indices in `Scene::lights`) whose reach is in the view, whatever they light.
+	/// The lights (indices in `Scene::lights`) in the view that need direct lighting setup.
 	pub lamps: Vec<usize>,
 	/// Per item (index in `Analysis::items`) of an emitter, beam or trail: its blended fragments.
 	pub effect_blended: HashMap<usize, u64>,
@@ -122,6 +122,12 @@ fn light_volumes(scene: &Scene) -> Vec<LightVolume> {
 }
 
 impl LightVolume {
+	/// Past 600 studs local lighting comes from voxels (light-far). Keep the setup
+	/// charge if any of the sphere reaches that distance, even over empty sky.
+	fn direct(&self, eye: Vec3) -> bool {
+		self.position.distance_squared(eye) <= (600.0 + self.range).powi(2)
+	}
+
 	fn holds(&self, point: Vec3) -> bool {
 		let to = point - self.position;
 		let distance = to.length_squared();
@@ -549,7 +555,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			x <= reach * tan * aspect * 1.05 && y <= reach * tan * 1.05
 		})
 		.collect();
-	out.lamps = lights.iter().map(|light| light.index).collect();
+	out.lamps = lights.iter().filter(|light| light.direct(camera.eye)).map(|light| light.index).collect();
 	let light_charge = if quality.per_pixel_lights { weight::LIGHT } else { 0.0 };
 	let shadow_charge = if sun_shadows { weight::SUN_SHADOW } else { 0.0 };
 	let shade = |part: usize| scene.parts.get(part).map_or(weight::PLAIN, |part| shading_weight(part)) + shadow_charge;
@@ -1043,6 +1049,13 @@ mod tests {
 		assert!(far_wall.light_pixels.is_empty());
 		assert_eq!(far_wall.pane_light, 4.0);
 		assert_eq!(far_wall.part_blended_light, sky.part_blended_light);
+	}
+
+	#[test]
+	fn direct_setup_includes_a_sphere_touching_the_voxel_handoff() {
+		let light = LightVolume { index: 0, position: Vec3::new(372.0, 0.0, 496.0), range: 20.0, cone: None };
+		assert!(light.direct(Vec3::ZERO));
+		assert!(!light.direct(Vec3::NEG_X));
 	}
 
 	#[test]
