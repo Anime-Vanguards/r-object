@@ -2220,6 +2220,30 @@ fn part_depth(camera: &camera::Camera, draw: &DrawItem) -> f32 {
 	draw.on_top.map_or(depth, |order| -1e6 * (order + 2) as f32 + depth.clamp(0.0, 1e5))
 }
 
+/// Client quality limits ribbons by their nearest point in the submission box, before any ZOffset.
+/// An unrestricted view (including a mesh-only LOD request) keeps the whole ribbon.
+fn ribbon_out_of_range(camera: &Camera, quality: Option<u32>, bounds: impl FnOnce() -> (Vec3, Vec3)) -> bool {
+	quality.is_some_and(|level| {
+		let (low, high) = bounds();
+		crate::lod::box_distance(camera.stand(), low, high) > crate::quality::view_distance(level)
+	})
+}
+
+#[test]
+fn client_ribbon_distance_uses_the_box_and_only_explicit_quality() {
+	let camera = Camera::perspective(Vec3::ZERO, Affine3A::IDENTITY, 70.0, camera::CLIENT_NEAR);
+	let outside = |quality, depth: f32| ribbon_out_of_range(&camera, quality, || (Vec3::new(-4.0, -20.0, -depth - 4.0), Vec3::new(4.0, 20.0, -depth + 4.0)));
+	assert!(!outside(Some(5), 32.0));
+	assert!(!outside(Some(5), 1604.0));
+	assert!(outside(Some(5), 1604.25));
+	assert!(outside(Some(5), 1680.0));
+	assert!(!outside(Some(21), 1680.0));
+	assert!(!outside(None, 1680.0));
+	let ortho = Camera::orthographic(Affine3A::IDENTITY, 64.0);
+	let end = Vec3::new(0.0, 0.0, -32.0);
+	assert!(!ribbon_out_of_range(&ortho, Some(5), || (end, end)));
+}
+
 /// A blended draw: a transparent part, a beam, a trail, an emitter's particles, a legacy effect's or a GUI.
 #[derive(Clone, Copy)]
 enum Blended<'a> {
@@ -9078,9 +9102,9 @@ impl Renderer {
 		let aspect = width as f32 / height as f32;
 		let mut particle_view = self.particle_geometry_fast(scene, &prepared.particles, indirect_scene, &camera, aspect, quality.particle_budget, &mut particle_missing, lease);
 		spans.mark("particles");
-		let mut beam_view = self.beam_geometry_fast(scene, indirect_scene, &camera, aspect);
+		let mut beam_view = self.beam_geometry_fast(scene, indirect_scene, &camera, aspect, request.quality);
 		spans.mark("beams");
-		let trail_view = self.trail_geometry(scene, &camera, aspect, lease);
+		let trail_view = self.trail_geometry(scene, &camera, aspect, request.quality, lease);
 		spans.mark("trails");
 
 		let (gated_effects, hidden_emitters, hidden_beams) = {

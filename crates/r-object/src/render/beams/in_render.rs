@@ -56,7 +56,7 @@ impl super::super::Renderer {
 
 	/// The beams seen from `camera`, of those the view holds where they stand ([`extent`]), as indexed ribbons of `2*(segs+1)` vertices. `indirect_scene` keeps between frames each curve's rows, the vertices
 	/// and screen rectangle of a ribbon that does not turn to the camera, and the vertex buffer.
-	pub(crate) fn beam_geometry_fast(&self, scene: &Scene, indirect_scene: &super::super::indirect::IndirectScene, camera: &Camera, aspect: f32) -> ViewBeams {
+	pub(crate) fn beam_geometry_fast(&self, scene: &Scene, indirect_scene: &super::super::indirect::IndirectScene, camera: &Camera, aspect: f32, quality: Option<u32>) -> ViewBeams {
 		if scene.beams.is_empty() {
 			return ViewBeams { buffer: None, draws: Vec::new(), lit: None };
 		}
@@ -85,6 +85,9 @@ impl super::super::Renderer {
 				let margin = 1e-4 + (center.abs().max_element() + half.max_element()) * 2e-6;
 				let ext = half + Vec3::splat(margin);
 				if planes.iter().any(|&(n, abs_n, w)| n.dot(center) + w + abs_n.dot(ext) < 0.0) {
+					continue;
+				}
+				if super::super::ribbon_out_of_range(camera, quality, || super::bounds(beam)) {
 					continue;
 				}
 				let start_pt = Vec3::from(beam.attachment0.translation);
