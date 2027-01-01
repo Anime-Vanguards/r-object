@@ -139,7 +139,9 @@ impl Lamp {
 		};
 		let bits = light.cframe.to_cols_array().map(f32::to_bits);
 		let looks = [light.range, light.angle, light.brightness, light.color.x, light.color.y, light.color.z].map(f32::to_bits);
-		Lamp { key: 0, state: hashed(&(bits, looks, light.face)), kind: light.kind, place, range: light.range, covered: false, ways }
+		let size = (light.kind == LightKind::Surface).then(|| light.part_size.abs().to_array().map(f32::to_bits));
+		let state = hashed(&(std::mem::discriminant(&light.kind), bits, looks, light.face, size));
+		Lamp { key: 0, state, kind: light.kind, place, range: light.range, covered: false, ways }
 	}
 
 	/// What a light that shines one way has of `value`; a PointLight none.
@@ -191,6 +193,10 @@ impl Lamp {
 		let (middle, half) = ((low + high) * 0.5 - self.place, (high - low) * 0.5);
 		let within = |plane: Vec3, off: f32| middle.dot(plane) + half.dot(plane.abs()) + off > 0.0;
 		within(way.along, 0.0) && within(-way.along, self.range) && way.across.iter().all(|&side| [side, -side].iter().all(|&side| within(way.along * way.wide - side, way.foot)))
+	}
+
+	fn casts(&self, way: &Way, caster: &Caster, least: f32) -> bool {
+		caster.longest >= least * self.place.distance((caster.bounds.0 + caster.bounds.1) * 0.5) && self.holds(way, caster.bounds)
 	}
 
 	/// How soon its turn comes round, by its distance and how far off the view's middle it is. (Its Range and Brightness have no part in it.)
@@ -292,12 +298,12 @@ impl Size {
 
 /// A light that the view met.
 struct Own {
+	kind: LightKind,
 	state: u64,
 	size: Size,
 	/// When it was drawn first as it is.
 	since: f32,
-	/// The groups that each map's copy holds, where it has one. None: not known, as of the frame before.
-	copies: Option<Vec<Option<u64>>>,
+	copies: Vec<MapCopy>,
 	/// Which maps are due, and for how many frames.
 	due: Vec<bool>,
 	waited: u32,
@@ -342,9 +348,66 @@ impl Layer {
 	}
 }
 
-/// By map, whether it copies the groups at rest, and which those are.
-fn copies(maps: &[[Layer; 2]]) -> Vec<Option<u64>> {
-	maps.iter().map(|[resting, _]| (resting.groups.len() >= COPIED).then(|| resting.told())).collect()
+/// After a gap, infer the previous copy only on faces that have not been invalidated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MapCopy {
+	Unknown,
+	Empty,
+	Groups(u64),
+}
+
+fn copies(maps: &[[Layer; 2]]) -> impl Iterator<Item = MapCopy> {
+	maps.iter().map(|[resting, _]| if resting.groups.len() >= COPIED { MapCopy::Groups(resting.told()) } else { MapCopy::Empty })
+}
+
+/// A changed caster span, or an unchanged one whose neighboring box changed.
+/// Only the latter can change a resting copy without changing the group's key or age.
+struct ChangedEdge<'a> {
+	casters: &'a [Caster],
+	range_box: Bounds,
+	previous: Option<Bounds>,
+}
+
+fn changed_edges<'a>(now: &'a Groups, before: &'a Groups) -> Vec<ChangedEdge<'a>> {
+	let mut changed = Vec::new();
+	for (here, there, current) in [(now, before, true), (before, now, false)] {
+		for (key, group) in &here.0 {
+			if group.edges.is_empty() {
+				continue;
+			}
+			let same = there.0.get(key).is_some_and(|other| other.state == group.state);
+			if same && !current {
+				continue;
+			}
+			for edge in &group.edges {
+				let range_box = edge.bounds(group, here);
+				// A sparse previous frame may have no caster spans. Use the same
+				// part with the previous neighbor when its own group did not change.
+				let previous = same.then(|| edge.bounds(group, there));
+				if previous != Some(range_box) {
+					changed.push(ChangedEdge { casters: &group.casters[edge.casters.clone()], range_box, previous });
+				}
+			}
+		}
+	}
+	changed
+}
+
+impl ChangedEdge<'_> {
+	fn stir(&self, lamp: &Lamp, own: &mut Own) {
+		if lamp.meets(self.range_box) == self.previous.is_some_and(|bounds| lamp.meets(bounds)) {
+			return;
+		}
+		let least = lamp.least(own.size.size);
+		for (index, way) in lamp.ways.iter().enumerate() {
+			if self.casters.iter().any(|caster| lamp.casts(way, caster, least)) {
+				own.due[index] = true;
+				if self.previous.is_some() {
+					own.copies[index] = MapCopy::Empty;
+				}
+			}
+		}
+	}
 }
 
 impl Held {
@@ -358,17 +421,16 @@ impl Held {
 			self.note(before.0, then);
 			self.meet(before.1, was, then);
 			for own in self.lamps.values_mut() {
-				(own.copies, own.waited) = (None, 0);
+				own.copies.fill(MapCopy::Unknown);
+				own.waited = 0;
 				own.due.fill(false);
 			}
 		}
 		self.at = Some(at);
 		self.note(now.0, at);
 		self.meet(now.1, view, at);
-		let mut stirred: Vec<Bounds> = Vec::new();
-		for (here, there) in [(now.0, before.0), (before.0, now.0)] {
-			stirred.extend(here.0.iter().filter(|(key, group)| there.0.get(*key).is_none_or(|other| other.state != group.state)).filter_map(|(_, group)| group.bounds));
-		}
+		let stirred: Vec<_> = now.0.changed(before.0).collect();
+		let edges = if now.1.iter().any(|lamp| lamp.kind == LightKind::Point) { changed_edges(now.0, before.0) } else { Vec::new() };
 		let mut due: Vec<(f64, &Lamp)> = Vec::new();
 		for lamp in now.1 {
 			let Some(own) = self.lamps.get_mut(&lamp.key) else { continue };
@@ -381,6 +443,11 @@ impl Held {
 					if !own.due.contains(&false) {
 						break;
 					}
+				}
+			}
+			if lamp.kind == LightKind::Point {
+				for edge in &edges {
+					edge.stir(lamp, own);
 				}
 			}
 			// Even a light with no maps due must remember whether it showed.
@@ -428,10 +495,17 @@ impl Held {
 	/// Takes note of the lights that the view meets as they are now for the first time: all their maps are due.
 	fn meet(&mut self, lamps: &[Lamp], view: &View, at: f32) {
 		self.lamps.retain(|key, _| lamps.iter().any(|lamp| lamp.key == *key));
-		for lamp in lamps.iter().filter(|lamp| lamp.seen(view)) {
+		for lamp in lamps {
+			if !lamp.seen(view) {
+				// A change out of view invalidates the maps even if undone before the light returns.
+				if self.lamps.get(&lamp.key).is_some_and(|own| own.state != lamp.state) {
+					self.lamps.remove(&lamp.key);
+				}
+				continue;
+			}
 			let looks = lamp.looks(view);
 			let (size, since, waited, left) = match self.lamps.get_mut(&lamp.key) {
-				Some(own) => {
+				Some(own) if own.kind == lamp.kind && own.due.len() == lamp.ways.len() => {
 					let (resized, changed) = (own.size.changes(looks), own.state != lamp.state);
 					if !resized && !changed {
 						continue;
@@ -439,10 +513,10 @@ impl Held {
 					// (one that moved grows its maps as late as one at rest: `lamp_lod2`; what rests in one whose maps alone change size goes on resting)
 					(own.size, if changed { at } else { own.since }, own.waited, own.left)
 				}
-				None => (Size::of(looks), at, 0, 1),
+				_ => (Size::of(looks), at, 0, 1),
 			};
-			let (copies, due) = (Some(vec![None; lamp.ways.len()]), vec![true; lamp.ways.len()]);
-			self.lamps.insert(lamp.key, Own { state: lamp.state, size, since, copies, due, waited, left });
+			let (copies, due) = (vec![MapCopy::Empty; lamp.ways.len()], vec![true; lamp.ways.len()]);
+			self.lamps.insert(lamp.key, Own { kind: lamp.kind, state: lamp.state, size, since, copies, due, waited, left });
 		}
 	}
 
@@ -453,7 +527,7 @@ impl Held {
 		let size = own.size.size;
 		let least = lamp.least(size);
 		// (what each map holds, by whether it is at rest; and by whether it was in the frame before, for copies not known)
-		let known = own.copies.is_some();
+		let known = !own.copies.contains(&MapCopy::Unknown);
 		let mut maps: Vec<[Layer; 2]> = lamp.ways.iter().map(|_| Default::default()).collect();
 		let mut were: Vec<[Layer; 2]> = lamp.ways.iter().map(|_| Default::default()).collect();
 		for (&key, group) in &groups.0 {
@@ -470,7 +544,6 @@ impl Held {
 				group.edges.get(at).filter(|edge| edge.casters.contains(&index)).map_or(ordinary, reaches)
 			};
 			let [rests, rested] = self.groups.get(&key).map_or([false; 2], |kept| kept.rests(own.since, at));
-			let large = |caster: &Caster| caster.longest >= least * lamp.place.distance((caster.bounds.0 + caster.bounds.1) * 0.5);
 			for (index, way) in lamp.ways.iter().enumerate().filter(|(_, way)| lamp.holds(way, bounds)) {
 				for (maps, rests) in [(&mut maps, rests), (&mut were, rested)].into_iter().take(if known { 1 } else { 2 }) {
 					let layer = &mut maps[index][usize::from(!rests)];
@@ -481,7 +554,7 @@ impl Held {
 					}
 					layer.groups.insert(key);
 					for (i, caster) in group.casters.iter().enumerate() {
-						if !large(caster) || !lamp.holds(way, caster.bounds) || !in_range(i) {
+						if !lamp.casts(way, caster, least) || !in_range(i) {
 							continue;
 						}
 						layer.batches.insert(if group.character { key } else { caster.lamp_batch });
@@ -490,8 +563,14 @@ impl Held {
 				}
 			}
 		}
-		let held = own.copies.get_or_insert_with(|| copies(&were));
-		for (((copy, held), [resting, recent]), due) in copies(&maps).into_iter().zip(held).zip(&maps).zip(&mut own.due) {
+		if !known {
+			for (held, previous) in own.copies.iter_mut().zip(copies(&were)) {
+				if *held == MapCopy::Unknown {
+					*held = previous;
+				}
+			}
+		}
+		for (((copy, held), [resting, recent]), due) in copies(&maps).zip(&mut own.copies).zip(&maps).zip(&mut own.due) {
 			if !std::mem::take(due) {
 				continue;
 			}
@@ -499,7 +578,7 @@ impl Held {
 			let recent_alone = recent.count();
 			// (client 0.751: six maps in the frames that draw over copies cost no less than in those before)
 			met.push((recent.met + resting.met, recent.parts + resting.parts));
-			if copy.is_some() {
+			if let MapCopy::Groups(_) = copy {
 				copied += 1;
 				drawn.add(COPY.draws + recent_alone.draws, COPY.triangles + recent_alone.triangles);
 				if copy != *held {
@@ -541,6 +620,122 @@ mod tests {
 	fn view(eye: Vec3) -> View {
 		let camera = crate::render::camera::CameraSpec::LookAt { eye: eye.into(), target: (eye - Vec3::Z).into(), fov: 70.0 }.place(None, 1280, 720);
 		View::of(&camera, 1280.0 / 720.0)
+	}
+
+	fn block(referent: Ref, middle: Vec3, size: Vec3, casts: bool) -> Part {
+		let bounds = (middle - size * 0.5, middle + size * 0.5);
+		let cell = crate::lod::group_cell(middle).unwrap();
+		let state = hashed(&(middle.to_array().map(f32::to_bits), size.to_array().map(f32::to_bits), casts));
+		let caster = Caster { bounds, diagonal: size.length(), longest: size.max_element(), batch: 0, lamp_batch: 0, triangles: super::super::MapTriangles::fixed(12) };
+		Part { referent, rig: None, cell, bounds, state, shown: casts, look: None, casters: casts.then_some(caster).into_iter().collect() }
+	}
+
+	#[test]
+	fn replacing_a_lamp_at_the_same_path_rebuilds_its_maps() {
+		let (mut held, groups, mut changed) = (Held::default(), Groups::default(), Groups::default());
+		changed.take(block(Ref::new(), -Vec3::Z * 22.0, Vec3::ONE, false));
+		let view = view(Vec3::Z * 20.0);
+		let make = |kind| [Lamp::of(&crate::scene::Light { kind, range: 40.0, ..point_at(Vec3::ZERO) })];
+		let (spot, point, surface) = (make(LightKind::Spot), make(LightKind::Point), make(LightKind::Surface));
+		let full = Count { draws: 12, triangles: 24 };
+		held.drawn((&groups, &spot), (&groups, &[]), &view, &view, 0.0);
+		assert_eq!(held.drawn((&groups, &point), (&groups, &spot), &view, &view, FRAME), full);
+		assert_eq!(held.drawn((&groups, &point), (&groups, &point), &view, &view, 2.0 * FRAME), Count::default());
+		assert_eq!(held.drawn((&changed, &point), (&groups, &point), &view, &view, 3.0 * FRAME), BLUR);
+		assert_eq!(held.drawn((&changed, &spot), (&changed, &point), &view, &view, 4.0 * FRAME), BLUR);
+		assert_eq!(held.lamps[&0].due.len(), 1);
+		assert_eq!(held.drawn((&changed, &surface), (&changed, &spot), &view, &view, 5.0 * FRAME), BLUR);
+		assert_eq!(held.drawn((&changed, &surface), (&changed, &surface), &view, &view, 6.0 * FRAME), Count::default());
+	}
+
+	#[test]
+	fn a_surface_follows_its_holder_even_when_neither_box_reaches_the_new_map() {
+		let (place, holder) = (Vec3::splat(10.0), Ref::new());
+		let view = view(place + Vec3::Z * 20.0);
+		let make = |kind, x| light(kind, place, 40.0, 90.0, Vec3::new(x, 2.0, 2.0));
+		for kind in [LightKind::Point, LightKind::Spot] {
+			assert_eq!(make(kind, 2.0).state, make(kind, 4.0).state);
+		}
+		let (mut held, mut old, mut new) = (Held::default(), Groups::default(), Groups::default());
+		old.take(block(holder, place, Vec3::splat(2.0), false));
+		new.take(block(holder, place, Vec3::new(4.0, 2.0, 2.0), false));
+		let (small, big) = ([make(LightKind::Surface, 2.0)], [make(LightKind::Surface, 4.0)]);
+		assert_eq!(big[0].place.x, 12.0);
+		assert_eq!(big[0].state, make(LightKind::Surface, -4.0).state);
+		held.drawn((&old, &small), (&old, &[]), &view, &view, 0.0);
+		assert_eq!(held.drawn((&new, &big), (&old, &small), &view, &view, FRAME), BLUR);
+		assert_eq!(held.lamps[&0].since, FRAME);
+		assert_eq!(held.drawn((&new, &big), (&new, &big), &view, &view, 2.0 * FRAME), Count::default());
+	}
+
+	#[test]
+	fn a_change_undone_out_of_view_still_invalidates_the_lamp() {
+		let (mut held, groups) = (Held::default(), Groups::default());
+		let (here, away) = (view(Vec3::Z * 20.0), view(Vec3::Z * 640.0));
+		let a = [Lamp::of(&crate::scene::Light { range: 40.0, ..point_at(Vec3::ZERO) })];
+		let b = [Lamp::of(&crate::scene::Light { range: 40.0, brightness: 2.0, ..point_at(Vec3::ZERO) })];
+		held.drawn((&groups, &a), (&groups, &[]), &here, &here, 0.0);
+		assert_eq!(held.drawn((&groups, &b), (&groups, &a), &away, &here, FRAME), Count::default());
+		assert_eq!(held.drawn((&groups, &a), (&groups, &b), &here, &away, 2.0 * FRAME), Count { draws: 12, triangles: 24 });
+	}
+
+	#[test]
+	fn an_edge_caster_stirs_just_its_own_face_when_it_starts_or_stops_casting() {
+		let (place, holder, part) = (Vec3::splat(10.0), Ref::new(), Ref::new());
+		let view = view(place + Vec3::Z * 20.0);
+		let lamp = [light(LightKind::Point, place, 10.0, 90.0, Vec3::ONE)];
+		let groups = |x, casts| {
+			let mut groups = Groups::default();
+			groups.take(block(holder, place, Vec3::ONE, false));
+			groups.take(block(part, Vec3::new(x, 18.0, 10.0), Vec3::ONE, casts));
+			groups
+		};
+		for (x, extra) in [(-0.02, 0), (-0.01, 1)] {
+			let (mut held, on, off) = (Held::default(), groups(x, true), groups(x, false));
+			let first = held.drawn((&on, &lamp), (&on, &[]), &view, &view, 0.0);
+			assert_eq!(first, Count { draws: 12 + extra, triangles: 24 + 12 * extra });
+			let mut step = |at, now, was| held.drawn((now, &lamp), (was, &lamp), &view, &view, FRAME * at);
+			assert_eq!(step(1.0, &on, &on), Count::default());
+			assert_eq!(step(2.0, &off, &on), Count { draws: 2 * extra, triangles: 4 * extra });
+			assert_eq!(step(3.0, &off, &off), Count::default());
+			assert_eq!(step(4.0, &on, &off), Count { draws: 3 * extra, triangles: 16 * extra });
+			assert_eq!(step(5.0, &on, &on), Count::default());
+			// A synthesized previous frame has the same part states but no caster analysis.
+			let mut sparse = groups(x, true);
+			for group in sparse.0.values_mut() {
+				group.edges.clear();
+				group.casters.clear();
+			}
+			assert_eq!(step(8.0, &on, &sparse), Count::default());
+		}
+	}
+
+	#[test]
+	fn a_neighbor_can_change_one_edge_caster_in_a_resting_copy() {
+		let place = Vec3::splat(10.0);
+		let view = view(place + Vec3::Z * 20.0);
+		let lamp = [light(LightKind::Point, place, 10.0, 90.0, Vec3::ONE)];
+		let refs = [(); 6].map(|_| Ref::new());
+		let scene = |x| {
+			let mut groups = Groups::default();
+			// Neither ordinary box comes within Range. The neighbor admits
+			// the lower caster both times, the higher one only at x = 3.
+			groups.take(block(refs[0], Vec3::new(x, 18.0, 30.0), Vec3::ONE, false));
+			groups.take(block(refs[1], Vec3::new(-0.01, 14.0, 10.0), Vec3::ONE, true));
+			groups.take(block(refs[2], Vec3::new(-0.01, 18.0, 10.0), Vec3::ONE, true));
+			for &id in &refs[3..] {
+				let mut part = block(id, place - Vec3::X * 5.0, Vec3::ONE, true);
+				part.rig = Some(id);
+				groups.take(part);
+			}
+			groups
+		};
+		let (mut held, one, two) = (Held::default(), scene(2.0), scene(3.0));
+		held.drawn((&one, &lamp), (&one, &lamp), &view, &view, 0.0);
+		// At rest the copy contains the same four groups, but one more cube.
+		assert_eq!(held.drawn((&two, &lamp), (&one, &lamp), &view, &view, FRAME), Count { draws: 7, triangles: 65 });
+		assert_eq!(held.drawn((&one, &lamp), (&two, &lamp), &view, &view, 2.0 * FRAME), Count { draws: 7, triangles: 53 });
+		assert_eq!(held.drawn((&one, &lamp), (&one, &lamp), &view, &view, 3.0 * FRAME), Count::default());
 	}
 
 	#[test]
