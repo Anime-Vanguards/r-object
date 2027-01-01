@@ -605,7 +605,7 @@ pub(super) fn places(action: &Action) -> bool {
 }
 
 fn birth_property(name: &str) -> bool {
-	changes_place(name) || super::FORCES.contains(&name) || matches!(name, "Enabled" | "TimeScale" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "Attachment0" | "Attachment1" | "Velocity" | "RotVelocity")
+	changes_place(name) || super::FORCES.contains(&name) || matches!(name, "Enabled" | "TimeScale" | "Lifetime" | "Speed" | "RotSpeed" | "MinLength" | "MaxLength" | "TextureLength" | "TextureMode" | "Attachment0" | "Attachment1" | "Velocity" | "RotVelocity")
 }
 
 /// Whether a live scene's timelines keep what an instance's switches and TimeScales were once their actions are forgotten
@@ -1018,7 +1018,7 @@ impl LiveState {
 			live.forgot = kept.forgot;
 		}
 		let goes_on = kept.scans.grid.len() <= r.grid.len() && kept.scans.grid.iter().zip(&r.grid).all(|(a, b)| a.to_bits() == b.to_bits());
-		r.resume(kept.scans, playback);
+		r.resume(kept.scans, file, playback);
 		let start = -r.playback.prewarm;
 		if let Some(live) = r.live.as_mut() {
 			if goes_on {
@@ -1811,6 +1811,10 @@ impl LiveState {
 				grown.anew = Some("a switch or a TimeScale set by the value before");
 				return Ok(grown);
 			}
+			if action.force {
+				grown.anew = Some("a forced switch");
+				return Ok(grown);
+			}
 			let at = quantize(&self.resolved.grid, action.at);
 			if places(action) {
 				written_from = written_from.min(at);
@@ -1986,27 +1990,29 @@ impl LiveState {
 		}
 		// Inspect the new events before merging. The final speed can equal the old one even
 		// when the first event in this take changes an already integrated step.
-		let mut revised: HashMap<Ref, f32> = HashMap::new();
-		let mut revise = |referent, at: f32| {
+		let mut revised: HashMap<Ref, super::Late> = HashMap::new();
+		let mut revise = |referent, at: f32, lifetime: bool| {
 			if at <= prev_time + 1e-6 && file.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Beam" || instance.class == "Trail") {
-				let first = revised.entry(referent).or_insert(at);
+				let first = &mut revised.entry(referent).or_insert([f32::INFINITY; 2])[usize::from(!lifetime)];
 				*first = first.min(at);
 			}
 		};
 		for referent in renamed {
-			revise(referent, f32::NEG_INFINITY);
+			revise(referent, f32::NEG_INFINITY, false);
 		}
 		for (&referent, lens) in &lens {
 			let r = &self.resolved;
 			if let Some(raw) = r.out_of_world.get(&referent).map(|(raw, _)| raw).or_else(|| r.timelines.get(&referent)) {
-				for &(at, _) in &raw.enabled[lens[0]..] {
-					revise(referent, at);
+				// (a trail switched to what it was goes on as it did)
+				let trail = file.dom.get_by_ref(referent).is_some_and(|instance| instance.class == "Trail");
+				for &switch in raw.enabled[lens[0]..].iter().filter(|&&switch| !trail || super::switches_over(&raw.enabled[..lens[0]], switch)) {
+					revise(referent, switch.0, false);
 				}
 				for &at in &raw.clears[lens[4]..] {
-					revise(referent, at);
+					revise(referent, at, false);
 				}
 				for &(at, _) in &raw.offsets[lens[5]..] {
-					revise(referent, at);
+					revise(referent, at, false);
 				}
 			}
 			self.settle_timeline(file, referent, Some(*lens), start);
@@ -2027,13 +2033,13 @@ impl LiveState {
 			}
 			let read_again = match file.dom.get_by_ref(channel.referent).map(|instance| instance.class.as_str()) {
 				Some("Beam") => super::BEAM_PROPERTIES.contains(&channel.property),
-				// (as where the scene is resolved anew: [`Resolved::resume`])
-				Some("Trail") => super::lays(channel.property),
+				// (as where the scene is resolved anew: [`Resolved::resume`]. Its switches are in its timeline, above)
+				Some("Trail") => super::lays(channel.property) && channel.property != "Enabled",
 				_ => false,
 			};
 			if read_again {
 				for &(at, _) in &channel.events[channel.done..] {
-					revise(channel.referent, at);
+					revise(channel.referent, at, channel.property == "Lifetime");
 				}
 			}
 			if channel.property == "Rate"
@@ -2071,7 +2077,7 @@ impl LiveState {
 			let (referent, property, steps) = &self.resolved.refs[given[0]];
 			if matches!(*property, "Attachment0" | "Attachment1") {
 				for &(at, _) in &steps[steps.len() - given.len()..] {
-					revise(*referent, at);
+					revise(*referent, at, false);
 				}
 			}
 		}
@@ -2086,18 +2092,18 @@ impl LiveState {
 		grown.refs.extend(refs);
 		// what the new parentings take out of the world and back
 		if !parents.is_empty() {
-			self.parented(file, &parents, old_parents, start, !early.is_empty(), &mut revise);
+			self.parented(file, &parents, old_parents, start, !early.is_empty(), &mut |referent, at| revise(referent, at, false));
 			grown.parents.extend(parents);
 		}
 		if !revised.is_empty() {
 			if let Some(live) = self.resolved.live.as_mut() {
 				let forgot = live.forgot;
 				live.emitters.get_mut().revise(&revised, forgot);
-				self.resolved.trails.get_mut().retain(|referent, scan| forgot || !scan.revised(revised.get(referent)));
+				self.resolved.trails.get_mut().retain(|referent, scan| scan.revise(revised.get(referent), forgot));
 			}
 			let parked = self.resolved.beams.get_mut();
-			for (referent, at) in revised {
-				if parked.get(&referent).is_some_and(|scan| at <= scan.time + 1e-6) {
+			for (referent, [lifetime, at]) in revised {
+				if parked.get(&referent).is_some_and(|scan| lifetime.min(at) <= scan.time + 1e-6) {
 					parked.remove(&referent);
 				}
 			}

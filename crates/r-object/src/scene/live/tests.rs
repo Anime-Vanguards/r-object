@@ -87,7 +87,7 @@
 		(roots, actions, motion)
 	}
 
-	/// A Trail "Ribbon" between "End0" and "End1", beside "End2", in a file.
+	/// A Trail "Ribbon" between "End0" and "End1", beside "End2" and "Beside", in a file.
 	fn ribbon(lifetime: f32, min_length: f32, mode: u32) -> Vec<u8> {
 		ribbon_of(lifetime, min_length, mode, 0.0)
 	}
@@ -98,6 +98,7 @@
 			InstanceBuilder::new("Attachment").with_name("End0"),
 			InstanceBuilder::new("Attachment").with_name("End1"),
 			InstanceBuilder::new("Attachment").with_name("End2"),
+			InstanceBuilder::new("Attachment").with_name("Beside"),
 			trail.with_property("TextureMode", rbx_dom_weak::types::Enum::from_u32(mode)),
 		]))])
 	}
@@ -107,6 +108,7 @@
 		let end = |name: &str, y: f64| serde_json::json!({"target": format!("World.Holder.{name}"), "keys": [{"at": at(i), "cframe": [x, y, 0]}]});
 		let actions = sets.iter().map(|&(when, name, value)| match name {
 			"Enabled" => serde_json::json!({"at": at(when), "target": "World.Holder.Ribbon", "enabled": value > 0.0}),
+			"Clear" => serde_json::json!({"at": at(when), "target": "World.Holder.Ribbon", "clear": true}),
 			"End1" => serde_json::json!({"at": at(when), "target": "World.Holder.End1", "set": {"Position": [f64::from(when) * 0.13, value, 0]}}),
 			_ => serde_json::json!({"at": at(when), "target": "World.Holder.Ribbon", "set": {name: value}}),
 		});
@@ -126,11 +128,21 @@
 		take
 	}
 
+	/// Pushes a take of it, with an Attachment in motion that the Trail never has: a scene can let go of that one's past, whatever it keeps
+	/// of the Trail's.
 	fn push_ribbon(live: &mut Live, file: &[u8], take: &serde_json::Value) {
+		let mut take = take.clone();
+		let keys: Vec<_> = take["frames"].as_array().unwrap().iter().map(|at| serde_json::json!({"at": at, "cframe": [at.as_f64().unwrap() * 6.0, 3, 0]})).collect();
+		take["motion"].as_array_mut().unwrap().push(serde_json::json!({"target": "World.Holder.Beside", "keys": keys}));
 		let refs = ["0", "1"].map(|end| ("World.Holder.Ribbon".to_string(), format!("Attachment{end}"), format!("World.Holder.End{end}")));
 		let first = take["frames"][0] == 0.0;
 		let (scene, parents, refs): (_, &[String], &[_]) = if first { (Some(file), &[String::new()], &refs) } else { (None, &[], &[]) };
-		live.push(LiveFrame { scene, parents, refs, playback: &serde_json::to_vec(take).unwrap(), camera: b"[]" }).unwrap();
+		live.push(LiveFrame { scene, parents, refs, playback: &serde_json::to_vec(&take).unwrap(), camera: b"[]" }).unwrap();
+	}
+
+	/// How many keys a live scene keeps of the motion of the Trail's own ends.
+	fn end_keys(live: &Live) -> [usize; 2] {
+		["End0", "End1"].map(|end| live.playback.motion.iter().filter(|motion| motion.target.ends_with(end)).map(|motion| motion.keys.len()).sum())
 	}
 
 	/// The takes as one recording, with the file it is of.
@@ -149,10 +161,13 @@
 		(document, serde_json::from_value(serde_json::json!({"frames": all("frames"), "motion": motion, "actions": all("actions"), "play": true})).unwrap())
 	}
 
+	/// A Trail's points, how its texture lies on them, the length MaxLength cut off and the box of its expired points
+	type LaidTrail = (Vec<crate::scene::trails::TrailPoint>, crate::scene::trails::Laid, f32, Option<(glam::Vec3, glam::Vec3)>);
+
 	/// (none while an end is out of the world)
-	fn laid(scene: &Scene) -> Option<(Vec<crate::scene::trails::TrailPoint>, crate::scene::trails::Laid, f32)> {
+	fn laid(scene: &Scene) -> Option<LaidTrail> {
 		assert!(scene.trails.iter().all(|trail| trail.laid == Default::default() || trail.laid.places(&trail.points).is_some()), "a place for each point");
-		scene.trails.first().map(|trail| (trail.points.clone(), trail.laid.clone(), trail.dropped_length))
+		scene.trails.first().map(|trail| (trail.points.clone(), trail.laid.clone(), trail.dropped_length, trail.expired))
 	}
 
 	/// A Trail that is switched off and on and whose TextureLength, TextureMode, Lifetime and MaxLength change lies the same, bit for
@@ -400,7 +415,9 @@
 			assert_eq!(trail.as_ref().unwrap().0.len(), if index == 0 { count } else { MOST_POINTS + 1 });
 			assert!(laid(forgetting.frame().unwrap()) == trail, "take {index}: forgetting");
 			let gone = forgetting.forget_before_all(forgetting.time());
+			// (at first only of the Attachment beside it: all of the Trail's own points have time left)
 			assert!(index > 0 || gone.track_keys > 0);
+			assert!(index == 0 || end_keys(&forgetting).iter().all(|&keys| keys <= MOST_POINTS + 100), "take {index}: {:?} keys of its ends kept", end_keys(&forgetting));
 			let resolved = recording.resolve_at(&still, take["frames"].as_array().unwrap().last().unwrap().as_f64().unwrap() as f32).unwrap();
 			let undo = resolved.apply_state(&mut document).unwrap();
 			let mut scene = crate::scene::extract::extract(&document);
@@ -433,8 +450,8 @@
 					push_ribbon(&mut forgetting, &file, &take);
 					let trail = laid(kept.frame().unwrap());
 					assert_eq!(laid(forgetting.frame().unwrap()), trail, "{changes:?}, MaxLength {max_length}, MinLength {min_length}, frame {i}");
-					let gone = forgetting.forget_before_all(forgetting.time());
-					assert!(i != 30 || gone.keys + gone.track_keys > 0);
+					forgetting.forget_before_all(forgetting.time());
+					assert!(i != 30 || end_keys(&forgetting).iter().all(|&keys| keys < 31), "it lets go of none of its ends' keys: {:?}", end_keys(&forgetting));
 				}
 			}
 		}
@@ -4145,6 +4162,1379 @@
 				// (20 seconds of sets, and those before the window)
 				assert!(held.iter().all(|&held| held < 180) && held[479] <= held[240], "off {off}, fast {fast}: {held:?}");
 			}
+		}
+	}
+
+	/// The points past Lifetime that Roblox still keeps, up to ten, are the same before a Lifetime changes, at that frame and after it: in
+	/// a frame drawn alone, in a clip and in a live view, also in one that forgets its past. They are those that have no time left,
+	/// each going by the Lifetimes since it came.
+	#[test]
+	fn a_trail_keeps_the_same_expired_points_when_its_lifetime_changes() {
+		use crate::scene::playback::TRAIL_HELD;
+		// (half a frame off the frames, which lie a 60th of a second apart)
+		let changes = [(50u32, "Lifetime", 1.008), (70, "Lifetime", 0.258), (75, "Lifetime", 0.508), (120, "Lifetime", 0.125)];
+		let file = ribbon(0.508, 0.0, 0);
+		let place = |x: f32| (x * 8.0).round() as usize;
+		let takes: Vec<_> = (0..160).map(|i| ribbon_take(i, f64::from(i) * 0.125, &changes.into_iter().filter(|change| change.0 == i).collect::<Vec<_>>())).collect();
+		let (mut document, recording) = recorded_ribbon(&file, &takes);
+		let still = document.copy();
+		let mut drawn = |resolved: &crate::scene::playback::Resolved<'_>| {
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			resolved.apply_history(&document, &mut scene);
+			undo.restore(&mut document);
+			laid(&scene).unwrap()
+		};
+		let mut clip = recording.resolve_at(&still, 0.0).unwrap();
+		let [mut kept, mut forgetting] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+		// (each point and the time it has left)
+		let (mut out, mut held, mut lifetime, mut most): (Vec<(usize, f64)>, Vec<usize>, f64, usize) = (Vec::new(), Vec::new(), 0.508, 0);
+		for (i, take) in takes.iter().enumerate() {
+			lifetime = changes.iter().find(|change| change.0 as usize == i).map_or(lifetime, |change| change.2);
+			out.iter_mut().for_each(|(_, left)| *left = (*left - 1.0 / 60.0).min(lifetime));
+			held.extend(out.iter().filter(|(_, left)| *left < 0.0).map(|(point, _)| point));
+			out.retain(|(_, left)| *left >= 0.0);
+			out.push((i, lifetime));
+			if held.len() >= TRAIL_HELD {
+				held.clear();
+			}
+			most = most.max(held.len());
+			let alone = drawn(&recording.resolve_at(&still, at(i as u32) as f32).unwrap());
+			assert_eq!(alone.0.iter().map(|point| place(point.position0.x)).collect::<Vec<_>>(), out.iter().map(|&(point, _)| point).collect::<Vec<_>>(), "frame {i}");
+			assert_eq!(alone.3.map(|(low, high)| [low.x, high.x].map(place)), held.first().zip(held.last()).map(|(&first, &last)| [first, last]), "the expired at frame {i}");
+			assert!(clip.at(at(i as u32) as f32));
+			assert_eq!(drawn(&clip), alone, "frame {i}: in a clip");
+			push_ribbon(&mut kept, &file, take);
+			push_ribbon(&mut forgetting, &file, take);
+			assert_eq!(laid(kept.frame().unwrap()).unwrap(), alone, "frame {i}: live");
+			assert_eq!(laid(forgetting.frame().unwrap()).unwrap(), alone, "frame {i}: forgetting");
+			forgetting.forget_before_all(forgetting.time());
+		}
+		assert_eq!(most, TRAIL_HELD - 1);
+	}
+
+	/// A Lifetime that shrinks lets a point stand later than the frame it came at. A live scene that forgets its past still keeps the
+	/// places it came from: a place that comes late lays the trail anew from them, as in one that forgets nothing.
+	#[test]
+	fn a_live_trail_whose_lifetime_shrank_keeps_what_its_points_came_from() {
+		for (changes, late) in [(&[(30u32, "Lifetime", 0.5)][..], 50u32), (&[(30, "Lifetime", 0.5), (34, "Lifetime", 1.5), (40, "Lifetime", 0.6)], 60)] {
+			for min_length in [0.0f32, 0.1, 0.7] {
+				let file = ribbon(2.0, min_length, 2);
+				let [mut kept, mut forgetting] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+				for i in 0..80 {
+					let mut sets: Vec<_> = changes.iter().copied().filter(|change| change.0 == i).collect();
+					if i == late {
+						sets.push((late - 2, "End1", -3.0));
+					}
+					let take = ribbon_set(i, ribbon_take(i, f64::from(i) * 0.13, &sets), 0..0);
+					push_ribbon(&mut kept, &file, &take);
+					push_ribbon(&mut forgetting, &file, &take);
+					let trail = laid(kept.frame().unwrap());
+					assert_eq!(laid(forgetting.frame().unwrap()), trail, "{changes:?}, MinLength {min_length}, frame {i}");
+					forgetting.forget_before_all(forgetting.time());
+				}
+			}
+		}
+	}
+
+	/// The points past Lifetime that Roblox still keeps are not in a changed trail's own any more. A live scene that forgets its past keeps
+	/// what they came from too, and lets go of them when one that forgets nothing does: a place that comes late leaves them.
+	#[test]
+	fn a_place_that_comes_late_leaves_the_expired_points_of_a_live_trail_that_changed() {
+		let file = ribbon(0.5, 0.0, 2);
+		let mut wide = 0;
+		for changes in [&[(30u32, "Lifetime", 0.3)][..], &[(12, "Lifetime", 0.1), (20, "Lifetime", 0.4)], &[(30, "Lifetime", 0.3), (36, "Lifetime", 1.0), (44, "Lifetime", 0.2)]] {
+			for late in (32..70).step_by(3) {
+				let [mut kept, mut forgetting] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+				for i in 0..late + 4 {
+					let mut sets: Vec<_> = changes.iter().copied().filter(|change| change.0 == i).collect();
+					if i == late {
+						sets.push((late - 1, "End1", -1.5));
+					}
+					let take = ribbon_set(i, ribbon_take(i, f64::from(i) * 0.13, &sets), 0..0);
+					let [all, left] = [&mut kept, &mut forgetting].map(|live| {
+						push_ribbon(live, &file, &take);
+						laid(live.frame().unwrap()).map(|trail| (trail.0, trail.3))
+					});
+					assert_eq!(left, all, "{changes:?}, a place late at frame {late}: frame {i}");
+					forgetting.forget_before_all(forgetting.time());
+					wide += usize::from(i >= late && all.and_then(|trail| trail.1).is_some_and(|(low, high)| high.x - low.x > 0.5));
+				}
+			}
+		}
+		assert!(wide > 10, "{wide}");
+	}
+
+	/// The same once the 20 seconds that a live scene keeps at most have moved on, with one point expiring in each frame: Roblox lets go of
+	/// ten at a time, and which ten goes on over what is forgotten. No more is kept than those points came from.
+	#[test]
+	fn a_place_that_comes_late_after_twenty_seconds_leaves_the_expired_points_of_a_live_trail() {
+		let file = ribbon(0.5, 0.0, 2);
+		let [mut kept, mut forgetting] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+		let mut wrong = Vec::new();
+		for i in 0..=1240 {
+			// (late in each of the ten frames that a turn of it takes)
+			let sets: Vec<_> = match i {
+				1 => vec![(1u32, "Lifetime", 0.258)],
+				1206.. if i % 3 == 0 => vec![(i - 1, "End1", -1.5)],
+				_ => Vec::new(),
+			};
+			let take = ribbon_set(i, ribbon_take(i, f64::from(i) * 0.13, &sets), 0..0);
+			let [all, left] = [&mut kept, &mut forgetting].map(|live| {
+				push_ribbon(live, &file, &take);
+				laid(live.frame().unwrap()).unwrap()
+			});
+			if i >= 1205 {
+				assert_eq!(left.0, all.0, "frame {i}");
+				if left.3 != all.3 {
+					wrong.push(format!("{i}: {:?} instead of {:?}", left.3, all.3));
+				}
+				// (at first only what is older than 20 s goes, then all that can)
+				forgetting.forget_before_all(if i < 1220 { 20.0 } else { forgetting.time() });
+			}
+		}
+		// (each of the two ends has a state for each frame since the oldest point: 16 that are out and up to 10 expired)
+		let states = forgetting.kept.as_ref().unwrap().0.held()[1];
+		assert!(states < 80, "{states}");
+		assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+	}
+
+	/// A Lifetime that comes late for a frame which a live scene that let go of its past still has cuts what is out from that frame on, as
+	/// if it had come in time.
+	#[test]
+	fn a_lifetime_that_comes_late_counts_from_its_frame_on_where_the_past_before_it_is_gone() {
+		type Sets<'a> = &'a [(u32, &'a str, f64)];
+		// Lifetime at the start, when the Trail is switched on, what is set in time, and what comes late for which frame
+		let cases: [(f32, u32, Sets, (u32, f64)); 8] = [
+			(2.0, 10, &[], (15, 0.125)),
+			(2.0, 0, &[], (15, 0.125)),
+			(2.0, 0, &[(12, "Lifetime", 1.0)], (15, 0.125)),
+			// (the point that was cut again since was cut before)
+			(2.0, 0, &[(18, "Lifetime", 0.5)], (15, 0.52)),
+			(2.0, 0, &[(18, "Lifetime", 0.5)], (15, 0.6)),
+			(2.0, 10, &[(13, "Lifetime", 0.3), (17, "Lifetime", 0.2)], (15, 1.0)),
+			(2.0, 0, &[(15, "Lifetime", 0.2)], (15, 1.5)),
+			(0.2, 0, &[], (15, 0.1)),
+		];
+		let mut wrong = Vec::new();
+		for ((lifetime, on, sets, late), min_length) in cases.into_iter().flat_map(|case| [0.0f32, 0.3].map(|min_length| (case, min_length))) {
+			for set_places in [false, true] {
+				let file = ribbon(lifetime, min_length, 2);
+				let [mut in_time, mut told_late] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+				for i in 0..60 {
+					let take = |sets: Vec<(u32, &str, f64)>| {
+						let take = ribbon_take(i, f64::from(i) * 0.13, &sets);
+						if set_places { ribbon_set(i, take, 0..0) } else { take }
+					};
+					let mut now: Vec<_> = sets.iter().copied().filter(|set| set.0 == i).collect();
+					if on > 0 && (i == 0 || i == on) {
+						now.push((i, "Enabled", if i == on { 1.0 } else { 0.0 }));
+					}
+					let mut before = now.clone();
+					if i == late.0 {
+						before.retain(|set| set.1 != "Lifetime");
+						before.push((i, "Lifetime", late.1));
+					} else if i == 21 {
+						now.push((late.0, "Lifetime", late.1));
+					}
+					push_ribbon(&mut in_time, &file, &take(before));
+					push_ribbon(&mut told_late, &file, &take(now));
+					let [whole, left] = [&mut in_time, &mut told_late].map(|live| laid(live.frame().unwrap()).map(|trail| (trail.0, trail.3)));
+					if i >= 21 && whole != left {
+						let out = |trail: &Option<(Vec<_>, Option<(glam::Vec3, glam::Vec3)>)>| trail.as_ref().map(|trail| (trail.0.iter().map(|point: &crate::scene::trails::TrailPoint| ((point.position0.x / 0.13).round(), point.time)).collect::<Vec<_>>(), trail.1));
+						wrong.push(format!("{lifetime} on from {on}, {sets:?}, late {late:?}, MinLength {min_length}, places set: {set_places}, frame {i}: {:?} instead of {:?}", out(&left), out(&whole)));
+						break;
+					}
+					if i == 20 {
+						told_late.forget_before_all(0.1);
+					}
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+	}
+
+	/// The points that Roblox let go of stay gone where a live scene that let go of its past hears late of a longer Lifetime. What is out
+	/// and what is still kept of the expired is the same in a scene that read the Trail's changes from the start, as another came before.
+	/// (One that still has all of its past reads it again, and goes by the late Lifetime from its own frame on.)
+	#[test]
+	fn a_longer_lifetime_that_comes_late_brings_back_no_point_that_was_let_go_of() {
+		// The Trail moves on up to frame `rest` and again from `on` on. The scene lets go of its past after frame `forgets`, and the frame
+		// after brings the Lifetime of an earlier one, in some with a place for it that comes late too.
+		struct Case {
+			rest: u32,
+			on: u32,
+			forgets: u32,
+			late: (u32, f64),
+			gone: u32,
+		}
+		let moving = |forgets, late| Case { rest: 60, on: 60, forgets, late, gone: if forgets >= 17 { 9 } else { 0 } };
+		// (all have expired by then, the last too, which the next one is laid from)
+		let resting = |rest, late| Case { rest, on: 30, forgets: 24, late, gone: rest };
+		let mut cases = vec![resting(9, (9, 1.5)), resting(9, (9, 0.3)), resting(12, (12, 1.5)), resting(12, (11, 0.3))];
+		// (at a Lifetime of an eighth of a second the first ten points go in frame 17, the next ten in frame 27)
+		for forgets in 14..=26 {
+			cases.extend([1.5, 0.2, 0.05].into_iter().flat_map(|life| [2, 5, 8].map(|before| moving(forgets, (forgets - before, life)))));
+		}
+		type Seen = (Vec<(u32, f32)>, Option<(glam::Vec3, glam::Vec3)>);
+		let (mut wrong, mut compared) = (Vec::new(), 0);
+		for Case { rest, on, forgets, late, gone } in cases {
+			// (what is forgotten: all that can be before the second frame, or before the last one)
+			for ((min_length, set_places, late_place), recent) in [(0.0f32, false, false), (0.0, true, false), (0.0, true, true), (0.1, false, false)].into_iter().flat_map(|kind| [false, true].map(|recent| (kind, recent))) {
+				if late_place && rest < 50 {
+					continue;
+				}
+				let file = ribbon(0.125, min_length, 2);
+				let mut scenes = [(); 2].map(|()| Live::new().with_mode(super::Mode::Kept));
+				for i in 0..50 {
+					let along = |frame: u32| if frame <= rest { frame } else { rest + frame.saturating_sub(on - 1) };
+					let seen: Vec<Option<Seen>> = scenes.iter_mut().enumerate().map(|(changed, live)| {
+						let mut sets = Vec::new();
+						if changed == 1 && (i == 2 || i == 4) {
+							sets.push((i, "TextureLength", if i == 2 { 0.5 } else { 1.0 }));
+						}
+						if i == forgets + 1 {
+							if late_place {
+								sets.push((late.0 + 1, "End1", -0.9));
+							}
+							sets.push((late.0, "Lifetime", late.1));
+						}
+						let take = ribbon_take(i, f64::from(along(i)) * 0.13, &sets);
+						push_ribbon(live, &file, &if set_places { ribbon_set(i, take, 0..0) } else { take });
+						let seen = laid(live.frame().unwrap()).map(|trail| (trail.0.iter().map(|point| ((point.position0.x / 0.13).round() as u32, point.time)).collect(), trail.3));
+						if i == forgets {
+							live.forget_before_all(if recent { at(i) as f32 } else { 0.1 });
+						}
+						seen
+					}).collect();
+					let case = format!("resting from {rest} to {on}, the past gone after {forgets}, late {late:?}, with a place: {late_place}, MinLength {min_length}, places set: {set_places}, a recent past: {recent}, frame {i}");
+					if i > forgets && let Some(back) = seen.iter().flatten().map(|seen| seen.0.iter().filter(|point| point.0 <= gone).count()).find(|&back| back > 0) {
+						wrong.push(format!("{case}: {back} of the points let go of are back"));
+						break;
+					}
+					// (so no segment goes from where it rested to the first point after)
+					if i == on && rest < on {
+						assert!(seen.iter().flatten().all(|seen| seen.0.len() < 2), "{case}: {seen:?}");
+					}
+					let forgot = i <= forgets || scenes.iter().all(|live| live.kept.as_ref().unwrap().0.resolved().forgot());
+					assert!(forgot || forgets < 17, "{case}: it has all of its past");
+					compared += usize::from(forgot && i > forgets);
+					if forgot && seen[0] != seen[1] {
+						wrong.push(format!("{case}: {:?} without a change before, {:?} with one", seen[0], seen[1]));
+						break;
+					}
+					if (i, forgets, late, min_length, late_place) == (18, 17, (9, 1.5), 0.0, false) {
+						let steps: Vec<u32> = seen[0].iter().flat_map(|seen| &seen.0).map(|point| point.0).collect();
+						assert_eq!((steps, seen[0].as_ref().and_then(|seen| seen.1)), ((10..=18).collect(), None), "{case}");
+					}
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+		assert!(compared > 10_000, "{compared} frames of scenes that let go of their past");
+	}
+
+	/// The points that had expired stay so too, though a longer Lifetime comes late for a frame they were out at: a place that comes late with
+	/// it or after it has the Trail read again, and what is out and what is still kept of the expired is as where the place came in time.
+	#[test]
+	fn a_place_that_comes_late_after_a_longer_lifetime_brings_back_no_expired_point() {
+		type Seen = (Vec<(u32, f32)>, Option<[u32; 2]>);
+		let step = |x: f32| (x / 0.13).round() as u32;
+		let (mut wrong, mut compared) = (Vec::new(), 0);
+		// (the texture is laid frame by frame from its first change on)
+		for (textures, min_length, max_length) in [(false, 0.0f32, 0.0f32), (true, 0.0, 0.0), (false, 0.1, 0.0), (true, 0.1, 0.0), (false, 0.0, 1.0), (true, 0.0, 1.0)] {
+			let file = ribbon_of(0.125, min_length, 2, max_length);
+			// The Lifetime that comes with frame 20, for which frame, and when the place of an earlier frame comes. (What comes later than
+			// frame 29 comes after the next ten points have gone.)
+			for (late, life) in [(10u32, 1.5), (10, 0.2), (14, 1.5), (14, 0.3), (18, 1.5), (15, 0.05)] {
+				let places = [20u32, 21, 23, 28, 34].into_iter().flat_map(|again| [-1.0, -0.9].map(|place| (again, place)));
+				for ((again, place), recent) in places.flat_map(|place| [false, true].map(|recent| (place, recent))) {
+					let mut scenes = [(); 2].map(|()| Live::new().with_mode(super::Mode::Kept));
+					// What MaxLength cut before the first change can still expire. A place that comes with that change has the frames from it on read
+					// again, where it can't: the box of the expired is another then, but none of the ten let go of by frame 17 is in it.
+					let cut = !textures && max_length > 0.0 && again == 20;
+					for i in 0..48 {
+						let [mut once, twice]: [Seen; 2] = std::array::from_fn(|corrected| {
+							let live = &mut scenes[corrected];
+							let mut sets = Vec::new();
+							if textures && (i == 8 || i == 12) {
+								sets.push((i, "TextureLength", if i == 8 { 0.5 } else { 1.0 }));
+							}
+							if i == if corrected == 1 { again } else { again - 2 } {
+								sets.push((again - 2, "End1", place));
+							}
+							if i == 20 {
+								sets.push((late, "Lifetime", life));
+							}
+							push_ribbon(live, &file, &ribbon_set(i, ribbon_take(i, f64::from(i) * 0.13, &sets), 0..0));
+							let trail = laid(live.frame().unwrap()).unwrap();
+							if i == 19 {
+								live.forget_before_all(if recent { at(i) as f32 } else { 0.1 });
+							}
+							(trail.0.iter().map(|point| (step(point.position0.x), point.time)).collect(), trail.3.map(|(low, high)| [low.x, high.x].map(step)))
+						});
+						compared += usize::from(i >= again);
+						let case = format!("texture changed: {textures}, MinLength {min_length}, MaxLength {max_length}, Lifetime {life} for frame {late}, a place at {place} for frame {} with frame {again}, a recent past: {recent}, frame {i}", again - 2);
+						if cut && i >= 20 {
+							assert!(twice.1.is_none_or(|[low, _]| low >= 10), "{case}: {twice:?}");
+							once.1 = twice.1;
+						}
+						if once != twice && !(again - 2..again).contains(&i) {
+							wrong.push(format!("{case}: {twice:?} instead of {once:?}"));
+							break;
+						}
+						// (what had expired by frame 19 stays so, and what a Lifetime of 1.5 for frame 14 found then keeps the time it had left)
+						let expected = match (i, late, life, min_length, max_length) {
+							(21, 10, 1.5, 0.0, 0.0) => Some((12..=21, Some([10, 11]))),
+							(23, 10, 1.5, 0.0, 0.0) => Some((12..=23, Some([10, 11]))),
+							(23, 14, 1.5, 0.0, 0.0) => Some((14..=23, Some([10, 13]))),
+							_ => None,
+						};
+						if let Some((steps, expired)) = expected {
+							assert_eq!((twice.0.iter().map(|point| point.0).collect(), twice.1), (steps.collect::<Vec<u32>>(), expired), "{case}");
+						}
+					}
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+		assert!(compared > 6_000, "{compared} frames after a place that came late");
+	}
+
+	/// A Lifetime that is set back late to what it was, for the only frame that changed it, brings back nothing that had gone by it: neither
+	/// the Trail that goes on from where it rested nor one that is read again for a place that comes late draws from the last point there.
+	#[test]
+	fn a_shorter_lifetime_taken_back_late_brings_back_no_expired_point() {
+		let resumes = 30;
+		// (it rests from frame 6 on. A place comes two frames late, for a frame of its rest or one after it, the same place or another)
+		for (set_places, late_place) in [(false, None), (true, None), (true, Some((27u32, -1.0))), (true, Some((27, -0.9))), (true, Some((31, -1.0))), (true, Some((31, -0.9)))] {
+			for (min_length, recent) in [(0.0f32, false), (0.0, true), (0.1, false), (0.1, true)] {
+				let file = ribbon(1.5, min_length, 2);
+				let mut live = Live::new().with_mode(super::Mode::Kept);
+				for i in 0..40u32 {
+					let mut sets = Vec::new();
+					match i {
+						9 => sets.push((9, "Lifetime", 0.125)),
+						25 => sets.push((9, "Lifetime", 1.5)),
+						_ => {}
+					}
+					if let Some((frame, place)) = late_place.filter(|&(frame, _)| i == frame + 2) {
+						sets.push((frame, "End1", place));
+					}
+					let along = if i <= 6 { i } else { 6 + i.saturating_sub(resumes - 1) };
+					let take = ribbon_take(i, f64::from(along) * 0.13, &sets);
+					let mut take = if set_places { ribbon_set(i, take, 0..0) } else { take };
+					// (another one's place, whose past goes also where the trail still needs all of its own)
+					take["actions"].as_array_mut().unwrap().push(serde_json::json!({"at": at(i), "target": "World.Holder.End2", "set": {"Position": [i, 0, 0]}}));
+					push_ribbon(&mut live, &file, &take);
+					let points = laid(live.frame().unwrap()).map_or(Vec::new(), |trail| trail.0);
+					if i == 24 {
+						live.forget_before_all(if recent { at(24) as f32 } else { 0.1 });
+					}
+					let case = format!("MinLength {min_length}, places set: {set_places}, a late place: {late_place:?}, a recent past: {recent}, frame {i}");
+					if i == 8 {
+						assert!(points.len() >= 5, "{case}: {points:?}");
+					}
+					// (with a MinLength one more point came in frame 7, which goes on with the attachments)
+					if i >= 24 {
+						assert!(i == 24 || live.kept.as_ref().unwrap().0.resolved().forgot(), "{case}: it has all of its past");
+						assert!(points.iter().all(|point| point.time > at(8) as f32), "{case}: {points:?}");
+					}
+					if i == resumes && late_place.is_none_or(|(frame, _)| frame > i) {
+						assert!(points.len() < 2, "{case}: a piece from where it rested, {points:?}");
+					}
+					if i == 39 {
+						assert!(points.len() >= 8, "{case}: {points:?}");
+					}
+				}
+			}
+		}
+	}
+
+	/// What a Trail goes by in one test of what comes late.
+	#[derive(Default)]
+	struct LateCase<'a> {
+		file: Vec<u8>,
+		frames: u32,
+		/// How far along it is at each frame
+		place: Option<&'a dyn Fn(u32) -> f64>,
+		/// Its ends are set, not in motion
+		set_places: bool,
+		/// (at which frame, what, to what)
+		sets: Vec<(u32, &'a str, f64)>,
+		/// The same after the frame that brings it
+		late: Vec<(u32, (u32, &'a str, f64))>,
+		/// A frame, where the Trail was at it as it was told first, and the frame that brings its right place
+		wrong: Vec<(u32, f64, u32)>,
+	}
+
+	/// A Trail's points and the box of its expired ones
+	type SeenTrail = (Vec<crate::scene::trails::TrailPoint>, Option<(glam::Vec3, glam::Vec3)>);
+
+	/// A live scene that is told some of it late and lets go of its past after each frame, beside one that is told all of it in time and
+	/// lets go of nothing: `seen` gets each frame, the first's Trail and the second's, and whether all has come by then.
+	fn beside_in_time(case: &LateCase, mut seen: impl FnMut(u32, Option<SeenTrail>, Option<SeenTrail>, bool)) {
+		let place = case.place.unwrap_or(&|i| f64::from(i) * 0.13);
+		let told = case.late.iter().map(|late| late.0).chain(case.wrong.iter().map(|wrong| wrong.2)).max().unwrap_or(0);
+		let [mut late, mut in_time] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+		for i in 0..case.frames {
+			let take = |x: f64, sets: &[(u32, &str, f64)]| {
+				let take = ribbon_take(i, x, sets);
+				if case.set_places { ribbon_set(i, take, 0..0) } else { take }
+			};
+			let mut sets: Vec<_> = case.sets.iter().copied().filter(|set| set.0 == i).collect();
+			let right = sets.iter().copied().chain(case.late.iter().map(|late| late.1).filter(|set| set.0 == i)).collect::<Vec<_>>();
+			push_ribbon(&mut in_time, &case.file, &take(place(i), &right));
+			sets.extend(case.late.iter().filter(|late| late.0 == i).map(|late| late.1));
+			let first = case.wrong.iter().find(|wrong| wrong.0 == i).map_or(place(i), |wrong| wrong.1);
+			let mut take = take(first, &sets);
+			for &(frame, ..) in case.wrong.iter().filter(|wrong| wrong.2 == i) {
+				let right = ribbon_set(frame, ribbon_take(frame, place(frame), &[]), 0..0);
+				take["actions"].as_array_mut().unwrap().extend(right["actions"].as_array().unwrap().iter().cloned());
+			}
+			push_ribbon(&mut late, &case.file, &take);
+			let [then, whole] = [&mut late, &mut in_time].map(|live| laid(live.frame().unwrap()).map(|trail| (trail.0, trail.3)));
+			seen(i, then, whole, i >= told);
+			late.forget_before_all(late.time());
+		}
+	}
+
+	/// A Lifetime comes late for a frame before two others of a Trail, which the scene let go of its past after: those cut its points as
+	/// they did, also of one whose ends are in motion, which doesn't need the rest of its past.
+	#[test]
+	fn a_lifetime_that_comes_late_leaves_those_set_after_it() {
+		for (min_length, set_places) in [(0.0f32, false), (0.0, true), (0.3, false), (0.3, true)] {
+			let case = LateCase { file: ribbon(2.0, min_length, 0), frames: 170, set_places, sets: vec![(5, "Lifetime", 0.5), (10, "Lifetime", 2.0)], late: vec![(21, (3, "Lifetime", 1.5))], ..Default::default() };
+			let mut last = 0;
+			beside_in_time(&case, |i, late, in_time, told| {
+				if told {
+					assert_eq!(late, in_time, "MinLength {min_length}, places set: {set_places}, frame {i}");
+				}
+				if late.is_some_and(|late| late.0.iter().any(|point| point.position0.x == 0.0)) {
+					last = i;
+				}
+			});
+			// (half a second from frame 5 on)
+			assert_eq!(last, 35, "MinLength {min_length}, places set: {set_places}");
+		}
+	}
+
+	/// A Trail that rests was told to be elsewhere for one frame. The right place comes once that point has expired and a Lifetime has come
+	/// late: there was no such point, and the box of the expired ones doesn't have it. Also where the Trail had come from elsewhere, whose
+	/// points are let go of, so that the scene has not all of its past any more.
+	#[test]
+	fn a_place_that_comes_late_takes_a_point_back_that_had_expired() {
+		for (min_length, moved, late) in [0.0f32, 0.3].into_iter().flat_map(|length| [0u32, 30].map(|moved| (length, moved))).flat_map(|(length, moved)| [false, true].map(|late| (length, moved, late))) {
+			let rests = f64::from(moved) * 0.13;
+			let place = |i: u32| if i < moved { f64::from(i) * 0.13 } else { rests + f64::from(i.max(moved + 43) - moved - 43) * 0.13 };
+			let sets = vec![(2, "Lifetime", 0.25)];
+			let lifetimes = if late { vec![(moved + 30, (moved + 28, "Lifetime", 0.15))] } else { Vec::new() };
+			let wrong = vec![(moved + 11, rests + 1.0, moved + 36)];
+			let case = LateCase { file: ribbon(0.5, min_length, 0), frames: moved + 70, set_places: true, place: Some(&place), sets, late: lifetimes, wrong };
+			let (mut wide, mut boxes) = (0, 0);
+			beside_in_time(&case, |i, then, in_time, told| {
+				let most = then.iter().flat_map(|then| then.1).map(|(_, high)| high.x).fold(0.0, f32::max);
+				if told {
+					assert_eq!(then, in_time, "MinLength {min_length}, {moved} frames in motion before, a Lifetime late: {late}, frame {i}");
+					boxes += usize::from(then.is_some_and(|then| then.1.is_some()));
+				} else {
+					wide += usize::from(most == (rests + 1.0) as f32);
+				}
+			});
+			assert!(boxes > 5 && (wide > 5 || min_length > 0.0), "MinLength {min_length}, {moved} frames in motion before: {boxes} boxes, {wide} with the point that was told wrong");
+		}
+	}
+
+	/// The expired points that Roblox still keeps stay where they were when a place comes late, however long ago they came: also those of a
+	/// Trail that has rested for longer than the 20 seconds that a live scene keeps of its past.
+	#[test]
+	fn a_place_that_comes_late_after_a_long_rest_leaves_the_expired_points() {
+		let place = |i: u32| match i { 0..3 => 0.0, 3..6 => 100.0, 6..1510 => 2.0, _ => 2.0 + f64::from(i - 1509) * 0.13 };
+		for (min_length, wrong) in [(0.0f32, vec![(1508, 2.0, 1510)]), (0.0, vec![(1512, 2.4, 1514)]), (0.0, vec![(8, 2.0, 1512)]), (0.3, vec![(1512, 2.4, 1514)])] {
+			let sets = vec![(10, "Lifetime", 0.125)];
+			let case = LateCase { file: ribbon(5.0, min_length, 0), frames: 1530, set_places: true, place: Some(&place), sets, wrong, ..Default::default() };
+			let mut wide = 0;
+			beside_in_time(&case, |i, late, in_time, told| {
+				if told {
+					assert_eq!(late, in_time, "MinLength {min_length}, {:?}, frame {i}", case.wrong);
+					wide += usize::from(late.is_some_and(|late| late.1.is_some_and(|(_, high)| high.x == 100.0)));
+				}
+			});
+			assert!(wide > 5, "MinLength {min_length}, {:?}: {wide} boxes with the point at 100", case.wrong);
+		}
+	}
+
+	/// One end of a Trail is in motion and the other is set, at each frame or for the first time in the one that comes late, which can be the
+	/// first change of the Trail too. A place of that end and a Lifetime come late for frames before others that the scene let go of its past after: the Trail is read again from
+	/// there on by both ends, as where all of it came in time. No more of the motion is kept than its points need.
+	#[test]
+	fn a_trail_with_one_end_in_motion_is_read_again_by_both() {
+		let place = |frame: u32, x: f64| serde_json::json!({"at": at(frame), "target": "World.Holder.End1", "set": {"Position": [x, -1.0, 0.0]}});
+		let along = |frame: u32| f64::from(frame) * 0.13;
+		// (what the second end is told at frame 19, before the right place comes for it at 21: that, another one or none at all; and whether
+		// something had changed the Trail by then)
+		let cases = [0.0f32, 0.3].into_iter().flat_map(|length| [(Some(0.0), true), (Some(1.0), true), (None, true), (None, false)].map(|(told, changed)| (length, told, changed)));
+		for (min_length, told, changed) in cases {
+			let file = ribbon(2.0, min_length, 0);
+			let [mut late, mut in_time] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+			let mut boxes = 0;
+			for i in 0..170 {
+				let take = |sets: &[(u32, &str, f64)], places: Vec<serde_json::Value>| {
+					let mut take = ribbon_take(i, along(i), sets);
+					take["motion"].as_array_mut().unwrap().truncate(1);
+					take["actions"].as_array_mut().unwrap().extend(places);
+					take
+				};
+				let sets: Vec<_> = [(5, "Lifetime", 0.5), (10, "Lifetime", 2.0)].into_iter().filter(|set| changed && set.0 == i).collect();
+				// (one that is set for the first time stays there)
+				let each = told.is_some() || i == 19;
+				let right = sets.iter().copied().chain((i == 3).then_some((3, "Lifetime", 1.5))).collect::<Vec<_>>();
+				push_ribbon(&mut in_time, &file, &take(&right, each.then(|| place(i, along(i))).into_iter().collect()));
+				let mut places: Vec<_> = (told.is_some() && i != 19).then(|| place(i, along(i))).into_iter().collect();
+				places.extend(told.filter(|_| i == 19).map(|beside| place(19, along(19) + beside)));
+				places.extend((i == 21).then(|| place(19, along(19))));
+				push_ribbon(&mut late, &file, &take(&sets.iter().copied().chain((i == 21).then_some((3, "Lifetime", 1.5))).collect::<Vec<_>>(), places));
+				let [then, whole] = [&mut late, &mut in_time].map(|live| laid(live.frame().unwrap()));
+				if i >= 21 {
+					assert_eq!(then, whole, "MinLength {min_length}, told {told:?} at first, changed before: {changed}, frame {i}");
+					boxes += usize::from(whole.is_some_and(|trail| trail.3.is_some()));
+				}
+				late.forget_before_all(late.time());
+			}
+			let [kept, _] = end_keys(&late);
+			// (the 120 frames of its longest Lifetime, up to ten expired points and what is read beside them)
+			assert!(boxes > 5 && kept < 140, "MinLength {min_length}, told {told:?} at first, changed before: {changed}: {boxes} boxes, {kept} of 170 keys kept");
+		}
+	}
+
+	/// A Trail's first frame changes it where it gives it another Lifetime than the file does, not where it takes that back at once: from
+	/// then on it keeps the most points a changed one does, or all of them. The same where that comes only once the points are out and the
+	/// scene let go of its past, and in the frame drawn alone. A Trail that is given another Attachment begins again there: what was
+	/// changed before is what it begins with.
+	#[test]
+	fn a_trail_s_first_frame_changes_what_the_file_gives_it() {
+		use crate::scene::trails::MOST_POINTS;
+		let frames = 12_000u32;
+		let time = |i: u32| f64::from(i) / 1200.0;
+		let file = ribbon(20.0, 0.0, 0);
+		let set = |frame: u32, name: &str, value: serde_json::Value| serde_json::json!({"at": time(frame), "target": "World.Holder.Ribbon", "set": {name: value}});
+		let lifetime = |frame: u32, value: f64| set(frame, "Lifetime", value.into());
+		let other = || vec![set(10, "Attachment1", "World.Holder.End2".into())];
+		// what comes in time in any case, the Lifetimes that can come late, and how many points are out at the end
+		let cases = [
+			(Vec::new(), vec![lifetime(0, 19.0)], MOST_POINTS + 1),
+			(Vec::new(), vec![lifetime(0, 19.0), lifetime(0, 20.0)], frames as usize + 1),
+			(Vec::new(), vec![lifetime(0, 19.0), lifetime(1, 20.0)], MOST_POINTS + 1),
+			(other(), vec![lifetime(3, 19.0)], frames as usize - 9),
+			(other(), vec![lifetime(10, 19.0)], MOST_POINTS + 1),
+			(other(), vec![lifetime(3, 19.0), lifetime(12, 18.0)], MOST_POINTS + 1),
+		];
+		for (case, (always, lifetimes, most)) in cases.into_iter().enumerate() {
+			let take = |range: std::ops::Range<u32>, actions: Vec<serde_json::Value>| {
+				let motion: Vec<_> = [("End0", 1.0), ("End1", -1.0)].into_iter().map(|(name, y)| {
+					let keys: Vec<_> = range.clone().map(|i| serde_json::json!({"at": time(i), "cframe": [f64::from(i) * 0.01, y, 0]})).collect();
+					serde_json::json!({"target": format!("World.Holder.{name}"), "keys": keys})
+				}).collect();
+				serde_json::json!({"frames": range.map(time).collect::<Vec<_>>(), "motion": motion, "actions": actions})
+			};
+			let all = always.iter().chain(&lifetimes).cloned().collect::<Vec<_>>();
+			let in_time = [take(0..frames, all), take(frames..frames + 1, Vec::new())];
+			let late = [take(0..frames, always), take(frames..frames + 1, lifetimes)];
+			let ends = [&in_time, &late].map(|takes| {
+				let mut live = Live::new().with_mode(super::Mode::Kept);
+				push_ribbon(&mut live, &file, &takes[0]);
+				live.frame().unwrap();
+				live.forget_before_all(live.time());
+				assert!(live.kept.as_ref().unwrap().0.resolved().forgot());
+				push_ribbon(&mut live, &file, &takes[1]);
+				laid(live.frame().unwrap()).unwrap()
+			});
+			let (mut document, recording) = recorded_ribbon(&file, &in_time);
+			let still = document.copy();
+			let resolved = recording.resolve_at(&still, time(frames) as f32).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let mut scene = crate::scene::extract::extract(&document);
+			resolved.apply_history(&document, &mut scene);
+			undo.restore(&mut document);
+			let alone = laid(&scene).unwrap();
+			let counts = [&ends[0], &ends[1], &alone].map(|trail| trail.0.len());
+			assert_eq!(counts, [most; 3], "case {case}: in time, late and alone");
+			assert!(ends[0] == alone && ends[1] == alone, "case {case}");
+		}
+	}
+
+	/// A Clear comes late, alone or with a Lifetime for the same frame, in either order, the first that change a Trail in motion: no point from
+	/// before that frame is left, as where they came in time. In a scene that let go of what came before then, and in one that let go of all it can.
+	#[test]
+	fn a_clear_that_comes_late_leaves_nothing_from_before_it() {
+		for (min_length, set_places, window) in [0.0f32, 0.3].into_iter().flat_map(|length| [(false, 15), (false, 0), (true, 0)].map(|(set, window)| (length, set, window))) {
+			for told in [&[(15, "Clear", 1.0), (15, "Lifetime", 0.125)][..], &[(15, "Lifetime", 0.125), (15, "Clear", 1.0)], &[(15, "Clear", 1.0)]] {
+				let file = ribbon(2.0, min_length, 0);
+				let [mut late, mut in_time] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+				for i in 0..60u32 {
+					let take = |frame: u32| {
+						let take = ribbon_take(i, f64::from(i) * 0.13, if i == frame { told } else { &[] });
+						if set_places { ribbon_set(i, take, 0..0) } else { take }
+					};
+					push_ribbon(&mut in_time, &file, &take(15));
+					push_ribbon(&mut late, &file, &take(21));
+					let [then, whole] = [&mut late, &mut in_time].map(|live| laid(live.frame().unwrap()));
+					if i >= 21 {
+						assert_eq!(then, whole, "MinLength {min_length}, places set: {set_places}, window {window}, {told:?}, frame {i}");
+						assert!(whole.unwrap().0.iter().all(|point| f64::from(point.position0.x) > 14.5 * 0.13));
+					}
+					late.forget_before_all(late.time() - at(window) as f32);
+					assert!(i < 20 || late.kept.as_ref().unwrap().0.resolved().forgot());
+				}
+			}
+		}
+	}
+
+	/// A long Trail whose first frame changes its Lifetime for good, once its points are out: that comes late together with the right place of
+	/// a later frame, so that all is read again from the first frame on. It keeps the most points a changed one does, as in time.
+	#[test]
+	fn a_late_place_and_the_first_frame_s_lifetime_leave_the_most_points() {
+		use crate::scene::trails::MOST_POINTS;
+		let frames = 12_000u32;
+		let time = |i: u32| f64::from(i) / 1200.0;
+		let file = ribbon(20.0, 0.0, 0);
+		let set = |i: u32, target: &str, name: &str, value: serde_json::Value| serde_json::json!({"at": time(i), "target": format!("World.Holder.{target}"), "set": {name: value}});
+		let place = |i: u32, y: f64| set(i, "End1", "Position", serde_json::json!([f64::from(i) * 0.01, y, 0]));
+		for moved in [0, 6_000, 11_990] {
+			let lifetime = set(0, "Ribbon", "Lifetime", 19.0.into());
+			let first = |in_time: bool| {
+				let places = (0..frames).map(|i| place(i, if i == moved && !in_time { -2.0 } else { -1.0 }));
+				let actions = in_time.then(|| lifetime.clone()).into_iter().chain(places).collect::<Vec<_>>();
+				serde_json::json!({"frames": (0..frames).map(time).collect::<Vec<_>>(), "motion": [], "actions": actions})
+			};
+			let ends = [true, false].map(|in_time| {
+				let mut live = Live::new().with_mode(super::Mode::Kept);
+				push_ribbon(&mut live, &file, &first(in_time));
+				live.frame().unwrap();
+				live.forget_before_all(live.time());
+				assert!(live.kept.as_ref().unwrap().0.resolved().forgot());
+				let late = if in_time { Vec::new() } else { vec![lifetime.clone(), place(moved, -1.0)] };
+				let actions = late.into_iter().chain([place(frames, -1.0)]).collect::<Vec<_>>();
+				push_ribbon(&mut live, &file, &serde_json::json!({"frames": [time(frames)], "motion": [], "actions": actions}));
+				laid(live.frame().unwrap()).unwrap()
+			});
+			assert_eq!(ends.each_ref().map(|trail| trail.0.len()), [MOST_POINTS + 1; 2], "the place of frame {moved}: in time and late");
+			assert!(ends[0] == ends[1], "the place of frame {moved}");
+		}
+	}
+
+	/// Places and Lifetimes that come late, by chance, for frames whose points no other scene could have lost by then: the Trail is the
+	/// same as where all of it came in time, with the expired points that Roblox still keeps.
+	#[test]
+	fn what_comes_late_leaves_a_trail_as_in_time() {
+		let (mut compared, mut boxes, mut wrong) = (0, 0, Vec::new());
+		for run in 0..160u32 {
+			let mut seed = run.wrapping_mul(2_654_435_761) + 1;
+			let mut chance = |most: u32| {
+				seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+				(seed >> 16) % most
+			};
+			// (every other one moves on in each frame, the rest stand still now and then)
+			let (rests, min_length) = (run % 2 == 1, [0.0f32, 0.0, 0.1, 0.4][run as usize / 2 % 4]);
+			let mut along = vec![0.0f64];
+			for _ in 1..90 {
+				let step = if rests && chance(3) > 0 { 0.0 } else { f64::from(1 + chance(4)) / 16.0 };
+				along.push(along.last().unwrap() + step);
+			}
+			let place = |i: u32| along[i as usize];
+			let mut case = LateCase { file: ribbon(0.7, min_length, 0), frames: 90, set_places: true, place: Some(&place), sets: vec![(1, "Lifetime", 0.6)], ..Default::default() };
+			for frame in (4..76).step_by(9) {
+				let (at, lifetime) = (frame + chance(6), f64::from(16 + chance(20)) / 64.0);
+				if chance(2) == 0 {
+					// (a shorter one than any before it, so that it leaves nothing that had gone by those)
+					case.late.push((at + 1 + chance(5), (at, "Lifetime", 0.25 - f64::from(frame) / 1024.0)));
+				} else if case.late.is_empty() {
+					case.sets.push((at, "Lifetime", lifetime));
+				}
+				let at = frame + chance(6);
+				case.wrong.push((at, along[at as usize] + f64::from(chance(9)) / 8.0 - 0.5, at + 1 + chance(5)));
+			}
+			let (mut due, late) = (vec![false; 90], case.late.iter().map(|late| (late.1.0, late.0)).chain(case.wrong.iter().map(|wrong| (wrong.0, wrong.2))));
+			late.for_each(|(from, to)| due[from as usize..to as usize].fill(true));
+			beside_in_time(&case, |i, late, in_time, _| {
+				if due[i as usize] {
+					return;
+				}
+				compared += 1;
+				let (Some(late), Some(in_time)) = (late, in_time) else { panic!("run {run}, frame {i}") };
+				// (which ten go at a time depends on how many there were, so on the points that were told wrong)
+				let same = late.0 == in_time.0 && (rests || min_length > 0.0 || late.1 == in_time.1);
+				boxes += usize::from(!rests && min_length == 0.0 && in_time.1.is_some());
+				if !same && wrong.last().is_none_or(|&(last, _)| last != run) {
+					wrong.push((run, format!("run {run}, MinLength {min_length}, rests: {rests}, frame {i}, sets {:?}, late {:?}, told wrong {:?}:\n{late:?} instead of\n{in_time:?}", case.sets, case.late, case.wrong)));
+				}
+			});
+		}
+		assert!(wrong.is_empty(), "{} runs wrong:\n{}", wrong.len(), wrong[0].1);
+		assert!(compared > 4_000 && boxes > 400, "{compared} compared, {boxes} boxes");
+	}
+
+	/// The second change of a Trail comes late, for a frame it has expired points from: it kept nothing of where its ends were since those,
+	/// only since the oldest that had time left. So it is read again from there on, and what is drawn is as in time.
+	#[test]
+	fn a_second_change_that_comes_late_reads_no_motion_that_is_gone() {
+		for (min_length, what, value) in [0.0f32, 0.4].into_iter().flat_map(|length| [("Clear", 1.0), ("Enabled", 1.0), ("TextureLength", 0.5)].map(|(what, value)| (length, what, value))) {
+			let file = ribbon(0.1, min_length, 0);
+			let [mut late, mut in_time] = [(), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+			for i in 0..60u32 {
+				let take = |frame: u32| {
+					let sets: Vec<_> = [(38, (38, "Lifetime", 0.2)), (frame, (25, what, value))].into_iter().filter(|set| set.0 == i).map(|set| set.1).collect();
+					// (straight on, so that a few frames in one place leave it without a ribbon where it has a MinLength)
+					let mut take = ribbon_take(i, f64::from(i) * 0.13, &sets);
+					take["motion"][0]["keys"][0]["cframe"][1] = 1.0.into();
+					take
+				};
+				push_ribbon(&mut in_time, &file, &take(25));
+				push_ribbon(&mut late, &file, &take(39));
+				let [then, whole] = [&mut late, &mut in_time].map(|live| laid(live.frame().unwrap()).unwrap());
+				if i >= 39 {
+					if min_length == 0.0 {
+						assert!(whole.0.len() > 1);
+						assert_eq!(then.0, whole.0, "{what}, frame {i}");
+					} else {
+						// (which frames have a point goes by the first it is read from)
+						let stood = |point: &crate::scene::trails::TrailPoint| (0..=i).any(|frame| (point.position0.x - frame as f32 * 0.13).abs() < 1e-4) && point.position1.x == point.position0.x;
+						assert!(then.0.len().abs_diff(whole.0.len()) <= 1 && then.0.iter().all(stood), "{what}, frame {i}: {then:?} for {whole:?}");
+						assert_eq!(then.0.last().unwrap().position0, whole.0.last().unwrap().position0, "{what}, frame {i}");
+						// (it is drawn at once: a ribbon has two)
+						assert!(i > 39 || then.0.len() > 1 && whole.0.len() > 1, "{what}: {then:?} for {whole:?}");
+					}
+				}
+				late.forget_before_all(late.time());
+			}
+		}
+	}
+
+	/// Something a Trail is told: for which frame, in which it comes, and what: one of its own sets, "Enabled" or "Clear" ([`ribbon_take`]),
+	/// how far along an end is, or which End its second attachment is. A switch can also be "Initial" (back to the file's), "Force" (it wins over
+	/// the plain ones from then on) or "Tween" (by keys that switch it from the first frame on). Or it is of an instance that isn't the Trail's:
+	/// "Beside", a Clear or a switch, and "Elsewhere", a place.
+	#[derive(Clone, Debug)]
+	struct Told {
+		at: u32,
+		comes: u32,
+		what: &'static str,
+		value: f64,
+	}
+
+	impl Told {
+		/// The first frame that it can change
+		fn from(&self) -> u32 {
+			// (off for up to three frames before, or from there on)
+			if self.what == "Tween" && self.value > 0.0 { self.at.saturating_sub(3).max(1) } else { self.at }
+		}
+
+		fn switches(&self) -> bool {
+			matches!(self.what, "Enabled" | "Initial" | "Force" | "Tween")
+		}
+	}
+
+	/// How an end of a Trail moves in [`apart_from_in_time`]
+	#[derive(Clone, Copy, Debug, PartialEq)]
+	enum Moves {
+		Keys,
+		Sets,
+		/// It stays where it is, or where it was told once, on its part
+		Not,
+	}
+
+	#[derive(Clone, Debug)]
+	struct Order {
+		lifetime: f32,
+		min_length: f32,
+		max_length: f32,
+		ends: [Moves; 2],
+		/// Its part is in motion
+		carried: bool,
+		along: Vec<f64>,
+		/// The scene lets go of what came so many frames before, after each it draws
+		window: u32,
+		/// It draws one frame in so many
+		draws: u32,
+		/// What is in motion was still until the second of these frames came, with the keys since the first
+		starts: Option<(u32, u32)>,
+		told: Vec<Told>,
+	}
+
+	impl Order {
+		/// The take of the frames from `first` to `last` for one that knows by then what came until frame `last`: what is for those frames,
+		/// and what is `late` for the ones before.
+		fn take(&self, first: u32, last: u32, late: bool) -> serde_json::Value {
+			let spot = |end: usize, i: u32, x: f64| [x, if end == 0 { 1.0 + (f64::from(i) * 0.3).sin() } else { -(end as f64) }, 0.0];
+			let set = |end: usize, i: u32, x: f64| serde_json::json!({"at": at(i), "target": format!("World.Holder.End{end}"), "set": {"Position": spot(end, i, x)}});
+			let (mut keys, mut actions) = ([const { Vec::new() }; 4], Vec::new());
+			let tweens = std::cell::RefCell::new(Vec::new());
+			let say = |i: u32, actions: &mut Vec<serde_json::Value>, told: &Told| match (["End0", "End1"].iter().position(|end| *end == told.what), told.what) {
+				(Some(end), _) => match self.ends[end] {
+					Moves::Keys => {}
+					Moves::Sets if i == told.at && told.comes <= told.at => {}
+					Moves::Sets => actions.push(set(end, told.at, self.along[told.at as usize])),
+					Moves::Not => actions.push(set(end, told.at, told.value)),
+				},
+				(_, "Beside") if told.value > 0.0 => actions.push(serde_json::json!({"at": at(told.at), "target": "World.Holder.Beside", "clear": true})),
+				(_, "Beside") => actions.push(serde_json::json!({"at": at(told.at), "target": "World.Holder.Beside", "enabled": false})),
+				(_, "Elsewhere") => actions.push(serde_json::json!({"at": at(told.at), "target": "World.Holder.Beside", "set": {"Position": [told.value, 3, 0]}})),
+				(_, "Initial") => actions.push(serde_json::json!({"at": at(told.at), "target": "World.Holder.Ribbon", "set": {"Enabled": {"initial": true}}})),
+				(_, "Force") => actions.push(serde_json::json!({"at": at(told.at), "target": "World.Holder.Ribbon", "enabled": told.value > 0.0, "force": true})),
+				(_, "Tween") => {
+					let switches = if told.value > 0.0 { vec![(0, true), (told.from(), false), (told.at, true)] } else { vec![(0, true), (told.at, false)] };
+					let keys: Vec<_> = switches.iter().map(|&(i, on)| serde_json::json!({"at": at(i), "value": on})).collect();
+					tweens.borrow_mut().push(serde_json::json!({"target": "World.Holder.Ribbon", "property": "Enabled", "keys": keys}));
+				}
+				(_, "Attachment1") => actions.push(serde_json::json!({"at": at(told.at), "target": "World.Holder.Ribbon", "set": {"Attachment1": format!("World.Holder.End{}", told.value)}})),
+				_ => actions.extend(ribbon_take(0, 0.0, &[(told.at, told.what, told.value)])["actions"].as_array().unwrap().iter().cloned()),
+			};
+			let (from, comes) = self.starts.unwrap_or_default();
+			let first_keys = if late && last == comes { from.min(first) } else { first };
+			for i in first_keys..=last {
+				let x = self.along[i as usize];
+				let moving = last >= comes && i >= from;
+				if self.carried && moving {
+					keys[3].push(serde_json::json!({"at": at(i), "cframe": [x * 2.0, x, 0]}));
+				}
+				for (end, moves) in self.ends.into_iter().chain([Moves::Keys]).enumerate() {
+					match moves {
+						Moves::Keys if moving => keys[end].push(serde_json::json!({"at": at(i), "cframe": spot(end, i, x)})),
+						Moves::Sets if i >= first => {
+							// (first told where it wasn't, where its right place comes later)
+							let wrong = self.told.iter().find(|told| told.at == i && told.what == ["End0", "End1"][end]).filter(|told| told.comes > last);
+							actions.push(set(end, i, x + wrong.map_or(0.0, |told| told.value)));
+						}
+						_ => {}
+					}
+				}
+				self.told.iter().filter(|told| i >= first && told.comes <= last && told.at == i).for_each(|told| say(i, &mut actions, told));
+			}
+			self.told.iter().filter(|told| late && told.comes == last && told.at < first).for_each(|told| say(last, &mut actions, told));
+			let motion: Vec<_> = keys.into_iter().enumerate().filter(|(_, keys)| !keys.is_empty())
+				.map(|(end, keys)| serde_json::json!({"target": if end == 3 { "World.Holder".to_string() } else { format!("World.Holder.End{end}") }, "keys": keys})).collect();
+			serde_json::json!({"frames": (first..=last).map(at).collect::<Vec<_>>(), "motion": motion, "actions": actions, "tweens": tweens.into_inner()})
+		}
+
+		/// `live`, which is told in time all that comes and lets go of nothing, on to frame `i`: begun again where something comes late.
+		fn whole(&self, live: &mut Live, i: u32) -> LaidTrail {
+			let late = self.starts.is_some_and(|(_, comes)| comes == i) || self.told.iter().any(|told| told.comes == i && told.from() < i);
+			if late {
+				*live = Live::new().with_mode(super::Mode::Kept);
+			}
+			push_ribbon(live, &ribbon_of(self.lifetime, self.min_length, 2, self.max_length), &self.take(if late { 0 } else { i }, i, false));
+			laid(live.frame().unwrap()).unwrap_or_default()
+		}
+
+		/// Whether something that is told makes the Trail another one than it is by all that came until then.
+		fn changes(&self, told: &Told) -> bool {
+			match told.what {
+				"Beside" | "Elsewhere" => false,
+				"End0" | "End1" => match self.ends[usize::from(told.what == "End1")] {
+					Moves::Keys => false,
+					Moves::Sets => told.value != 0.0 && !self.told.iter().any(|other| other.what == told.what && other.at == told.at && other.comes < told.comes),
+					Moves::Not => true,
+				},
+				"Enabled" if !self.told.iter().any(|other| other.switches() && other.what != "Enabled") => {
+					let switches = |at: std::ops::RangeInclusive<u32>| self.told.iter().filter(move |other| other.what == "Enabled" && other.comes <= told.comes && at.contains(&other.at));
+					let before = switches(0..=told.at.saturating_sub(1)).max_by_key(|other| (other.at, other.comes)).map_or(1.0, |other| other.value);
+					before != told.value || switches(told.at..=told.at).any(|other| other.value != told.value)
+				}
+				_ => true,
+			}
+		}
+
+		/// The same without anything that takes a point of it but a Clear: when each was made
+		fn all_points(&self) -> Self {
+			let mut all = self.clone();
+			all.told.retain(|told| !matches!(told.what, "Lifetime" | "MaxLength"));
+			Self { lifetime: 20.0, max_length: 0.0, ..all }
+		}
+	}
+
+	/// What [`apart_from_in_time`] went through
+	#[derive(Clone, Copy, Debug, Default)]
+	struct Went {
+		/// Frames drawn, and those of them with a box of expired points that was compared too
+		frames: usize,
+		boxes: usize,
+		/// Frames without some of the points that had gone, those with another box, with another length behind or whose texture lies elsewhere, those of
+		/// a Trail that began late, those with points more, and those after its first motion
+		fewer: usize,
+		more: usize,
+		box_apart: usize,
+		length_apart: usize,
+		texture_apart: usize,
+		began: usize,
+		started: usize,
+		/// It ended before the last frame
+		ended: bool,
+	}
+
+	/// The first frame that a live Trail which is told some of it late, in a scene that lets go of its past, is not the same in as one that is
+	/// told in time all that came until then and keeps its whole past. What it can't have as that one is left out as long as it lasts:
+	/// - A point that was gone in the other by what had come until some frame before, and one that something late gives it from before the newest of
+	///   those. The rest are compared.
+	/// - The box of the expired, once one of those points is missing, or a MaxLength comes late for a frame before one that let go of a point, or a
+	///   Lifetime for one before ten expired were let go of: those aren't counted again, so the next ten can be others.
+	///   Of a Trail with a MaxLength it can with anything that comes late for such a frame, and once its first Lifetime, MaxLength, TextureLength or
+	///   TextureMode comes late. The texture can once something
+	///   comes late for the frame of a TextureMode that ended Stretch or Wrap, or for one before it, and a point went since that one.
+	///   So can that of the only point it has, with a TextureLength for a frame since the one before it is missing: in the other that lays it from there.
+	/// - Once something comes late for the time before the oldest point left: that box, and what goes by such points. That is the length behind the Trail
+	///   for a place, a switch, a Clear, a MinLength, another attachment or, with a MinLength, all but a Lifetime, and where its texture begins for those and for a TextureLength or TextureMode.
+	///   All that until a Clear or another attachment takes all points. (A Trail at rest goes on from its last point, also once that is past its time
+	///   and nothing of it shows.)
+	/// - Where a Trail has no point as something comes late for it, what comes before the first frame since the one it drew last. With a MinLength, or after a rest,
+	///   its next points can be others too, and so can those with a MinLength, or for a place after a rest, where none is as old as what comes late: until two of them are the
+	///   same they only have to be where its ends were.
+	/// - Where the first Lifetime, MaxLength, TextureLength or TextureMode of a Trail with a MaxLength comes late: points MaxLength had cut for a while between
+	///   that one's frame and now, until they are cut again.
+	/// - Where the first motion of its ends comes, the point of the time before that: only those since the first key are compared.
+	///
+	/// A switch, Clear or MinLength that comes late while the scene still has its whole past counts from the next frame on until something
+	/// changes another of the Trail's settings, so there it ends.
+	fn apart_from_in_time(order: &Order) -> (Option<String>, Went) {
+		let file = ribbon_of(order.lifetime, order.min_length, 2, order.max_length);
+		let all = order.all_points();
+		let [mut late, mut whole, mut whole_all] = [(), (), ()].map(|()| Live::new().with_mode(super::Mode::Kept));
+		let rests = order.along.windows(2).any(|pair| pair[0] == pair[1]);
+		let mut went = Went::default();
+		// (when the newest point that was gone by some frame was made, and the frames in which one more was)
+		let (mut gone, mut let_go) = (f32::NEG_INFINITY, Vec::new());
+		// (the newest of the last ten expired that were let go of together, and the frames in which ten were)
+		let (mut ten, mut tens) = (f32::NEG_INFINITY, Vec::new());
+		// (when all that there ever were came, those that were gone, and until when there can't be any)
+		let (mut known, mut were_gone, mut none_until) = (std::collections::HashSet::new(), std::collections::HashSet::new(), f32::NEG_INFINITY);
+		// (the frame drawn last, and when its oldest point was made)
+		let (mut drawn, mut oldest): (Option<u32>, Option<f32>) = (None, None);
+		// (what can differ: the box, the length behind and the texture)
+		let (mut can_differ, mut began, mut first) = ([false; 3], false, None);
+		// (since when the only point it has is without the one before it)
+		let mut alone: Option<u32> = None;
+		// (it can have points that a MaxLength cut for a while before its first change came)
+		let mut uncut = false;
+		for i in 0..order.along.len() as u32 {
+			let forgot = late.kept.as_ref().is_some_and(|kept| kept.0.resolved().forgot());
+			let told = |what: &[&str]| order.told.iter().any(|told| told.comes <= i && what.contains(&told.what));
+			if !forgot && !told(&["Lifetime", "MaxLength", "TextureLength", "TextureMode"]) && order.told.iter().any(|told| told.comes == i && told.from() < i && (told.switches() || matches!(told.what, "Clear" | "MinLength"))) {
+				went.ended = true;
+				return (None, went);
+			}
+			push_ribbon(&mut late, &file, &order.take(i, i, true));
+			let (then, made) = (order.whole(&mut whole, i), all.whole(&mut whole_all, i).0);
+			// (what was gone, and when, by what it knew in the frame before)
+			let (gone_then, let_go_then, tens_then) = (gone, let_go.len(), tens.len());
+			let first_left = oldest.map_or(gone, |oldest| gone.max(oldest - 1e-4));
+			were_gone.extend(made.iter().map(|point| point.time).filter(|time| *time <= first_left && !known.contains(&time.to_bits())).map(f32::to_bits));
+			known.extend(made.iter().map(|point| point.time.to_bits()));
+			// (it has the newest of them)
+			let hidden = made.len() - then.0.len();
+			were_gone.extend(made[..hidden].iter().map(|point| point.time.to_bits()));
+			if let Some(point) = made[..hidden].last().filter(|point| point.time > gone) {
+				gone = point.time;
+				let_go.push(i);
+			}
+			if made.iter().filter(|point| ten < point.time && point.time <= gone).count() >= crate::scene::playback::TRAIL_HELD {
+				ten = gone;
+				tens.push(i);
+			}
+			let begins = made.first().map(|point| point.time);
+			if begins > first && !order.told.iter().any(|told| told.comes == i && told.from() < i) {
+				can_differ = [false; 3];
+			}
+			first = begins;
+			let (spaced, cut) = (order.min_length > 0.0 || told(&["MinLength"]), order.max_length > 0.0 || told(&["MaxLength"]));
+			for told in order.told.iter().filter(|told| told.comes == i && told.from() < i && order.changes(told)) {
+				// (after a rest, or with a MinLength, the last of them went on until the next one came)
+				let before_gone = at(told.from()) as f32 <= gone_then.max(first_left) + 1e-4;
+				let lives = ["Lifetime", "MaxLength"].contains(&told.what);
+				can_differ[0] |= before_gone || (told.what == "MaxLength" || cut) && let_go[..let_go_then].iter().any(|&frame| told.from() <= frame);
+				can_differ[0] |= told.what == "Lifetime" && tens[..tens_then].iter().any(|&frame| told.from() <= frame);
+				can_differ[1] |= before_gone && if spaced { told.what != "Lifetime" } else { !lives && !["TextureLength", "TextureMode"].contains(&told.what) };
+				can_differ[2] |= can_differ[1] || before_gone && !lives;
+				// (the places that a TextureMode left go by all the points there were at its frame, which is read again)
+				let modes = || order.told.iter().filter(|mode| mode.what == "TextureMode" && mode.comes <= i);
+				let before = |mode: &Told| modes().filter(|other| (other.at, other.comes) < (mode.at, mode.comes)).max_by_key(|other| (other.at, other.comes)).map_or(2.0, |other| other.value);
+				let modes = modes().filter(|mode| told.what != "Lifetime" && mode.at >= told.from() && mode.value == 2.0 && before(mode) != 2.0);
+				can_differ[2] |= modes.map(|mode| mode.at).any(|mode| let_go[..let_go_then].iter().any(|&frame| mode <= frame + 1));
+				if cut {
+					// (what MaxLength cut in the last frame it drew goes as the next begins)
+					were_gone.extend(oldest.map(f32::to_bits));
+				}
+			}
+			// (its first change, of what one had to come late for: from that frame on MaxLength's points aren't among the expired, and how many of those went at a
+			// time by then goes by the points alone)
+			let lays = |told: &&Told| ["Lifetime", "MaxLength", "TextureLength"].contains(&told.what) || told.what == "TextureMode" && order.told.iter().any(|told| told.what == "TextureMode" && told.value != 2.0);
+			let first_change = |by: u32| order.told.iter().filter(lays).filter(|told| told.comes <= by).map(|told| told.at).min().unwrap_or(u32::MAX);
+			let (was, now) = (i.checked_sub(1).map_or(u32::MAX, &first_change), first_change(i));
+			if forgot && now < was {
+				can_differ[0] |= cut && now < i;
+				uncut |= cut && now < i;
+			}
+			if (i + 1) % order.draws != 0 {
+				continue;
+			}
+			let mut now = laid(late.frame().unwrap()).unwrap_or_default();
+			let since = drawn.map_or(0, |drawn| drawn + 1);
+			let came = || order.told.iter().filter(|told| (since..=i).contains(&told.comes) && told.from() < told.comes && told.from() < since && order.changes(told));
+			if forgot && came().any(|told| told.what != "Lifetime") {
+				if let Some(oldest) = oldest {
+					// (one at rest stays where it was by then, and the place it should have had by now lays another)
+					let places = |told: &Told| ["End0", "End1", "Attachment1"].contains(&told.what);
+					began |= came().any(|told| (spaced || rests && places(told)) && at(told.from()) < f64::from(oldest) - 1e-4);
+				} else {
+					began |= spaced || rests;
+					none_until = at(since) as f32 - 1e-4;
+					can_differ = [true; 3];
+				}
+			}
+			// (what lies behind the first point is summed up again from another one: the same but for rounding, and so is the texture)
+			let near = |a: f32, b: f32| (a - b).abs() <= b.abs() * 2e-6;
+			if near(now.2, then.2) {
+				now.2 = then.2;
+			}
+			let missing = then.0.len().saturating_sub(now.0.len());
+			let fewer = missing > 0 && made[hidden..hidden + missing].iter().all(|point| point.time <= none_until || were_gone.contains(&point.time.to_bits()));
+			// (that of the points it has)
+			let texture = match (now.1.places(&now.0), then.1.places(&then.0)) {
+				(None, None) => true,
+				(None, _) if fewer && now.0.is_empty() => true,
+				(Some(now), Some(then)) => now.iter().zip(&then[if fewer { missing } else { 0 }..]).all(|(now, then)| near(now[0], then[0]) && near(now[1], then[1])),
+				_ => false,
+			};
+			// (the first of those left begins the ribbon there, and what lies behind it is another length)
+			let mut left = then.0[if fewer { missing } else { 0 }..].to_vec();
+			left.iter_mut().take(1).for_each(|point| point.starts_strip = true);
+			// (nor are they among the expired later)
+			can_differ[0] |= fewer;
+			alone = (fewer && now.0.len() == 1).then_some(alone.unwrap_or_else(|| came().map(|told| told.from()).min().unwrap_or(since)));
+			can_differ[2] |= !texture && alone.is_some_and(|alone| order.told.iter().any(|told| told.what == "TextureLength" && told.comes <= i && told.at >= alone));
+			let same = now.0 == left;
+			let more = now.0.len().saturating_sub(then.0.len());
+			uncut &= more > 0 && !then.0.is_empty() && now.0[more..].iter().zip(&then.0).enumerate().all(|(index, (now, then))| (now.time, now.position0, now.position1) == (then.time, then.position0, then.position1) && (index == 0 || now.starts_strip == then.starts_strip));
+			let empty = [&now, &then].iter().all(|trail| trail.0.is_empty() && trail.3.is_none());
+			// (where the point is that a Trail at rest keeps past its time shows only once it goes on)
+			began &= !(same && now.0.len() > 1);
+			went.frames += 1;
+			if let Some((from, _)) = order.starts.filter(|&(_, comes)| comes <= i) {
+				let [now_since, then_since] = [&now.0, &then.0].map(|points| {
+					let mut since: Vec<_> = points.iter().copied().filter(|point| point.time > at(from) as f32 + 1e-4).collect();
+					since.iter_mut().take(1).for_each(|point| point.starts_strip = true);
+					since
+				});
+				went.started += usize::from(then_since.len() > 1);
+				if now_since != then_since {
+					return (Some(format!("frame {i}, in motion since {from}:\n{now:?} instead of\n{then:?}")), went);
+				}
+			} else if began {
+				went.began += 1;
+				let mut places = order.all_points();
+				places.told.retain(|told| ["End0", "End1", "Attachment1"].contains(&told.what));
+				places.min_length = 0.0;
+				let mut live = Live::new().with_mode(super::Mode::Kept);
+				push_ribbon(&mut live, &ribbon(20.0, 0.0, 2), &places.take(0, i, false));
+				let places = laid(live.frame().unwrap()).unwrap_or_default().0;
+				if let Some(wrong) = now.0.iter().find(|point| !places.iter().any(|place| (place.position0, place.position1) == (point.position0, point.position1))) {
+					return (Some(format!("frame {i}, begun late:\n{now:?} instead of\n{then:?}\nlast {wrong:?}, where the ends never were")), went);
+				}
+				can_differ = [true; 3];
+			} else if uncut {
+				went.more += 1;
+			} else if !same {
+				return (Some(format!("frame {i}, {missing} fewer:\n{now:?} instead of\n{then:?}\nlast {oldest:?}, gone {gone}")), went);
+			} else {
+				let apart = [!fewer && !empty && now.3 != then.3, !fewer && !empty && now.2 != then.2, !texture];
+				if let Some(which) = (0..3).find(|&which| apart[which] && !can_differ[which]) {
+					return (Some(format!("frame {i}, the {}:\n{now:?} instead of\n{then:?}\nlast {oldest:?}, gone {gone}", ["box", "length behind", "texture"][which])), went);
+				}
+				for (went, apart) in [&mut went.box_apart, &mut went.length_apart, &mut went.texture_apart].into_iter().zip(apart) {
+					*went += usize::from(apart);
+				}
+				went.fewer += usize::from(fewer);
+				went.boxes += usize::from(!fewer && !apart[0] && then.3.is_some());
+			}
+			(drawn, oldest) = (Some(i), made.len().checked_sub(now.0.len()).and_then(|first| made.get(first)).map(|point| point.time));
+			late.forget_before_all(late.time() - at(order.window) as f32);
+		}
+		(None, went)
+	}
+
+	/// A MaxLength, TextureLength or place that comes late for a Trail with a MaxLength or TextureLength: what MaxLength had cut by then stays
+	/// gone, what TextureLength was set to since still counts, what is out keeps its place in the image, and the point that followed the
+	/// ends is where they were.
+	#[test]
+	fn what_comes_late_leaves_what_a_trail_was_cut_to_and_laid_by() {
+		let set = |at, comes, what, value| Told { at, comes, what, value };
+		let order = |min_length, max_length, ends, rests: std::ops::Range<u32>, told| Order {
+			lifetime: 0.7, min_length, max_length, ends, carried: false, window: 0, draws: 1, starts: None, told,
+			along: (0..80u32).map(|i| f64::from(i - i.saturating_sub(rests.start).min(rests.end - rests.start)) / 8.0).collect(),
+		};
+		let (keys, sets, not) = (Moves::Keys, Moves::Sets, Moves::Not);
+		let mut orders = vec![
+			("MaxLength of the file", order(0.0, 1.0, [keys, keys], 0..0, vec![set(50, 53, "MaxLength", 4.0)])),
+			("MaxLength before other ends", order(0.0, 0.0, [keys, keys], 0..0, vec![set(22, 22, "MaxLength", 1.0), set(48, 48, "Attachment1", 2.0), set(59, 63, "MaxLength", 0.0)])),
+			("TextureLength twice", order(0.0, 0.0, [not, sets], 0..0, vec![set(29, 31, "TextureLength", 1.35), set(31, 31, "TextureLength", 1.1), set(28, 37, "TextureLength", 0.85)])),
+			("TextureLength while off", order(0.0, 0.0, [keys, not], 0..0, vec![set(24, 24, "Attachment1", 2.0), set(26, 42, "Enabled", 0.0), set(45, 45, "TextureLength", 0.35), set(41, 60, "Enabled", 1.0)])),
+			("TextureLength before a rest", order(0.4, 0.0, [not, sets], 42..50, vec![set(9, 17, "Lifetime", 0.3), set(13, 22, "TextureLength", 0.35), set(49, 52, "MinLength", 0.125)])),
+			("a place", order(0.4, 1.0, [sets, keys], 0..0, vec![set(1, 1, "Lifetime", 0.6), set(33, 39, "End0", 0.3), set(43, 50, "End0", 0.3)])),
+		];
+		// something from long before the first point that MaxLength left, by which nothing is another, and a Lifetime by which nothing goes
+		for (what, value) in [("Enabled", 1.0), ("End0", 0.0), ("Beside", 1.0), ("Lifetime", 1.8)] {
+			let told = vec![set(5, 5, "Lifetime", 1.9), set(20, 40, what, value)];
+			orders.push((what, Order { lifetime: 2.0, ..order(0.0, 1.5, [sets, sets], 0..0, told.clone()) }));
+			orders.push((what, Order { lifetime: 2.0, ..order(0.3, 1.5, [sets, sets], 0..0, told) }));
+		}
+		// a TextureLength in time, and then a switch or a place for the frame before it, while expired points from before and after it are kept
+		for comes in 34..=44 {
+			for (what, value) in [("Enabled", 1.0), ("Enabled", 0.0), ("End0", 0.0), ("End0", 0.3)] {
+				orders.push((what, Order { lifetime: 0.1, ..order(0.0, 0.0, [sets, sets], 0..0, vec![set(30, 30, "TextureLength", 2.0), set(29, comes, what, value)]) }));
+			}
+		}
+		// a place for the frame of a TextureLength, twice, so that the point before the oldest is laid again by the length until then
+		orders.push(("a place twice", Order { lifetime: 0.1, ..order(0.0, 0.0, [sets, sets], 0..0, vec![set(31, 31, "TextureLength", 0.35), set(31, 35, "End1", -0.2), set(31, 39, "End1", -0.2)]) }));
+		// a TextureLength for a Trail that is off, once the point its last one was laid from is let go of
+		for comes in 70..80 {
+			let told = vec![set(1, 1, "Lifetime", 0.6), set(44, 46, "Enabled", 0.0), set(59, comes, "TextureLength", 0.35)];
+			orders.push(("TextureLength of the last point", Order { window: 20, ..order(0.4, 0.0, [keys, keys], 0..0, told) }));
+		}
+		// a TextureLength once the last point of a Trail that is off is its only one, and then something that has it laid again
+		orders.push(("TextureLength of the only point", Order { lifetime: 0.1, ..order(0.1, 0.0, [not, keys], 0..0, vec![set(1, 1, "Lifetime", 0.6), set(3, 3, "Enabled", 0.0), set(18, 18, "TextureLength", 1.6), set(13, 19, "TextureMode", 2.0)]) }));
+		// a TextureLength for the last frame of a rest and then a place for the next one, once the point before the one it rested at has expired
+		for comes in [70, 71] {
+			let told = vec![set(1, 1, "Lifetime", 0.6), set(50, 67, "TextureLength", 0.6), set(51, comes, "End1", 0.425)];
+			orders.push(("TextureLength of a rest", Order { lifetime: 0.1, window: 6, ..order(0.1, 0.0, [not, sets], 33..50, told) }));
+		}
+		// a Static that comes late for its own frame, after points went that its first places go by
+		orders.push(("TextureMode", Order { lifetime: 0.3, ..order(0.0, 0.0, [keys, keys], 0..0, vec![set(20, 20, "TextureMode", 0.0), set(40, 44, "TextureMode", 2.0)]) }));
+		// a tween in time that switches it off, once the points that were laid by another TextureLength are gone
+		orders.push(("a tween in time", Order { lifetime: 0.1, ..order(0.0, 0.0, [keys, keys], 0..0, vec![set(5, 5, "TextureLength", 2.0), set(20, 20, "TextureLength", 0.35), set(30, 30, "Tween", 0.0)]) }));
+		// a point that followed the ends through a rest and comes as the tenth, past its time already, after a first change that comes late
+		orders.push(("the tenth after a rest", Order { lifetime: 0.1, ..order(0.1, 0.0, [not, sets], 28..40, vec![set(15, 16, "MinLength", 0.11)]) }));
+		// a Lifetime that comes late for the rest that such a point followed the ends through: it is none of the ten it lets go of then
+		orders.push(("the eleventh after a rest", Order { lifetime: 2.0, ..order(0.1, 0.0, [not, sets], 10..34, vec![set(20, 36, "Lifetime", 0.1)]) }));
+		// a switch for the frame of another, which was off, after one to the file's
+		orders.push(("switched on where it was off", Order { window: 20, draws: 3, ..order(0.0, 0.0, [sets, keys], 0..0, vec![set(1, 1, "Lifetime", 0.6), set(15, 39, "Initial", 1.0), set(43, 48, "Enabled", 0.0), set(43, 75, "Enabled", 1.0)]) }));
+		// a forced switch, drawn in the frame it comes in, and a plain one later than its frame
+		orders.push(("forced off", order(0.0, 0.0, [not, keys], 0..0, vec![set(1, 1, "Lifetime", 0.6), set(8, 12, "Enabled", 1.0), set(3, 12, "Force", 0.0)])));
+		// the first motion of its ends, or of its part, with the keys of the ten frames before
+		for (ends, carried) in [([keys, keys], false), ([keys, not], false), ([not, not], true)] {
+			orders.push(("the first motion", Order { lifetime: 2.0, carried, starts: Some((20, 30)), ..order(0.0, 0.0, ends, 0..0, vec![]) }));
+		}
+		// the attachment it has already, once more, and later its first Lifetime, by which the scene is resolved anew from what is left of it
+		orders.push(("the same attachment", Order { lifetime: 0.1, ..order(0.0, 0.0, [sets, sets], 0..0, vec![set(39, 39, "Attachment1", 2.0), set(47, 47, "Attachment1", 2.0), set(68, 68, "Lifetime", 0.5)]) }));
+		// a switch that isn't a plain on or off, for a Trail that is off, and that is on again some frames before
+		for (what, from) in [("Initial", 33), ("Force", 20), ("Tween", 33)] {
+			for window in [0, 6, 1000] {
+				let told = vec![set(5, 5, "Lifetime", 1.9), set(30, 30, "Enabled", 0.0), set(from, 41, what, 1.0)];
+				orders.push((what, Order { lifetime: 2.0, window, ..order(0.0, 0.0, [keys, keys], 0..0, told) }));
+			}
+		}
+		let wrong: Vec<_> = orders.iter().filter_map(|(what, order)| Some(format!("{what}: {}", apart_from_in_time(order).0?))).collect();
+		assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n\n"));
+	}
+
+	/// A Trail at rest whose last point is the tenth to expire: Roblox lets go of that one with the others, so none is among the expired once
+	/// it goes on, also where the frame less a Lifetime rounds to when the point was made.
+	#[test]
+	fn a_trail_at_rest_lets_go_of_its_last_point_as_the_tenth() {
+		// (the first point, and one in each of the frames 33 to 41)
+		let along: Vec<_> = (0..=50u32).map(|i| f64::from(i.clamp(32, 41) + u32::from(i == 50)) / 8.0).collect();
+		let order = Order { lifetime: 0.1, min_length: 0.0, max_length: 0.0, ends: [Moves::Not; 2], carried: true, along, window: 0, draws: 1, starts: None, told: Vec::new() };
+		let mut live = Live::new().with_mode(super::Mode::Kept);
+		let expired: Vec<_> = (0..=50).map(|i| order.whole(&mut live, i).3).collect();
+		assert!(expired[46].is_some(), "nine of them are kept");
+		assert_eq!(expired[50], None);
+	}
+
+	/// What comes late, by chance and in any order, for a Trail whose ends are in motion, set, or one of each, and that is given another
+	/// attachment now and then: it is the same as where all of it came in time, with the expired points that Roblox still keeps. So is one whose ends
+	/// begin to move late.
+	#[test]
+	fn any_order_of_what_comes_late_leaves_a_trail_as_in_time() {
+		let runs = 0..240u32;
+		let (mut all, mut ended, mut wrong) = (Went::default(), 0, Vec::new());
+		for run in runs.clone() {
+			let mut seed = run.wrapping_mul(2_654_435_761) + 1;
+			let mut chance = |most: u32| {
+				seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+				(seed >> 16) % most
+			};
+			let kinds = [Moves::Keys, Moves::Sets, Moves::Not];
+			let mut order = Order {
+				lifetime: [0.7, 0.7, 0.3, 0.1][chance(4) as usize],
+				min_length: [0.0, 0.0, 0.1, 0.4][chance(4) as usize],
+				max_length: [0.0, 0.0, 0.0, 1.5][chance(4) as usize],
+				ends: [kinds[chance(3) as usize], kinds[chance(3) as usize]],
+				carried: chance(3) == 0,
+				along: vec![0.0],
+				window: [0, 0, 6, 20][chance(4) as usize],
+				draws: [1, 1, 1, 3][chance(4) as usize],
+				starts: None,
+				told: Vec::new(),
+			};
+			order.carried |= order.ends == [Moves::Not; 2];
+			if chance(8) == 0 {
+				let from = 2 + chance(50);
+				order.starts = Some((from, from + chance(20)));
+				order.ends = order.ends.map(|moves| if moves == Moves::Sets { Moves::Keys } else { moves });
+			}
+			let rests = chance(3) == 0;
+			for _ in 1..80 {
+				let step = if rests && chance(3) > 0 { 0.0 } else { f64::from(1 + chance(4)) / 16.0 };
+				order.along.push(order.along.last().unwrap() + step);
+			}
+			let longest = [9, 9, 9, 40][chance(4) as usize];
+			// (nothing else changes one that begins to move late)
+			let changed = order.starts.is_none();
+			// (nothing changes some of them until something comes late: a Lifetime, or anything once the scene let go of its past)
+			let mut first = 3 + chance(30);
+			match chance(3) {
+				_ if !changed => {}
+				0 => {
+					first = 2;
+					order.told.push(Told { at: 1, comes: 1, what: "Lifetime", value: 0.6 });
+				}
+				1 => order.told.push(Told { at: first, comes: first + 1 + chance(8), what: "Lifetime", value: f64::from(8 + chance(30)) / 64.0 }),
+				_ => first = first.max(order.window + 4),
+			}
+			for _ in 0..if changed { 2 + chance(6) } else { 0 } {
+				let what = ["Lifetime", "Lifetime", "Lifetime", "End0", "End0", "End1", "End1", "Clear", "Clear", "Enabled", "Enabled", "TextureLength", "TextureMode", "MaxLength", "MinLength", "Attachment1", "Beside", "Elsewhere", "Initial"][chance(19) as usize];
+				// (now and then for a frame that something was told for already)
+				let same = order.told.iter().map(|told| told.at).find(|at| *at >= first).filter(|_| chance(6) == 0);
+				let at = same.unwrap_or(first + chance(60 - first));
+				let value = match what {
+					"Lifetime" => f64::from(4 + chance(34)) / 64.0,
+					"Enabled" | "Beside" => f64::from(chance(2)),
+					"TextureMode" => f64::from(chance(3)),
+					"Clear" => 1.0,
+					"TextureLength" => f64::from(1 + chance(6)) / 4.0 + 0.1,
+					"MaxLength" => f64::from(chance(5)),
+					"MinLength" => f64::from(chance(4)) / 8.0,
+					"Attachment1" => f64::from(1 + chance(2)),
+					_ => f64::from(1 + chance(9)) / 8.0 - 0.7,
+				};
+				order.told.push(Told { at, comes: at + if chance(3) == 0 || what == "Attachment1" { 0 } else { 1 + chance(longest) }, what, value });
+			}
+			// (after one of these a scene lets go of no more, so it comes near the end)
+			if changed && chance(4) == 0 {
+				let comes = order.told.iter().map(|told| told.comes).max().unwrap_or(first).min(70) + chance(9);
+				let at = comes.saturating_sub(if chance(3) == 0 { 0 } else { 1 + chance(longest) }).max(first);
+				order.told.push(Told { at, comes, what: ["Force", "Tween"][chance(2) as usize], value: f64::from(chance(2)) });
+			}
+			// (of two for one frame the one that comes last counts)
+			order.told.sort_by_key(|told| told.comes);
+			let (how, went) = apart_from_in_time(&order);
+			for (all, went) in [(&mut all.frames, went.frames), (&mut all.boxes, went.boxes), (&mut all.fewer, went.fewer), (&mut all.more, went.more), (&mut all.box_apart, went.box_apart), (&mut all.length_apart, went.length_apart), (&mut all.texture_apart, went.texture_apart), (&mut all.began, went.began), (&mut all.started, went.started), (&mut ended, usize::from(went.ended))] {
+				*all += went;
+			}
+			if how.is_some() {
+				// (without what it doesn't need to go wrong, which can be for another reason then)
+				let told = format!("{:?}", order.told);
+				let mut index = 0;
+				while index < order.told.len() {
+					let mut fewer = order.clone();
+					fewer.told.remove(index);
+					if apart_from_in_time(&fewer).0.is_some() { order = fewer } else { index += 1 }
+				}
+				let how = apart_from_in_time(&order).0.unwrap();
+				wrong.push((order.told.len(), format!("run {run}, Lifetime {}, {:?}, MinLength {}, MaxLength {}, carried {}, rests {rests}, window {}, one frame in {}, starts {:?}, told {:?}\nof {told}\n{how}", order.lifetime, order.ends, order.min_length, order.max_length, order.carried, order.window, order.draws, order.starts, order.told)));
+			}
+		}
+		wrong.sort_by_key(|wrong| wrong.0);
+		assert!(wrong.is_empty(), "{} of the orders {runs:?} wrong, {all:?}:\n{}", wrong.len(), wrong[0].1);
+		assert!(all.frames > runs.len() * 50 && all.boxes > runs.len() * 10 && ended <= runs.len() / 50, "{ended} ended early, {all:?}");
+		assert!(all.began + all.fewer + all.box_apart <= all.frames / 14 && all.more <= all.frames / 1000 && all.length_apart <= all.frames / 50 && all.texture_apart <= all.frames / 50 && all.started > runs.len(), "{all:?}");
+	}
+
+	/// The first Lifetimes of a long Trail that come late, many at once and each longer than the last, so that none cuts a point, go through
+	/// the most points there can be after a change, not through all that were out.
+	#[test]
+	fn the_first_lifetimes_that_come_late_go_through_the_most_points_there_can_be() {
+		use crate::scene::trails::MOST_POINTS;
+		let frames = 12_000u32;
+		let file = ribbon(20.0, 0.0, 0);
+		let mut live = Live::new().with_mode(super::Mode::Kept);
+		let time = |i: u32| f64::from(i) / 1200.0;
+		let mut take = ribbon_take(0, 0.0, &[]);
+		let end = |target: &serde_json::Value, y: f64| serde_json::json!({"target": target, "keys": (0..frames).map(|i| serde_json::json!({"at": time(i), "cframe": [f64::from(i) * 0.01, y, 0]})).collect::<Vec<_>>()});
+		take["motion"] = serde_json::json!([end(&take["motion"][0]["target"], 1.0), end(&take["motion"][1]["target"], -1.0)]);
+		take["frames"] = (0..frames).map(time).collect::<Vec<_>>().into();
+		push_ribbon(&mut live, &file, &take);
+		assert_eq!(live.frame().unwrap().trails[0].points.len(), frames as usize);
+		live.forget_before_all(live.time());
+		let changes = 20u32;
+		let actions: Vec<_> = (0..changes).map(|change| serde_json::json!({"at": time(frames - 100 + change), "target": "World.Holder.Ribbon", "set": {"Lifetime": 17.0 + 0.1 * f64::from(change)}})).collect();
+		let mut take = ribbon_take(1, 0.0, &[]);
+		(take["frames"], take["motion"], take["actions"]) = (serde_json::json!([time(frames)]), serde_json::json!([]), actions.into());
+		let visited = |live: &Live| live.kept.as_ref().unwrap().0.resolved().trail_points_visited.load(std::sync::atomic::Ordering::Relaxed);
+		let before = visited(&live);
+		push_ribbon(&mut live, &file, &take);
+		let left = live.frame().unwrap().trails[0].points.len();
+		assert!(live.kept.as_ref().unwrap().0.resolved().forgot() && left <= MOST_POINTS + 1, "{left} points left");
+		let (visited, gone) = (visited(&live) - before, frames as usize - MOST_POINTS);
+		assert!(visited > changes as usize * (MOST_POINTS - 200) && visited <= gone + (changes as usize + 3) * (MOST_POINTS + 10), "{visited} points and changes for {changes} that came late");
+	}
+
+	/// A resting Trail whose Lifetime changes in each frame, and comes a frame late each time, goes through a few of the changes a frame,
+	/// however many there were.
+	#[test]
+	fn a_lifetime_that_comes_late_each_frame_goes_through_few_of_those_before() {
+		// 19 and 20 s by turns, and shorter each time, where each change cuts the point again and stands for all before it
+		// (what a frame is told at first, and what in the next one). The last cuts the point in each frame until that is taken back: then all the
+		// changes before count again
+		type Lifetime = fn(u32) -> f64;
+		let kinds: [[Lifetime; 2]; 3] = [
+			[|frame| 20.0 - f64::from(frame % 2), |frame| 19.999 - f64::from(frame % 2)],
+			[|frame| 20.0 - 0.02 * f64::from(frame), |frame| 19.999 - 0.02 * f64::from(frame)],
+			[|_| 0.125, |frame| 20.0 - f64::from(frame % 2)],
+		];
+		for (kind, [first, then]) in kinds.into_iter().enumerate() {
+			let file = ribbon(20.0, 0.0, 2);
+			let mut live = Live::new().with_mode(super::Mode::Kept);
+			let mut visited = Vec::new();
+			for i in 0..900 {
+				// (the frame before had another one until then)
+				let sets = if i > 1 { vec![(i - 1, "Lifetime", then(i - 1)), (i, "Lifetime", first(i))] } else { Vec::new() };
+				push_ribbon(&mut live, &file, &ribbon_take(i, 0.0, &sets));
+				live.frame().unwrap();
+				visited.push(live.kept.as_ref().unwrap().0.resolved().trail_points_visited.load(std::sync::atomic::Ordering::Relaxed));
+				if i == 20 {
+					live.forget_before_all(0.1);
+					assert!(live.kept.as_ref().unwrap().0.resolved().forgot());
+				}
+			}
+			let most = |frames: std::ops::Range<usize>| visited[frames].windows(2).map(|pair| pair[1] - pair[0]).max().unwrap();
+			// (the last has to find the change its point goes by again: in a few more steps the more changes there are, not in one for each)
+			let few = if kind == 2 { 40 } else { 12 };
+			assert!(most(30..100) > 0 && most(30..100) <= few && most(800..900) <= few, "kind {kind}: {} points and changes a frame at first, {} later", most(30..100), most(800..900));
+		}
+	}
+
+	/// The same where each take sets the Lifetime of the frame before alone, so no frame finds another one than the last had: a Trail keeps
+	/// the changes of the longest time a point lives, 20 seconds, and no more however long it goes on.
+	#[test]
+	fn a_lifetime_that_only_comes_late_leaves_no_more_changes_than_a_point_can_live_through() {
+		for (what, off) in [("Lifetime", false), ("TextureLength", false), ("TextureLength", true)] {
+			let file = ribbon(2.0, 0.0, 2);
+			let mut live = Live::new().with_mode(super::Mode::Kept);
+			let (mut kept, mut visited) = (Vec::new(), Vec::new());
+			for i in 0..1500 {
+				let mut sets = if i > 1 { vec![(i - 1, what, f64::from(2 + i % 2))] } else { Vec::new() };
+				sets.extend((off && i == 1).then_some((1, "Enabled", 0.0)));
+				push_ribbon(&mut live, &file, &ribbon_take(i, 0.0, &sets));
+				live.frame().unwrap();
+				let resolved = live.kept.as_ref().unwrap().0.resolved();
+				kept.push(resolved.trail_changes_kept.load(std::sync::atomic::Ordering::Relaxed));
+				visited.push(resolved.trail_points_visited.load(std::sync::atomic::Ordering::Relaxed));
+				if i == 20 {
+					live.forget_before_all(0.1);
+					assert!(live.kept.as_ref().unwrap().0.resolved().forgot());
+				}
+			}
+			let most = |frames: std::ops::Range<usize>| visited[frames].windows(2).map(|pair| pair[1] - pair[0]).max().unwrap();
+			assert!(most(30..100) > 0 && most(30..100) <= 12 && most(1400..1500) <= 12, "{what}, off {off}: {} points and changes a frame at first, {} later", most(30..100), most(1400..1500));
+			assert!(kept[600] > 500 && kept[1250..].iter().all(|&changes| changes <= 1201), "{what}, off {off}: {} changes kept after 10 seconds, {} after 25", kept[600], kept[1499]);
 		}
 	}
 

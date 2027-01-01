@@ -801,7 +801,7 @@ impl Live {
 		resolved.for_live(*history_fast);
 		let resolved_at = started.elapsed();
 		if let Some(kept) = scans.take() {
-			resolved.resume(kept, playback);
+			resolved.resume(kept, document, playback);
 		}
 		// (made on the file's state, before the moment's: video.rs Builder::scene_checked)
 		let touched = resolved.touched();

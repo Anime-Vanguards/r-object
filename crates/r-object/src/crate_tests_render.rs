@@ -226,6 +226,8 @@ pub mod render {
     #[cfg(test)]
     mod recorded_trail_length_tests;
     #[cfg(test)]
+    mod recorded_trail_life_tests;
+    #[cfg(test)]
     mod recorded_trail_piece_tests;
     #[cfg(test)]
     mod recorded_trail_turn_tests;

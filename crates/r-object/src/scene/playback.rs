@@ -91,11 +91,8 @@ fn emission_step(step: f32, wall: f32) -> (f64, f64) {
 /// from 955 studs on Studio's trails spaced their points ten times MinLength (trail-lod).
 const TRAIL_LOD_FLOOR: f32 = 0.1;
 
-/// How many of a trail's points have to be past its Lifetime before Roblox lets go of them, all at once (client 0.751: 64 trails of
-/// Lifetime 0.28 swung round the view at 60 frames a second kept 17 to 26 points in the box they leave the view by, for 17 drawn;
-/// notes/cost.md "Effects").
 #[doc(hidden)]
-pub const TRAIL_HELD: usize = 10;
+pub use super::trails::TRAIL_HELD;
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -3302,6 +3299,8 @@ pub struct Resolved<'a> {
 	pub trail_frames_scanned: std::sync::atomic::AtomicUsize,
 	#[doc(hidden)]
 	pub trail_points_visited: std::sync::atomic::AtomicUsize,
+	#[doc(hidden)]
+	pub trail_changes_kept: std::sync::atomic::AtomicUsize,
 	/// (made from the playback; it reads nothing of it after: [`Settings`])
 	_playback: std::marker::PhantomData<&'a Playback>,
 	/// What it says of values it left out ([`StateEvents`])
@@ -3878,6 +3877,14 @@ impl TrailAnchor {
 		}
 	}
 
+	/// Which of the tracks it goes by.
+	fn track(&self) -> Option<usize> {
+		match *self {
+			Self::Tracked { track, .. } | Self::Dynamic { track, .. } => Some(track),
+			Self::Static { .. } => None,
+		}
+	}
+
 	/// Like [`TrailAnchor::sample`], using a monotonic track key cursor across sorted `t`.
 	fn sample_cursor(&self, tracks: &[Track], t: f32, cursor: &mut usize) -> Affine3A {
 		match *self {
@@ -3910,15 +3917,63 @@ impl TrailScan {
 		matches!((self.end0, self.end1), (TrailEnd::Written, _) | (_, TrailEnd::Written))
 	}
 
-	/// Not where a live scene's take wrote a place at a frame it was scanned through already (from `placed_from` on): its
-	/// points there stand elsewhere now.
-	fn goes_on(&self, placed_from: f32) -> bool {
-		!self.written() || placed_from > self.previous + 1e-6
+	/// A live scene's take wrote a place, from `placed_from` on: at a frame it was scanned through already, its points there can stand
+	/// elsewhere now.
+	fn place(&mut self, placed_from: f32) {
+		if placed_from <= self.previous + 1e-6 {
+			self.moved = self.moved.min(placed_from);
+		}
 	}
 
-	/// Whether a change that came late, for the frame at `at`, is one of a texture it laid.
-	fn revised(&self, at: Option<&f32>) -> bool {
-		self.lay.is_some() && at.is_some_and(|&at| at <= self.time + 1e-6)
+	/// Whether it goes on where the trail was last given its attachments at `from`. (Earlier than it knows: that is forgotten.)
+	fn begins(&self, from: f32) -> bool {
+		from <= self.from + 1e-6
+	}
+
+	/// When the oldest point came that its past is kept for ([`Resolved::trail_needs`]), if any: the oldest that is there, or while nothing
+	/// changes the trail and its ends are in motion, the oldest that has time left.
+	fn needs(&self) -> Option<f32> {
+		let first = if let Some(lay) = &self.lay {
+			lay.ends(&self.points).into_iter().flatten().next().or(self.points.first())
+		} else if self.written() {
+			self.points.first()
+		} else {
+			let over = |point: &TrailPoint| self.time - point.time > self.by.lifetime;
+			self.points.get(self.points.partition_point(over)).or(self.pending.as_ref().filter(|point| !over(point)))
+		};
+		first.map(|point| point.time)
+	}
+
+	/// Whether it is what the trail goes on from at `time`, with these attachments, in a scene that forgot when it was given them.
+	fn has(&self, trail: &super::trails::Trail, time: f32) -> bool {
+		self.from <= time + 1e-6 && self.attachment0 == trail.attachment0 && self.attachment1 == trail.attachment1
+	}
+
+	/// Whether its points stand where they did.
+	fn stands(&self) -> bool {
+		!self.written() || self.moved == f32::INFINITY
+	}
+
+	/// Something came late, a Lifetime and the rest for the frames `at` ([`Late`]). Whether the scan is kept: not where it laid a texture by one
+	/// of them, unless the scene let go of its past (`forgot`) and it can't be made anew. Then it goes back to them.
+	fn revise(&mut self, at: Option<&Late>, forgot: bool) -> bool {
+		let Some(at) = at.map(|at| at.map(|at| if at <= self.time + 1e-6 { at } else { f32::INFINITY })).filter(|at| *at != [f32::INFINITY; 2]) else { return true };
+		self.late = std::array::from_fn(|which| self.late[which].min(at[which]));
+		forgot || self.lay.is_none()
+	}
+
+	/// Whether an end goes by the motion of something that it didn't go by: the first keys of that can be for frames it was scanned through already,
+	/// and hold for all those before them.
+	fn starts_moving(&self, end0: &TrailEnd, end1: &TrailEnd) -> bool {
+		[(&self.end0, end0), (&self.end1, end1)].into_iter().any(|ends| match ends {
+			(TrailEnd::Anchored(was), TrailEnd::Anchored(now)) => now.track().is_some_and(|track| was.track() != Some(track)),
+			_ => false,
+		})
+	}
+
+	/// Whether a scene that let go of its past goes back to an earlier frame of it, or on with other ends.
+	fn turns(&self, end0: &TrailEnd, end1: &TrailEnd) -> bool {
+		self.late != [f32::INFINITY; 2] || !self.stands() || !self.end0.same(end0) || !self.end1.same(end1)
 	}
 }
 
@@ -3949,6 +4004,10 @@ pub struct TrailScan {
 	index: usize,
 	attachment0: Ref,
 	attachment1: Ref,
+	/// The frame that gave it these attachments, before which it has nothing (none: the file did)
+	from: f32,
+	/// From when on its past is kept: at no moment drawn since did it need less ([`TrailScan::needs`])
+	known: f32,
 	end0: TrailEnd,
 	end1: TrailEnd,
 	min_length: f32,
@@ -3964,7 +4023,7 @@ pub struct TrailScan {
 	/// The shortest Lifetime points were let go for (infinite: none were)
 	#[doc(hidden)]
 	pub cut_for: f32,
-	/// The time of the oldest point Roblox still keeps
+	/// The time of the oldest point Roblox still keeps, without a `lay`
 	#[doc(hidden)]
 	pub held_from: f32,
 	/// The texture on `points` and `pending` where the playback changes what it lies by ([`Resolved::laying`]): `points` lost what
@@ -3976,6 +4035,34 @@ pub struct TrailScan {
 	by: Laying,
 	/// How many channels the playback had: with none more it still changes nothing of a trail it changed nothing of
 	channels: usize,
+	/// The first frames that something of the trail's own came late for since
+	late: Late,
+	/// The first frame that a place came late for since: from there on it is read again, if one of its ends is written
+	moved: f32,
+}
+
+/// The first frames that a Lifetime and that anything else of a trail came late for (infinite: none did). The points go by the one
+/// ([`Lay::late`]) and are read again from the other on.
+type Late = [f32; 2];
+
+/// Whether something told to be `on` from `at` on makes another of its switches, in time order: not where it was so before, and nothing else told
+/// at that frame has it otherwise.
+fn switches_over(enabled: &[(f32, bool)], (at, on): (f32, bool)) -> bool {
+	let first = enabled.partition_point(|&(time, _)| time < at - 1e-6);
+	let end = enabled.partition_point(|&(time, _)| time <= at + 1e-6);
+	enabled[..first].last().is_none_or(|&(_, was)| was != on) || enabled[first..end].iter().any(|&(_, told)| told != on)
+}
+
+/// What an instance named by actions was told that changes a trail ([`Resolved::told_trails`]): from when on, and how it was switched.
+struct Told {
+	from: Late,
+	switches: Vec<(f32, bool)>,
+}
+
+impl Default for Told {
+	fn default() -> Self {
+		Self { from: [f32::INFINITY; 2], switches: Vec::new() }
+	}
 }
 
 /// What a Trail's texture lies by, and what lets go of its points for good ([`Resolved::laying`]).
@@ -4893,6 +4980,7 @@ impl Playback {
 			trail_full_scans: Default::default(),
 			trail_frames_scanned: Default::default(),
 			trail_points_visited: Default::default(),
+			trail_changes_kept: Default::default(),
 			_playback: std::marker::PhantomData,
 			unread,
 		})
@@ -4961,6 +5049,8 @@ pub struct Scans {
 	/// What stays of each live emitter's births ([`live_emitters::Drawn`])
 	births: std::collections::HashMap<(Ref, u64), live_emitters::Drawn>,
 	trails: std::collections::HashMap<Ref, TrailScan>,
+	/// How each of those trails was switched, in time order
+	switches: std::collections::HashMap<Ref, Vec<(f32, bool)>>,
 	/// How many of the playback's actions and tweens they were made with
 	actions: usize,
 	tweens: usize,
@@ -4981,9 +5071,16 @@ impl Resolved<'_> {
 			births = live.births.into_inner();
 			live.emitters.into_inner().into_scans(&mut scans, &mut births, &mut trails);
 		}
+		let switched = |trail: &Ref| {
+			let mut enabled = self.out_of_world.get(trail).map(|(raw, _)| raw).or_else(|| self.timelines.get(trail))?.enabled.clone();
+			// (one that failed to grow can have later ones behind them)
+			enabled.sort_by(|a, b| a.0.total_cmp(&b.0));
+			Some((*trail, enabled))
+		};
+		let switches = trails.keys().filter_map(switched).collect();
 		let tweens = self.playback.tweens;
 		let rates = self.channels.into_iter().filter(|channel| channel.property == "Rate").map(|channel| (channel.referent, channel)).collect();
-		Scans { tweens, grid: self.frames, scans, births, trails, actions, beam_prefixes: self.beam_prefixes, rate_prefixes: self.rate_prefixes, rates }
+		Scans { tweens, grid: self.frames, scans, births, trails, switches, actions, beam_prefixes: self.beam_prefixes, rate_prefixes: self.rate_prefixes, rates }
 	}
 
 	/// Marks this as a live scene's, whether it keeps its history from frame to frame or works it out anew at each
@@ -4996,7 +5093,7 @@ impl Resolved<'_> {
 	/// Takes up what an earlier moment's history kept, when this one's frames begin with the frames it covered (as
 	/// [`Resolved::at`] keeps a resolution's scans while its grid only grows).
 	#[doc(hidden)]
-	pub fn resume(&mut self, kept: Scans, playback: &Playback) {
+	pub fn resume(&mut self, kept: Scans, document: &Document, playback: &Playback) {
 		// Matching frame times alone cannot validate a beam's speed, switches or offsets. Only the
 		// forgotten prefix is immutable, even when a failed grow already appended more frames.
 		let common = kept.grid.iter().zip(&self.frames).take_while(|(a, b)| a.to_bits() == b.to_bits()).count();
@@ -5029,7 +5126,8 @@ impl Resolved<'_> {
 			*live.births.get_mut() = kept.births;
 		}
 		// (a place written since, late for a frame scanned already: such a trail is scanned again from the first frame, so
-		// where its older sets are forgotten the length behind it, `dropped`, counts from the oldest set left)
+		// where its older sets are forgotten the length behind it, `dropped`, counts from the oldest set left. One whose past is gone and
+		// that keeps a `lay` goes back to that frame only)
 		let (actions, tweens) = (&playback.actions[kept.actions.min(playback.actions.len())..], &playback.tweens[kept.tweens.min(playback.tweens.len())..]);
 		let since = |acts: fn(&Action) -> bool, changes: fn(&str) -> bool| {
 			let sets = actions.iter().filter(|action| acts(action))
@@ -5041,13 +5139,81 @@ impl Resolved<'_> {
 			sets.chain(tweens).fold(f32::INFINITY, f32::min)
 		};
 		let placed_from = since(live::places, live::changes_place);
-		// (nor where a changed trail's texture lies, unless its past is gone: then the change counts from the next frame on)
-		let laid_from = since(|action| action.enabled.is_some() || action.clear || action.parent.is_some() || action.set.keys().any(|name| lays(name)), lays);
+		// (nor where a changed trail's texture lies, unless its past is gone: then it goes back to that frame)
+		let told = self.told_trails(document, actions, tweens);
 		let forgot = self.forgot();
-		self.trails.get_mut().retain(|_, scan| {
+		let mut trails = std::mem::take(self.trails.get_mut());
+		trails.retain(|&trail, scan| {
 			scan.channels = usize::MAX;
-			scan.goes_on(placed_from) && (scan.lay.is_none() || forgot || laid_from > scan.previous + 1e-6)
+			scan.place(placed_from);
+			let laid_from = if told.is_empty() { [f32::INFINITY; 2] } else { self.told_from(document, trail, &told, kept.switches.get(&trail)) };
+			let late = laid_from.map(|at| if at <= scan.previous + 1e-6 { at } else { f32::INFINITY });
+			scan.revise(Some(&late), forgot) && (forgot || scan.stands())
 		});
+		*self.trails.get_mut() = trails;
+	}
+
+	/// What `actions` and `tweens` say that changes a trail they name, or that is under what they name: from which frames on, by the instance named.
+	fn told_trails(&self, document: &Document, actions: &[Action], tweens: &[Tween]) -> std::collections::HashMap<Ref, Told> {
+		let mut told: std::collections::HashMap<Ref, Told> = Default::default();
+		if self.trails.lock().is_empty() {
+			return told;
+		}
+		let paths = Paths::new(document);
+		let mut say = |target: &str, from: Late, switch: Option<(f32, bool)>| {
+			// (a path that names nothing has no resolution)
+			for named in paths.get(target).unwrap_or_default() {
+				let told = told.entry(named).or_default();
+				told.from = std::array::from_fn(|which| told.from[which].min(from[which]));
+				told.switches.extend(switch);
+			}
+		};
+		let laid = |name: &str, at: f32| match name {
+			"Lifetime" => [at, f32::INFINITY],
+			name if lays(name) => [f32::INFINITY, at],
+			_ => [f32::INFINITY; 2],
+		};
+		for action in actions {
+			// (an action that clears as well does so in the frame before the rest of it, or in the same)
+			let at = if action.clear { cleared_at(&self.grid, action.at) } else { quantize(&self.grid, action.at) };
+			// (what isn't simply on or off, or wins over other switches, may change any frame from there on: only a resolution tells)
+			let (enabled, set) = (action.enabled, action.set.get("Enabled"));
+			let switch = enabled.or_else(|| set.and_then(|value| value.as_bool())).filter(|&on| !action.force && set.is_none_or(|value| value.as_bool() == Some(on)));
+			let whole = if action.clear || action.parent.is_some() || switch.is_none() && (enabled.is_some() || set.is_some()) { at } else { f32::INFINITY };
+			let from = action.set.keys().filter(|name| *name != "Enabled").map(|name| laid(name, at)).fold([f32::INFINITY, whole], |from, late| std::array::from_fn(|which| from[which].min(late[which])));
+			if switch.is_some() || from != [f32::INFINITY; 2] {
+				say(&action.target, from, switch.map(|on| (at, on)));
+			}
+		}
+		for tween in tweens {
+			// (keys give the value before the first of them too)
+			let from = laid(&tween.property, if tween.keys.is_empty() { quantize(&self.grid, tween.at) } else { f32::NEG_INFINITY });
+			if from != [f32::INFINITY; 2] {
+				say(&tween.target, from, None);
+			}
+		}
+		told
+	}
+
+	/// From when on a `trail` is another by what was `told` of it and of all that has held it: not where it was `switched` so before (none: as the
+	/// file has it).
+	fn told_from(&self, document: &Document, trail: Ref, told: &std::collections::HashMap<Ref, Told>, switched: Option<&Vec<(f32, bool)>>) -> Late {
+		let file = [(f32::NEG_INFINITY, document.dom.get_by_ref(trail).is_none_or(|instance| props::bool(instance, "Enabled", true)))];
+		let was = switched.filter(|switched| !switched.is_empty()).map_or(&file[..], Vec::as_slice);
+		let mut late = [f32::INFINITY; 2];
+		let (mut open, mut seen) = (vec![trail], std::collections::HashSet::new());
+		while let Some(at) = open.pop() {
+			if at.is_none() || !seen.insert(at) {
+				continue;
+			}
+			if let Some(told) = told.get(&at) {
+				let over = told.switches.iter().filter(|&&switch| switches_over(was, switch)).map(|&(from, _)| from);
+				late = [late[0].min(told.from[0]), over.fold(late[1].min(told.from[1]), f32::min)];
+			}
+			open.extend(document.dom.get_by_ref(at).map(|instance| instance.parent()));
+			open.extend(self.parent_by_ref.get(&at).into_iter().flat_map(|&index| self.parents[index].1.iter().map(|&(_, parent)| parent)));
+		}
+		late
 	}
 }
 
@@ -6782,13 +6948,14 @@ impl Resolved<'_> {
 		})
 	}
 
-	/// What a trail's texture lies by at a frame, and whether any of it changed by then; none where the playback changes nothing of it.
-	fn laying(&self, trail: Ref, now: Laying) -> Option<impl Fn(f32) -> (Laying, bool)> {
+	/// What a trail's texture lies by at a frame, or by the file (at no finite time); none where the playback changes nothing of it, unless
+	/// it is asked for `anyway`.
+	fn laying(&self, trail: Ref, now: Laying, anyway: bool) -> Option<impl Fn(f32) -> Laying> {
 		let channels = LAID_BY.map(|name| self.channel(trail, name));
-		channels.iter().any(Option::is_some).then_some(move |frame: f32| {
-			let set = channels.map(|channel| channel?.at_f32(frame));
+		(anyway || channels.iter().any(Option::is_some)).then_some(move |frame: f32| {
+			let set = channels.map(|channel| channel.filter(|_| frame.is_finite())?.at_f32(frame));
 			let before = |channel: &Channel| channel.initial.as_ref().map(|value| value.as_f64().map_or(f32::NAN, |value| value as f32));
-			(now.with(std::array::from_fn(|index| set[index].or_else(|| before(channels[index]?)))), set.iter().any(Option::is_some))
+			now.with(std::array::from_fn(|index| set[index].or_else(|| before(channels[index]?))))
 		})
 	}
 
@@ -6847,15 +7014,107 @@ impl Resolved<'_> {
 			eye.map_or(min_length, |eye| min_length / crate::render::distance_lod(eye.distance(middle(point))).max(TRAIL_LOD_FLOOR))
 		};
 		let lifetime = trail.lifetime.max(0.0);
-		// Even when both ends match the last draw, one may have changed and changed back between draws.
+		let kept = kept.filter(|scan| !scan.starts_moving(&end0, &end1));
+		// Even when both ends match the last draw, one may have changed and changed back between draws. (What is forgotten of that the scan knows: a
+		// repeated set can be all that is left of it, and is no other attachment.)
 		let from = self.reattached(trail.referent, time);
+		let from = kept.as_ref().filter(|scan| self.forgot() && from <= scan.time + 1e-6 && scan.has(trail, time)).map_or(from, |scan| scan.from);
 		let today = Laying::of(trail);
-		let plain = kept.as_ref().is_some_and(|scan| scan.lay.is_none() && scan.channels == self.channels.len());
-		let laying = if plain { None } else { self.laying(trail.referent, today) };
+		// (a `lay` is what a scene that let go of its past goes back by, whatever came late, or goes on by where a trail is given its first
+		// place: none of it can be read anew there)
+		let again = kept.as_ref().is_some_and(|scan| scan.lay.is_some() || self.forgot() && scan.turns(&end0, &end1));
+		let plain = !again && kept.as_ref().is_some_and(|scan| scan.channels == self.channels.len());
+		let laying = if plain { None } else { self.laying(trail.referent, today, again) };
+		// What is left of the past doesn't tell what of the expired is gone, nor what else was as a Lifetime came late: the scan does. So it
+		// goes on in any case, from before the first frame that something but a Lifetime came late for.
+		let mut kept = kept;
+		let same = |scan: &TrailScan| self.forgot() && scan.begins(from) && scan.attachment0 == trail.attachment0 && scan.attachment1 == trail.attachment1;
+		if let Some((scan, laying)) = kept.as_mut().filter(|scan| same(scan)).zip(laying.as_ref()) {
+			// (`found` counts points of a scan without a `lay`: from the first change on its points go without it)
+			let written = scan.written();
+			let lay = scan.lay.get_or_insert_with(|| {
+				let (count, following) = scan.found;
+				let found: Vec<_> = scan.points[..count.min(scan.points.len())].iter().copied().chain(following).collect();
+				Lay::from(scan.by, &found, scan.previous, scan.held_from)
+			});
+			let before = |at: f32| self.frames.partition_point(|&frame| frame < at - 1e-6);
+			// (what is left of the recording begins with the oldest point it knows, or as long ago as any lives)
+			let longest = before(scan.time - super::trails::LONGEST_LIFE);
+			let moved = if written || !scan.end0.same(&end0) || !scan.end1.same(&end1) { scan.moved } else { f32::INFINITY };
+			// (before the frame that gave it its attachments it has nothing)
+			let begun = before(scan.from);
+			let mut index = before(moved.min(scan.late[1])).min(scan.index).max(if longest > 0 { longest + 1 } else { 0 }).max(begun);
+			// (nor does anything bring back a point that was let go of, and no more of the past is there than was needed, so none for a trail
+			// without points: [`Resolved::trail_needs`])
+			let [gone, next] = lay.ends(&scan.points);
+			let (gone, next) = (gone.map(|point| point.time), next.or(scan.pending.as_ref()).map(|point| point.time));
+			index = index.max(gone.map(|gone| before(gone) + 1).or(next.map(before)).unwrap_or(scan.index)).max(before(scan.known)).min(scan.index);
+			// one that followed its attachments a while: until when isn't known without the one before it, but for the frame that made the next
+			let mut left = false;
+			if let Some(next) = next.filter(|_| gone.is_some() && !lay.knows_step(&scan.points)) {
+				left = self.frames.get(index - 1).is_some_and(|&frame| frame < next - 1e-6 && min_at(frame) > 0.0);
+				index = if left { before(next) } else { index };
+			}
+			if index < scan.index {
+				// (none where it begins: then it has what it had before, or what the file gives it)
+				let frame = index.checked_sub(1).filter(|&last| last >= begun).map(|last| self.frames[last]);
+				let by = laying(index.checked_sub(1).map_or(f32::NEG_INFINITY, |last| self.frames[last]));
+				let at = frame.filter(|&frame| timeline.enabled_at(frame)).and_then(&sample);
+				let following = at.filter(|at| min_at(at.time) > 0.0);
+				let start = self.frames.get(index).copied().unwrap_or(f32::INFINITY);
+				scan.points.extend(scan.pending.take());
+				lay.back_to(&mut scan.points, &mut scan.dropped, start, scan.previous, following.as_ref(), by);
+				if frame.is_none() {
+					lay.begin(by);
+				}
+				if scan.points.is_empty() && at.is_none() {
+					scan.dropped = 0.0;
+				}
+				(scan.index, scan.previous) = (index, frame.unwrap_or(f32::NEG_INFINITY));
+				scan.fresh = at.is_none();
+				// (it stayed where it was in the frame before the next came, whose place may be another now)
+				if let (true, Some(at), [last]) = (left, following, &mut scan.points[..]) {
+					(last.position0, last.position1) = (at.position0, at.position1);
+				}
+				// whether the newest point still followed the attachments then
+				// (MaxLength can have cut the one before it: it did if it went on from there)
+				if let (Some(at), [before @ .., was]) = (following, &scan.points[..])
+					&& let newest = (TrailPoint { position0: at.position0, position1: at.position1, ..*was })
+					&& !newest.starts_strip
+					&& (was.way(&newest) > 1e-4 || before.last().is_some_and(|last| last.way(&newest) < spacing(&newest, at.time)))
+				{
+					scan.points.pop();
+					scan.pending = Some(newest);
+					lay.released = lay.released.min(scan.points.len());
+					lay.laid.step(&scan.points, Some(&newest), laying(at.time).texture_length);
+				}
+			}
+			// What came late for a frame before those that are read again: nothing from before the last Clear is there, and the Lifetimes count
+			// from their frame on.
+			if scan.late[1] <= scan.previous + 1e-6
+				&& let Some(cleared) = timeline.last_clear(scan.previous)
+			{
+				lay.clear_before(&mut scan.points, &mut scan.dropped, cleared);
+				scan.pending.take_if(|point| point.time < cleared - 1e-6);
+			}
+			if scan.late[0] <= scan.previous + 1e-6 {
+				// (also for a frame before what is left of the recording: the Lifetimes since the oldest point are there still. No point goes by
+				// one from longer ago than any lives.)
+				// (one from before the trail was given its attachments changed none of its frames: it is what it began with)
+				let late = before(scan.late[0]);
+				let follows = |frame| timeline.enabled_at(frame) && min_at(frame) > 0.0 && sample(frame).is_some();
+				let began = begun.checked_sub(1).filter(|_| late < begun).map(|last| laying(self.frames[last]).lifetime);
+				let late = late.max(begun).max(longest).min(scan.index);
+				lay.late(&mut scan.points, scan.pending, &mut scan.dropped, &self.frames[late..scan.index], began, (|frame| laying(frame).lifetime, follows));
+			}
+			(scan.time, scan.end0, scan.end1, scan.min_length, scan.moved) = (scan.time.min(time), end0, end1, trail.min_length, f32::INFINITY);
+		}
+		let mut known = f32::NEG_INFINITY;
 		let (mut points, mut previous, mut fresh, mut pending, first, mut dropped_before, mut cut_for, mut held_from, mut found, mut lay) = match kept {
 			Some(scan)
 				if scan.time <= time
-					&& from <= scan.time + 1e-6
+					&& scan.stands()
+					&& scan.begins(from)
 					&& scan.index <= self.frames.len()
 					&& scan.attachment0 == trail.attachment0
 					&& scan.attachment1 == trail.attachment1
@@ -6864,29 +7123,31 @@ impl Resolved<'_> {
 					&& scan.end1.same(&end1)
 					// (the points it let go of are expired under this Lifetime too; the first change wants what each frame before it
 					// cut, which can't be told once a live scene let go of its past)
-					&& if laying.is_some() { scan.lay.is_some() || self.forgot() } else { scan.lay.is_none() && lifetime <= scan.cut_for } =>
+					&& if laying.is_some() { scan.lay.is_some() } else { scan.lay.is_none() && lifetime <= scan.cut_for } =>
 			{
-				let (count, following) = scan.found;
-				// (`found` counts points of a scan without a `lay`: from the first change on its points go without it)
-				let begin = || Lay::from(scan.by, &scan.points[..count.min(scan.points.len())].iter().copied().chain(following).collect::<Vec<_>>(), scan.previous);
-				let lay = laying.is_some().then(|| scan.lay.unwrap_or_else(begin));
-				(scan.points, scan.previous, scan.fresh, scan.pending, scan.index, scan.dropped, scan.cut_for, scan.held_from, scan.found, lay)
+				known = scan.known;
+				(scan.points, scan.previous, scan.fresh, scan.pending, scan.index, scan.dropped, scan.cut_for, scan.held_from, scan.found, scan.lay)
 			}
-			_ => (Vec::new(), f32::NEG_INFINITY, true, None, self.frames.partition_point(|&frame| frame < from - 1e-6), 0.0f32, f32::INFINITY, f32::NEG_INFINITY, (0, None), laying.is_some().then(Lay::default)),
+			_ => {
+				let first = self.frames.partition_point(|&frame| frame < from - 1e-6);
+				// (its first frame can change what it had before, too: the last one's before that, or the file's)
+				let lay = laying.as_ref().map(|laying| Lay::begun(laying(first.checked_sub(1).map_or(f32::NEG_INFINITY, |last| self.frames[last]))));
+				(Vec::new(), f32::NEG_INFINITY, true, None, first, 0.0f32, f32::INFINITY, f32::NEG_INFINITY, (0, None), lay)
+			}
 		};
 		if first == 0 && crate::testing::on() {
 			self.trail_full_scans.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 		}
 		// what a frame changes of the texture, and the TextureLength it lays new points by
-		let lie = |lay: &mut Option<Lay>, points: &mut Vec<TrailPoint>, following: Option<TrailPoint>, dropped: &mut f32, frame: f32| -> f32 {
+		let lie = |lay: &mut Option<Lay>, points: &mut Vec<TrailPoint>, following: &mut Option<TrailPoint>, dropped: &mut f32, frame: f32| -> f32 {
 			let (Some(lay), Some(laying)) = (lay, &laying) else { return 0.0 };
-			let (now, changed) = laying(frame);
-			lay.frame(points, following, dropped, frame, now, changed);
+			let now = laying(frame);
+			lay.frame(points, following, dropped, frame, now);
 			now.texture_length
 		};
 		let step = |lay: &mut Option<Lay>, points: &[TrailPoint], newest: Option<&TrailPoint>, texture_length: f32| {
 			if let Some(lay) = lay {
-				lay.laid.step(points, newest, texture_length);
+				lay.step(points, newest, texture_length);
 			}
 		};
 		let mut idx = first;
@@ -6896,7 +7157,7 @@ impl Resolved<'_> {
 			}
 			let frame = self.frames[idx];
 			found = (points.len(), pending);
-			let texture_length = lie(&mut lay, &mut points, pending, &mut dropped_before, frame);
+			let texture_length = lie(&mut lay, &mut points, &mut pending, &mut dropped_before, frame);
 			// Clear() drops what the trail left so far
 			if timeline.cleared_between(previous, frame) {
 				points.clear();
@@ -6920,7 +7181,7 @@ impl Resolved<'_> {
 				if next_idx > idx + 1 {
 					let last_skipped = self.frames[next_idx - 1];
 					for &frame in self.frames[idx + 1..next_idx].iter().filter(|_| laying.is_some()) {
-						let texture_length = lie(&mut lay, &mut points, None, &mut dropped_before, frame);
+						let texture_length = lie(&mut lay, &mut points, &mut None, &mut dropped_before, frame);
 						step(&mut lay, &points, None, texture_length);
 					}
 					if timeline.cleared_between(previous, last_skipped) {
@@ -6976,24 +7237,29 @@ impl Resolved<'_> {
 			lay.settle(&mut points, &mut dropped_before);
 			let visited = std::mem::take(&mut lay.visited);
 			if crate::testing::on() {
+				self.trail_changes_kept.store(lay.changes(), std::sync::atomic::Ordering::Relaxed);
 				self.trail_points_visited.fetch_add(visited, std::sync::atomic::Ordering::Relaxed);
 			}
 		}
 		// (the history kept for the next frame: these, less what this moment drops below)
 		let scanned = points.len();
-		// Roblox lets go of the expired points once there are TRAIL_HELD of them (those a `lay` cut are gone from here already)
+		// Roblox lets go of the expired points once there are TRAIL_HELD of them (a `lay` has them, as its frames count them by the
+		// Lifetime of each)
 		let (mut held, mut gone) = (points.partition_point(|point| point.time < held_from), 0);
-		for &frame in &self.frames[first..] {
+		for &frame in self.frames[first..].iter().filter(|_| lay.is_none()) {
 			while gone < scanned && frame - points[gone].time > lifetime {
 				gone += 1;
 			}
 			if gone >= held + TRAIL_HELD {
 				held = gone;
-				held_from = points.get(gone).map_or(frame - lifetime, |point| point.time);
+				// (from after the last of those: the frame less a Lifetime can round to its time)
+				held_from = points.get(gone).map_or_else(|| points[gone - 1].time.next_up(), |point| point.time);
 			}
 		}
 		points.extend(pending);
 		let mut laid_now = lay.as_ref().map_or_else(Laid::default, |lay| lay.at(&points, dropped_before, today));
+		// (a tween's Lifetime at a moment between two frames counts for that moment alone)
+		let lives = lay.as_ref().map_or_else(Default::default, |lay| lay.lives_at(&points, time, today));
 		points.truncate(scanned);
 		// the head follows the attachments while enabled, unless the very next grid frame disables or
 		// clears the trail (a pooled part parked offscreen on its disable frame must not pull the head
@@ -7026,7 +7292,7 @@ impl Resolved<'_> {
 		// and the ribbon's length behind it: the history starts there from now on (TrailScan). Its own length to
 		// the point after it is not kept: that point may be the head, which moves
 		let mut kept_from = (0usize, dropped_before);
-		while points.len() - drop_count > 1 && time - points[drop_count].time > lifetime {
+		while points.len() - drop_count > 1 && lives.over(drop_count, &points[drop_count], time, lifetime) {
 			if drop_count < scanned && laying.is_none() && points[drop_count].time <= held_from {
 				kept_from = (drop_count, dropped);
 			}
@@ -7039,7 +7305,12 @@ impl Resolved<'_> {
 		if kept_from.0 > 0 {
 			cut_for = cut_for.min(lifetime);
 		}
-		let scan = TrailScan {
+		let expired = points[..drop_count].iter().enumerate().filter(|(index, point)| lay.as_ref().map_or(point.time >= held_from, |lay| *index >= lay.released));
+		trail.expired = lay.iter().flat_map(|lay| &lay.held).chain(expired.map(|(_, point)| point)).fold(None, |around, point| {
+			let (low, high) = around.unwrap_or((Vec3::INFINITY, Vec3::NEG_INFINITY));
+			Some((low.min(point.position0).min(point.position1), high.max(point.position0).max(point.position1)))
+		});
+		let mut scan = TrailScan {
 			time,
 			index: self.frames.len(),
 			attachment0: trail.attachment0,
@@ -7047,6 +7318,8 @@ impl Resolved<'_> {
 			end0,
 			end1,
 			min_length: trail.min_length,
+			from,
+			known,
 			previous,
 			fresh,
 			points: points[kept_from.0..scanned].to_vec(),
@@ -7055,22 +7328,27 @@ impl Resolved<'_> {
 			cut_for,
 			held_from,
 			found: (found.0.saturating_sub(kept_from.0), found.1),
-			lay,
+			lay: None,
 			by: today,
 			channels: self.channels.len(),
+			late: [f32::INFINITY; 2],
+			moved: f32::INFINITY,
 		};
-		trail.expired = points[..drop_count].iter().filter(|point| point.time >= held_from).fold(None, |around, point| {
-			let (low, high) = around.unwrap_or((Vec3::INFINITY, Vec3::NEG_INFINITY));
-			Some((low.min(point.position0).min(point.position1), high.max(point.position0).max(point.position1)))
-		});
 		if drop_count > 0 {
 			points.drain(..drop_count);
 			laid_now.drop_oldest(drop_count);
-			points[0].starts_strip = true;
 		}
-		if points.len() == 1 && time - points[0].time > lifetime {
+		// (also where a `lay` cut those before it already)
+		if let Some(first) = points.first_mut() {
+			first.starts_strip = true;
+		}
+		if points.len() == 1 && lives.over(drop_count, &points[0], time, lifetime) {
 			points.clear();
 			laid_now = Laid::default();
+		}
+		// (what goes is settled: from here on a point's time says how much of today's Lifetime it has behind it)
+		for point in points.iter_mut().filter(|_| laying.is_some()) {
+			point.time = lives.drawn(point, time, lifetime);
 		}
 		let oldest = oldest_within(&points, trail.max_length);
 		if oldest > 0 {
@@ -7085,6 +7363,8 @@ impl Resolved<'_> {
 		trail.time = time;
 		trail.dropped_length = dropped;
 		trail.laid = laid_now;
+		scan.lay = lay;
+		scan.known = known.max(scan.needs().unwrap_or(time));
 		scan
 	}
 
@@ -7263,7 +7543,10 @@ impl Resolved<'_> {
 		}
 		let next_frame = self.grid.get(self.grid.partition_point(|&frame| frame <= time + 1e-6)).copied();
 		if let Some(live) = self.live.as_deref() {
-			self.trails.lock().retain(|_, scan| scan.goes_on(live.placed_from));
+			self.trails.lock().retain(|_, scan| {
+				scan.place(live.placed_from);
+				live.forgot || scan.stands()
+			});
 		}
 		match self.live.as_deref() {
 			// a live scene's trails go on from the frame before ([`live_emitters`])
@@ -7271,7 +7554,7 @@ impl Resolved<'_> {
 			_ => {
 				for trail in &mut scene.trails {
 					let (end0, end1) = self.trail_ends(document, trail);
-					let kept = self.trails.lock().get(&trail.referent).cloned();
+					let kept = self.trails.lock().remove(&trail.referent);
 					let scan = self.trail_history(document, trail, end0, end1, kept, next_frame);
 					self.trails.lock().insert(trail.referent, scan);
 				}
