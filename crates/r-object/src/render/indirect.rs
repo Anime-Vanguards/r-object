@@ -381,14 +381,22 @@ pub fn frustum_planes(projection: Mat4) -> [[f32; 4]; 6] {
 
 /// Extracts `cost::cull::Culler::planes` from a camera & aspect (normalized inward normals).
 pub fn occlude_frustum_planes(camera: &Camera, aspect: f32) -> (Affine3A, Mat4, [[f32; 4]; 6]) {
-	let view = camera.world.inverse();
-	let near = camera.near.max(0.01);
-	let proj = Mat4::perspective_rh(camera.fov.to_radians(), aspect, near, 100_000.0 + 2.0 * camera.pull);
-	let clip = proj * Mat4::from(view);
-	let rows = [clip.row(0), clip.row(1), clip.row(2), clip.row(3)];
-	let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[3] + rows[2], rows[3] - rows[2]]
-		.map(|p| (p / p.truncate().length().max(1e-12)).to_array());
-	(view, proj, planes)
+	let (view, projection, planes) = crate::cost::cull::Culler::frustum(camera, aspect);
+	(view, projection, planes.map(|plane| plane.to_array()))
+}
+
+#[test]
+fn effect_occlusion_planes_match_the_cpu_at_both_depth_limits() {
+	for camera in [Camera::perspective(Vec3::ZERO, Affine3A::IDENTITY, 70.0, 0.1), Camera::orthographic(Affine3A::IDENTITY, 20.0)] {
+		let aspect = 16.0 / 9.0;
+		let cpu = crate::cost::cull::Culler::new(&camera, aspect);
+		let (_, _, planes) = occlude_frustum_planes(&camera, aspect);
+		for depth in [0.075, 1.0, 99_999.0, 102_000.0, 150_000.0] {
+			let point = Vec3::NEG_Z * depth;
+			let inside = planes.iter().all(|&plane| glam::Vec4::from_array(plane).dot(point.extend(1.0)) >= 0.0);
+			assert_eq!(inside, cpu.in_frustum((point, point)), "depth {depth}, pull {}", camera.pull);
+		}
+	}
 }
 
 /// World-space bounding box of all sun-shadow casters, for O(1) `SunPlace` computation.

@@ -465,7 +465,9 @@ impl Culler {
 		Self::sized(camera, aspect, (across * POINTS.0, down * POINTS.1), height, true)
 	}
 
-	fn sized(camera: &Camera, aspect: f32, (width, height): (u32, u32), extent_height: u32, cells: bool) -> Self {
+	/// The transform, projection and inward planes shared by CPU and GPU effect occlusion.
+	#[doc(hidden)]
+	pub fn frustum(camera: &Camera, aspect: f32) -> (Affine3A, Mat4, [Vec4; 6]) {
 		let view = camera.world.inverse();
 		// (as far as 100,000 studs from where the camera stands, which an orthographic one's eye is behind)
 		let far = camera.pull + 100_000.0;
@@ -476,6 +478,11 @@ impl Culler {
 		// In view space the inside half-space is simply z + far >= 0.
 		let far_plane = Mat4::from(view).row(2) + Vec4::W * far;
 		let planes = [rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[2], far_plane].map(|plane| plane / plane.truncate().length().max(1e-12));
+		(view, projection, planes)
+	}
+
+	fn sized(camera: &Camera, aspect: f32, (width, height): (u32, u32), extent_height: u32, cells: bool) -> Self {
+		let (view, projection, planes) = Self::frustum(camera, aspect);
 		Self {
 			view,
 			projection,

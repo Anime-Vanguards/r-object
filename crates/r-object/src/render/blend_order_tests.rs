@@ -110,42 +110,49 @@
 		crate::output::write_png(&white, 8, 8, &[255u8; 4].repeat(64), false).unwrap();
 		let white = file_uri(&white);
 		let red = Color3::new(1.0, 0.0, 0.0);
-		// (the square's place across the view, whether the block stands)
-		let scene = |x: f32, wall: bool| {
+		const SIZE: (u32, u32) = (160, 120);
+		let spec = CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, 1.0], fov: 50.0 };
+		let project = spec.place(None, SIZE.0, SIZE.1).view_projection(SIZE.0 as f32 / SIZE.1 as f32);
+		let red_at = |x: f32, wall: bool, (block, depth, size, offset): (f32, f32, f32, f32)| {
 			let mut model = ModelBuilder::new("Cull");
 			if wall {
-				model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, 30.0)), size: Vec3::new(10.0, 10.0, 1.0), color: [128, 128, 128], cast_shadow: false, ..Default::default() });
+				model.part(&PartSpec { name: "Wall".into(), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, block)), size: Vec3::new(10.0 * size, 10.0 * size, 1.0), color: [128, 128, 128], cast_shadow: false, ..Default::default() });
 			}
-			let holder = model.part(&PartSpec { name: "Holder".into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 36.0)), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
+			let holder = model.part(&PartSpec { name: "Holder".into(), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, depth)), size: Vec3::splat(0.2), transparency: 1.0, cast_shadow: false, ..Default::default() });
 			model.child(
 				holder,
 				InstanceBuilder::new("ParticleEmitter")
 					.with_property("Texture", ContentId::from(white.clone()))
 					.with_property("Color", ColorSequence { keypoints: vec![ColorSequenceKeypoint::new(0.0, red), ColorSequenceKeypoint::new(1.0, red)] })
-					.with_property("Size", NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, 1.0, 0.0), NumberSequenceKeypoint::new(1.0, 1.0, 0.0)] })
+					.with_property("Size", NumberSequence { keypoints: vec![NumberSequenceKeypoint::new(0.0, size, 0.0), NumberSequenceKeypoint::new(1.0, size, 0.0)] })
 					.with_property("Lifetime", NumberRange::new(5.0, 5.0))
 					.with_property("Speed", NumberRange::new(0.0, 0.0))
 					.with_property("Rate", 2.0f32)
-					.with_property("ZOffset", 10.0f32)
+					.with_property("ZOffset", offset)
 					.with_property("LightEmission", 0.0f32)
 					.with_property("LightInfluence", 0.0f32),
 			);
-			crate::scene::extract::extract(&model.into_document())
-		};
-		const SIZE: (u32, u32) = (160, 120);
-		let spec = CameraSpec::LookAt { eye: [0.0, 0.0, 0.0], target: [0.0, 0.0, 1.0], fov: 50.0 };
-		let project = spec.place(None, SIZE.0, SIZE.1).view_projection(SIZE.0 as f32 / SIZE.1 as f32);
-		let red_at = |x: f32, wall: bool| {
+			let mut scene = crate::scene::extract::extract(&model.into_document());
+			// A burst survives distance thinning. Keep fog from tinting the control in the open.
+			if depth > 1_000.0 {
+				scene.particles[0].bursts = vec![(0.5, 1)];
+				scene.environment.fog_start = 99_999.0;
+			}
 			let view = ViewRequest { width: SIZE.0, height: SIZE.1, camera: spec.clone(), background: Background::Color([0.0, 0.0, 0.0]), bloom: false, ..Default::default() };
-			let (images, _) = renderer.render(&scene(x, wall), &[view]).unwrap();
-			let clip = project * Vec3::new(x, 0.0, 36.0).extend(1.0);
+			let (images, _) = renderer.render(&scene, &[view]).unwrap();
+			let clip = project * Vec3::new(x, 0.0, depth).extend(1.0);
 			let (column, row) = (((clip.x / clip.w * 0.5 + 0.5) * SIZE.0 as f32) as usize, ((0.5 - clip.y / clip.w * 0.5) * SIZE.1 as f32) as usize);
 			let pixel = &images[0].rgba[(row * SIZE.0 as usize + column) * 4..][..3];
 			pixel[0] > 120 && pixel[1] < 60
 		};
-		assert!(red_at(0.0, false), "the square in the open");
-		assert!(!red_at(0.0, true), "the square wholly behind the block");
-		assert!(red_at(5.0, true), "the square reaching past the block's edge, over it");
+		let near = (30.0, 36.0, 1.0, 10.0);
+		assert!(red_at(0.0, false, near), "the square in the open");
+		assert!(!red_at(0.0, true, near), "the square wholly behind the block");
+		assert!(red_at(5.0, true, near), "the square reaching past the block's edge, over it");
+		// The wall is still within 100,000 studs, beyond the far plane recovered by subtracting clip rows.
+		let far = (95_000.0, 99_000.0, 2_000.0, 50_000.0);
+		assert!(red_at(0.0, false, far), "the distant square in the open");
+		assert!(!red_at(0.0, true, far), "the distant wall hides the square before its positive ZOffset");
 	}
 
 	/// A half-transparent Brick SpecialMesh plate drawn 5 studs nearer than its part by its Offset, with a red square
