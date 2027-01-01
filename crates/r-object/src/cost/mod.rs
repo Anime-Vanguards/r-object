@@ -3211,7 +3211,7 @@ impl Analysis {
 				continue;
 			}
 			// (an emitter's box takes in its particles' size: one of 20-stud particles went at 1,620 studs where a block went at 1,597)
-			if matches!(item.kind, Kind::Emitter | Kind::Beam) && crate::lod::box_distance(stand, item.bounds.0, item.bounds.1) > self.level.effects {
+			if matches!(item.kind, Kind::Emitter | Kind::Beam | Kind::Trail | Kind::Surface) && crate::lod::box_distance(stand, item.bounds.0, item.bounds.1) > self.level.effects {
 				culled.quality += 1;
 				continue;
 			}
@@ -7305,6 +7305,52 @@ mod tests {
 		assert_eq!([190.0, 195.0].map(|long| draws(10, Some((long, 0.0)))), [3, 4], "a bar of 190 studs stretches its cell's box, of 195 not");
 		assert_eq!([190.0, 230.0].map(|long| draws(10, Some((long, 1.0)))), [2, 3], "nor does it matter that nobody sees it");
 		assert_eq!(draws(4, None), 2, "level 4 knows no bands");
+	}
+
+	/// Client 0.751 at 960 x 540. The distant ribbon and face leave the view at level 5, the billboard stays.
+	#[test]
+	fn distant_trails_and_faces_leave_but_billboards_stay() {
+		use crate::scene::trails::TrailPoint;
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state) });
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 960, 540);
+		for (quality, distance, shown) in [(5, 32.0, 1), (21, 32.0, 1), (5, 1680.0, 0), (21, 1680.0, 1)] {
+			let options = CostOptions { quality: Some(quality), ..Default::default() };
+			let center = -Vec3::Z * distance;
+			let mut model = ModelBuilder::new("Ribbon");
+			let part = model.child(model.model, block_at(Vec3::ONE, center, 1.0));
+			let a = model.child(part, InstanceBuilder::new("Attachment"));
+			let b = model.child(part, InstanceBuilder::new("Attachment"));
+			model.child(part, InstanceBuilder::new("Trail").with_property("Attachment0", a).with_property("Attachment1", b));
+			let document = model.into_document();
+			let mut scene = crate::scene::extract::extract(&document);
+			let half = if distance == 32.0 { 2.0 } else { 16.0 };
+			let trail = &mut scene.trails[0];
+			trail.time = 4.0 / 60.0;
+			for i in 0..5 {
+				let at = center + Vec3::X * ((i as f32 - 2.0) * half);
+				trail.points.push(TrailPoint { time: i as f32 / 60.0, position0: at + Vec3::Y * half, position1: at - Vec3::Y * half, starts_strip: i == 0 });
+			}
+			let view = Analysis::new(&scene, &document, &assets, &options).view("trail", &camera, 16.0 / 9.0, &options);
+			assert_eq!(view.visible.trails, shown, "trail level {quality} at {distance}");
+
+			for (class, expected) in [("SurfaceGui", shown), ("BillboardGui", 1)] {
+				let full = UDim::new(1.0, 0);
+				let tile = InstanceBuilder::new("Frame").with_property("Size", UDim2::new(full, full)).with_property("BorderSizePixel", 0i32);
+				let gui = InstanceBuilder::new(class).with_property("AlwaysOnTop", true).with_property("MaxDistance", 3000f32).with_child(tile);
+				let gui = if class == "SurfaceGui" {
+					gui.with_property("Face", Enum::from_u32(2))
+				} else {
+					let side = UDim::new(0.0, 48);
+					gui.with_property("Size", UDim2::new(side, side))
+				};
+				let size = if distance == 32.0 { Vec3::splat(8.0) } else { Vec3::new(64.0, 64.0, 1.0) };
+				let view = seen_at(4, Some(quality), Vec3::ZERO, vec![block_at(size, center, 1.0).with_child(gui)], vec![]);
+				assert_eq!(view.passes.get(&Pass::Ui).map_or(0, |count| count.draws), expected, "{class} level {quality} at {distance}");
+			}
+		}
 	}
 
 	#[test]
