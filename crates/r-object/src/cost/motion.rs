@@ -469,7 +469,8 @@ impl Moment {
 		// (a Sky that hides its sun and moon keeps their light: notes/cost.md)
 		sky.light = (environment.brightness > 0.0).then(|| {
 			let sun = sun_direction(environment.clock_time, environment.geographic_latitude);
-			if sun.y > 0.0 { -sun } else { -moon_direction(environment.clock_time, environment.geographic_latitude) }
+			// Client 0.751 shadow maps still follow the sun below the horizon. At -0.3f32 the moon takes over.
+			if sun.y > -0.3 { -sun } else { -moon_direction(environment.clock_time, environment.geographic_latitude) }
 		});
 		Moment { bodies, things, sky, lamps: lamps::Lamp::all(scene), view: camera.map(|camera| View::of(camera, aspect)) }
 	}
@@ -781,6 +782,49 @@ mod tests {
 		assert_eq!(light(&scene), shown);
 		scene.environment.brightness = 0.0;
 		assert_eq!(light(&scene), None);
+	}
+
+	/// Client 0.751.0.7511587, 1280 by 720 at level 21. A block moves on each ray in turn.
+	/// Only the block towards the light redraws the maps. At 04:42 the two latitudes
+	/// give adjacent sun heights, just above -0.3f32 and exactly that value.
+	#[test]
+	fn the_moon_takes_the_shadow_maps_below_the_horizon_at_minus_point_three() {
+		let eye = Vec3::new(64.0, 40032.0, 116.0);
+		let aim = eye - Vec3::Z * 22.0;
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: eye.to_array(), target: aim.to_array(), fov: 70.0 }.place(None, 1280, 720);
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let options = super::super::CostOptions { technology: Some(4), ..Default::default() };
+		for (clock, latitude, sun_triangles, moon_triangles) in [
+			(7.0, 0.0, 124, 0),
+			(5.916854, 0.0, 124, 0),
+			(5.437854, 0.0, 124, 0),
+			(4.7, -2.5093737, 128, 0),
+			(4.7, -2.5093613, 0, 112),
+			(4.0, 0.0, 0, 116),
+		] {
+			for (ray, triangles) in [(sun_direction(clock, latitude), sun_triangles), (moon_direction(clock, latitude), moon_triangles)] {
+				let mut model = ModelBuilder::new("World");
+				let block = |place| PartSpec { cframe: Affine3A::from_translation(place), size: Vec3::splat(3.0), ..Default::default() };
+				model.part(&block(aim));
+				let position = aim + ray * 180.0;
+				let witness = model.part(&block(position));
+				let mut document = model.into_document();
+				let moment = |document: &Document| {
+					let mut scene = crate::scene::extract::extract(document);
+					scene.environment.clock_time = clock;
+					scene.environment.geographic_latitude = latitude;
+					scene.environment.brightness = 3.0;
+					let analysis = Analysis::new(&scene, document, &assets, &options);
+					Moment::of(document, &scene, Some(&analysis), Some(&camera), 1280.0 / 720.0)
+				};
+				let before = moment(&document);
+				moved(0, position + Vec3::Y)(&mut document, &[witness]);
+				let count = moment(&document).since(&before, &mut Held::default(), 1.0, true, false).shadows;
+				let draws = if triangles == 0 { 0 } else { 12 };
+				assert_eq!(count, Count { draws, triangles }, "{clock} {latitude} {ray:?}");
+			}
+		}
 	}
 
 	#[test]
