@@ -1309,7 +1309,8 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 	}
 	// sun shadows: casters within the reach the renderer gives the level (render::sun_reach), at full detail (Studio draws a mesh's
 	// shadow at full detail)
-	let reach = crate::quality::Quality::for_environment(quality.level, &scene.environment).sun_shadows.filter(|_| scene.environment.sun_shadow_maps);
+	let render_quality = crate::quality::Quality::for_environment(quality.level, &scene.environment);
+	let reach = render_quality.sun_shadows.filter(|_| scene.environment.sun_shadow_maps);
 	if let Some(reach) = reach.filter(|_| sun_shadows(scene, quality)) {
 		for item in analysis.items.iter().filter(|item| item.kind == Kind::Part && !item.transparent) {
 			let Some(part) = item.part.and_then(|index| scene.parts.get(index).map(|part| (index, part))) else { continue };
@@ -1360,9 +1361,10 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 		}
 	}
 	for (owner, class) in &owners.features {
-		// Roblox draws no bloom below quality 6 (measured, prices::Quality)
-		if class == "BloomEffect" && !quality.bloom {
-			continue;
+		match class.as_str() {
+			"BloomEffect" if !quality.bloom => continue,
+			"DepthOfFieldEffect" | "SunRaysEffect" if !render_quality.sun_rays_depth_of_field => continue,
+			_ => {}
 		}
 		*units.entry(*owner).or_default() += feature_units(class).unwrap_or(0.0);
 	}
@@ -2189,6 +2191,14 @@ mod tests {
 	}
 
 	fn post_work_with_lighting(lighting: Vec<InstanceBuilder>, current: Vec<InstanceBuilder>, level: u32, lent: bool) -> ViewWork {
+		let options = super::super::CostOptions { attribute: true, preset: Some("desktop".into()), quality: Some(level), ..Default::default() };
+		post_work_for_screen(lighting, current, lent, options, (1920, 1080))
+	}
+
+	fn post_work_for_screen(lighting: Vec<InstanceBuilder>, current: Vec<InstanceBuilder>, lent: bool, options: super::super::CostOptions, size: (u32, u32)) -> ViewWork {
+		let preset = super::super::agent::preset_of(&options, size).unwrap();
+		let quality = Quality::of_scale(options.quality(), options.client_quality, preset.phone);
+		let (width, height) = preset.analysis_size();
 		let camera = InstanceBuilder::new("Camera").with_children(current);
 		let workspace = InstanceBuilder::new("Workspace").with_property("CurrentCamera", camera.referent())
 			.with_child(InstanceBuilder::new("Camera").with_name("Other").with_child(InstanceBuilder::new("DepthOfFieldEffect")))
@@ -2197,13 +2207,47 @@ mod tests {
 		let document = Document::new(dom);
 		let scene = crate::scene::extract::extract(&document);
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-cost-attribute-test")) });
-		let options = super::super::CostOptions { attribute: true, quality: Some(level), ..Default::default() };
 		let analysis = Analysis::new(&scene, &document, &assets, &options);
-		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1920, 1080);
-		let cost = analysis.view("post", &camera, 1920.0 / 1080.0, &options);
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, size.0, size.1);
+		let cost = analysis.view("post", &camera, size.0 as f32 / size.1 as f32, &options);
 		let owners = Owners::new(&document, &scene, &analysis, lent);
-		let counts = ViewPixels { width: 1920, height: 1080, ..Default::default() };
-		view(&scene, &analysis, &owners, &InstanceIds::new(&document), &cost, &camera, Some(&counts), &Preset::named("desktop").unwrap(), &Quality::of_scale(level, None, false))
+		let counts = ViewPixels { width, height, ..Default::default() };
+		view(&scene, &analysis, &owners, &InstanceIds::new(&document), &cost, &camera, Some(&counts), &preset, &quality)
+	}
+
+	#[test]
+	fn mobile_q5_omits_field_and_rays_from_the_phone_estimate() {
+		let measure = |lighting| {
+			let options = super::super::CostOptions {
+				attribute: true, preset: Some("phone".into()), quality: Some(5),
+				mobile: Some(prices::MobileScreen { dpi_scale: 1.25, saved_quality: Some(3) }),
+				..Default::default()
+			};
+			post_work_for_screen(lighting, vec![], false, options, (960, 540)).total
+		};
+		let blank = measure(vec![]);
+		let effects = measure(vec![
+			InstanceBuilder::new("DepthOfFieldEffect").with_property("FarIntensity", 0.45f32),
+			InstanceBuilder::new("SunRaysEffect").with_property("Intensity", 0.45f32),
+		]);
+		assert_eq!((effects.gpu_units, effects.gpu_ms, effects.ms), (blank.gpu_units, blank.gpu_ms, blank.ms));
+	}
+
+	#[test]
+	fn post_units_follow_the_field_and_rays_switch() {
+		for (class, property, units) in [("DepthOfFieldEffect", "FarIntensity", 0.8), ("SunRaysEffect", "Intensity", 0.4)] {
+			for level in 1..=21 {
+				let effect = || InstanceBuilder::new(class).with_property(property, 0.45f32);
+				let expected = if level < 16 { 0.0 } else { units };
+				for work in [
+					post_work(vec![effect()], vec![], level),
+					post_work(vec![], vec![effect()], level),
+					post_work_with_lighting(vec![effect()], vec![], level, true),
+				] {
+					assert_eq!(work.total.gpu_units, expected, "{class} at {level}");
+				}
+			}
+		}
 	}
 
 	#[test]

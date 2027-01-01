@@ -170,6 +170,8 @@ pub fn preset_of(options: &CostOptions, (width, height): (u32, u32)) -> Result<P
 		}
 		(preset.width, preset.height) = (width, height);
 		preset.mobile = Some(screen);
+	}
+	if options.mobile.is_some() || options.quality.is_some() || options.client_quality.is_some() {
 		preset.quality = options.quality();
 	}
 	if let Some(scale) = options.pixel_scale {
@@ -892,6 +894,18 @@ mod tests {
 		let prop = model.part(&PartSpec { name: "Prop".into(), cframe: at(-8.0, -3.0, 6.0), size: Vec3::new(1.5, 1.5, 1.5), material: 800, ..Default::default() });
 		model.dom.transfer_within(prop, base);
 		model.into_document()
+	}
+
+	#[test]
+	fn the_preset_reports_the_requested_render_level() {
+		for name in ["desktop", "phone"] {
+			for (quality, client_quality, expected) in [(Some(8), None, 8), (None, Some(3), 5)] {
+				let options = CostOptions { preset: Some(name.into()), quality, client_quality, ..Default::default() };
+				let preset = preset_of(&options, (1280, 720)).unwrap();
+				assert_eq!(preset.quality, expected);
+				assert_eq!(preset.quality, options.quality());
+			}
+		}
 	}
 
 	#[test]
