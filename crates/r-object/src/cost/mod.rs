@@ -4349,6 +4349,54 @@ mod tests {
 		}
 	}
 
+	/// Client 0.751 at saved 3, render 5. Keep the last tile above the default bottom clip:
+	/// a clipped tile must not consume the last slot, even on a downsampled phone view.
+	#[test]
+	fn a_clipped_phone_tile_leaves_room_for_the_last_visible_quad() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+		let options = mobile_launch_options(3, 5, 3);
+		let size = (960, 540);
+		assert_eq!(agent::preset_of(&options, size).unwrap().gui_size(), [768.0, 432.0]);
+		let tile = |x, y| InstanceBuilder::new("Frame")
+			.with_property("BorderSizePixel", 0i32)
+			.with_property("Position", UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y)))
+			.with_property("Size", UDim2::new(UDim::new(0.0, 8), UDim::new(0.0, 8)));
+		let shown = |last| {
+			let mut tiles: Vec<_> = (0..2_500).map(|i| tile(10 * (i % 70), 10 * (i / 70))).collect();
+			tiles.push(last);
+			shown_with_options(tiles, size, &options)
+		};
+		assert_eq!(shown(tile(800, 10)), (1, 5_000));
+		assert_eq!(shown(tile(760, 10)), (2, 5_002));
+	}
+
+	/// The live 80 equal streams at 12 studs held 4,832 particles. The saved slider
+	/// must not select level 3's smaller room. A local light added no shadow work.
+	#[test]
+	fn the_phone_render_level_sets_stream_shares_and_both_shadow_gates() {
+		let level = mobile_launch_options(3, 5, 3).quality();
+		let phone = prices::Quality::of_scale(level, None, true);
+		assert!(!phone.sun_shadows && !phone.per_pixel_lights);
+		let desktop = prices::Quality::of_scale(21, None, false);
+		assert!(desktop.sun_shadows && desktop.per_pixel_lights);
+		for soft in [false, true] {
+			for prioritize in [false, true] {
+				let render = crate::quality::Quality::new(level, soft, prioritize);
+				assert!(render.sun_shadows.is_none());
+				assert_eq!(render.light_reach, [0.0; 2]);
+			}
+		}
+		let streams = levels::Level::client(level).streams.unwrap();
+		let budget = crate::quality::Quality::new(level, false, true).particle_budget;
+		assert!((budget - 4_832.0).abs() <= 0.05 * 4_832.0);
+		let kept = |n: usize| {
+			let share = StreamShare::at(streams.at_camera(&vec![(100.0, 12.0); n]), 12.0);
+			(n as f64 * 100.0 * StreamShare::for_rate(share, 100.0)).round() as u64
+		};
+		assert_eq!(kept(32), 3_200);
+		assert!(kept(80).abs_diff(4_832) * 20 <= 4_832);
+	}
+
 	#[test]
 	fn a_beams_box_reaches_half_its_curve_size() {
 		// a beam 15 studs behind the camera: drawn once its box (world-aligned, so its corner reaches
@@ -4932,9 +4980,13 @@ mod tests {
 	}
 
 	fn shown_with_options(objects: Vec<InstanceBuilder>, size: (u32, u32), options: &CostOptions) -> (u64, u64) {
+		shown_screen_with_options(InstanceBuilder::new("ScreenGui").with_children(objects), size, options)
+	}
+
+	fn shown_screen_with_options(screen: InstanceBuilder, size: (u32, u32), options: &CostOptions) -> (u64, u64) {
 		let mut model = ModelBuilder::new("World");
 		let player_gui = model.child(model.model, InstanceBuilder::new("PlayerGui"));
-		model.child(player_gui, InstanceBuilder::new("ScreenGui").with_children(objects));
+		model.child(player_gui, screen);
 		let document = model.into_document();
 		let scene = crate::scene::extract::extract(&document);
 		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
@@ -4987,6 +5039,70 @@ mod tests {
 				assert!(!preset.uses_desktop_pricing());
 			}
 		}
+	}
+
+	#[test]
+	fn a_mobile_screen_at_level_five_splits_after_2500_quads() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+		let options = mobile_launch_options(3, 5, 1);
+		let preset = agent::preset_of(&options, (960, 540)).unwrap();
+		assert_eq!(preset.gui_size(), [768.0, 432.0]);
+		let tile = |x, y| InstanceBuilder::new("Frame")
+			.with_property("BorderSizePixel", 0i32)
+			.with_property("Position", UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y)))
+			.with_property("Size", UDim2::new(UDim::new(0.0, 8), UDim::new(0.0, 8)));
+		let shown = |objects: Vec<InstanceBuilder>| {
+			let screen = InstanceBuilder::new("ScreenGui").with_property("IgnoreGuiInset", true).with_children(objects);
+			shown_screen_with_options(screen, (960, 540), &options)
+		};
+		assert_eq!(shown(vec![tile(800, 10)]), (0, 0));
+		assert_eq!(shown(vec![tile(760, 424)]), (1, 2));
+		for (n, expected) in [(2500, (1, 5000)), (2501, (2, 5002))] {
+			let tiles = (0..n).map(|i| if i == 2500 { tile(700, 0) } else { tile(10 * (i % 70), 10 * (i / 70)) });
+			assert_eq!(shown(tiles.collect()), expected);
+		}
+	}
+
+	#[test]
+	fn level_five_limits_crowded_streams_but_keeps_an_explicit_burst() {
+		let options = mobile_launch_options(3, 5, 1);
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state) });
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 960, 540);
+		let sample = |streams: usize, burst: u32| {
+			let mut model = ModelBuilder::new("Streams");
+			let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::NEG_Z * 12.0), transparency: 1.0, size: Vec3::ONE, ..Default::default() });
+			for _ in 0..streams + usize::from(burst > 0) {
+				particle_emitter(&mut model, holder, 100.0, 0.0);
+			}
+			let document = model.into_document();
+			let mut scene = crate::scene::extract::extract(&document);
+			for emitter in &mut scene.particles {
+				emitter.lifetime = (1.0, 1.0);
+			}
+			if burst > 0 {
+				let emitter = &mut scene.particles[0];
+				emitter.enabled = false;
+				emitter.lifetime = (5.0, 5.0);
+				emitter.bursts.push((0.1, burst));
+			}
+			Analysis::new(&scene, &document, &assets, &options).view("test", &camera, 960.0 / 540.0, &options)
+		};
+		let idle = sample(0, 0).total;
+		for (streams, burst, draws, particles) in [(0, 64, 2, 64), (32, 0, 33, 3200), (80, 0, 81, 4800)] {
+			let view = sample(streams, burst);
+			assert_eq!(view.visible.particles, particles);
+			if streams == 80 {
+				assert!(view.visible.particles.abs_diff(4832) * 20 <= 4832);
+			}
+			assert_eq!(view.passes[&Pass::Particles], Count { draws: 1, triangles: 2 * particles });
+			assert_eq!(view.total, Count { draws: idle.draws + draws, triangles: idle.triangles + 4 * particles });
+		}
+		// Studio 0.751 saw 4,832 live at 8,000 requested. Both estimates fell within the probe's 5% tolerance.
+		let budget = crate::quality::Quality::new(options.quality(), false, true).particle_budget;
+		let rendered = (8000.0 * crate::quality::Quality::particle_share(budget, 8000.0)).round() as u64;
+		assert_eq!(rendered, 4926);
+		assert!(rendered.abs_diff(4832) * 20 <= 4832);
 	}
 
 	#[test]
@@ -5642,6 +5758,39 @@ mod tests {
 			.with_property("Size", rbx_dom_weak::types::Vector3::new(size.x, size.y, size.z))
 			.with_property("Transparency", transparency)
 			.with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(position)))
+	}
+
+	/// Studio 0.751, local Texture. The first visible view has the same
+	/// two draws and fourteen triangles as the next, after any of four leads.
+	#[test]
+	fn a_local_texture_draws_on_the_first_view_of_its_block() {
+		let options = CostOptions { quality: Some(21), ..Default::default() };
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state) });
+		for (transparency, attached) in [(1.0f32, false), (1.0, true), (0.0, false), (0.0, true)] {
+			let mut model = ModelBuilder::new("Tile");
+			let block = model.part(&PartSpec { size: Vec3::splat(6.0), transparency, ..Default::default() });
+			let face = || InstanceBuilder::new("Texture").with_property("Texture", "rbxasset://textures/gradient.png").with_property("Face", Enum::from_u32(5));
+			if attached {
+				model.child(block, face());
+			}
+			let mut doc = model.into_document();
+			let mut history = BlockHistory::default();
+			let mut count = |doc: &Document, x: f32| {
+				let camera = crate::render::camera::CameraSpec::LookAt { eye: [x, 0.0, 24.0], target: [x, 0.0, 0.0], fov: 70.0 }.place(None, 1280, 720);
+				let analysis = Analysis::new(&crate::scene::extract::extract(doc), doc, &assets, &options);
+				let view = analysis.view_with_culler("tile", &camera, 16.0 / 9.0, &options, Some(&mut history)).0;
+				(world_draws(&view), view.batches.iter().map(|b| b.triangles).sum::<u64>())
+			};
+			assert_eq!(count(&doc, 200.0), (0, 0));
+			doc.dom.get_by_ref_mut(block).unwrap().properties.insert(rbx_dom_weak::ustr("Transparency"), 0.0f32.into());
+			if !attached {
+				doc.dom.insert(block, face());
+			}
+			assert_eq!(count(&doc, 200.0), (0, 0));
+			assert_eq!(count(&doc, 0.0), (2, 14));
+			assert_eq!(count(&doc, 0.0), (2, 14));
+		}
 	}
 
 	fn wedge_at(position: Vec3, transparency: f32) -> InstanceBuilder {
@@ -6519,6 +6668,62 @@ mod tests {
 	}
 
 	#[test]
+	fn bursts_among_transparent_blocks_share_one_particle_pass() {
+		// Studio 0.751, medians over frames 11–15 with Emit on frame 8. Compare changes from idle to leave the sky out.
+		const SLATE: u32 = 800;
+		let eye = Vec3::new(64.0, 40032.0, 116.0);
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: eye.to_array(), target: (eye - Vec3::Z).to_array(), fov: 70.0 }.place(None, 1280, 720);
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state) });
+		for spacing in [0.0, 1.0] {
+			let mut model = ModelBuilder::new("Dust");
+			for i in 1..=6 {
+				model.part(&PartSpec {
+					cframe: Affine3A::from_translation(eye - Vec3::Z * (40.0 + i as f32 * spacing)),
+					size: Vec3::new(9.0, 9.0, 1.0),
+					material: if i % 2 == 0 { SLATE } else { WOOD },
+					transparency: 0.25,
+					..Default::default()
+				});
+			}
+			for (x, depth) in [(-2.0, 39.0), (2.0, 42.0)] {
+				let holder = model.part(&PartSpec { cframe: Affine3A::from_translation(eye + Vec3::new(x, 0.0, -depth)), transparency: 1.0, size: Vec3::ONE, ..Default::default() });
+				particle_emitter(&mut model, holder, 15.0, 0.0);
+			}
+			let document = model.into_document();
+			let mut scene = crate::scene::extract::extract(&document);
+			for emitter in &mut scene.particles {
+				emitter.enabled = false;
+				emitter.lifetime = (0.2, 0.4);
+			}
+			for quality in [8, 21] {
+				let options = CostOptions { quality: Some(quality), ..Default::default() };
+				let mut sample = |left: u32, right: u32| {
+					for emitter in &mut scene.particles {
+						let count = if emitter.cframe.translation.x < eye.x { left } else { right };
+						emitter.bursts.clear();
+						if count > 0 {
+							emitter.bursts.push((0.1, count));
+						}
+					}
+					let view = Analysis::new(&scene, &document, &assets, &options).view("test", &camera, 1280.0 / 720.0, &options);
+					assert_eq!(opaque(&view), Count { draws: 6, triangles: 72 });
+					let particles = u64::from(left + right);
+					assert_eq!(view.visible.particles, particles);
+					let shared = view.passes.get(&Pass::Particles).copied().unwrap_or_default();
+					assert_eq!(shared, Count { draws: u64::from(particles > 0), triangles: 2 * particles });
+					view.total
+				};
+				let idle = sample(0, 0);
+				for (left, right, draws, triangles) in [(3, 0, 2, 12), (0, 7, 2, 28), (3, 7, 3, 40)] {
+					let expected = Count { draws: idle.draws + draws, triangles: idle.triangles + triangles };
+					assert_eq!(sample(left, right), expected, "quality {quality}, spacing {spacing}, bursts {left} and {right}");
+				}
+			}
+		}
+	}
+
+	#[test]
 	fn particles_behind_the_camera_are_not_counted() {
 		// the particle pass of one emitter in a 40-stud box around a point `ahead` of the camera
 		let particles = |ahead: f32| {
@@ -6765,6 +6970,39 @@ mod tests {
 		assert_eq!(sample(true, -2.0), [36, 24, 24]);
 		assert_eq!(sample(true, 2.0), [276, 264, 24]);
 		assert_eq!(sample(true, -2.0), [156, 144, 24]);
+	}
+
+	// Opaque triangles above the two occluders, looking straight down at 8,000 studs.
+	fn seam_triangles(wall_z: f32, target_z: f32) -> u64 {
+		let mut model = ModelBuilder::new("Seam");
+		for (at, size) in [
+			([-3.561566, 311.41403, -121.34058], [417.72635, 66.894_8, 556.4104]),
+			([0.617712, 160.03288, -449.45523 + wall_z], [333.71518, 373.329_6, 73.964775]),
+			([75.69352, 23.714647, -367.16412 + target_z], [14.45612, 11.422, 7.48976]),
+		] {
+			model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::from_array(at)), size: Vec3::from_array(size), ..Default::default() });
+		}
+		let eye = Vec3::Y * 8_000.0;
+		let world = Affine3A { matrix3: glam::Mat3A::from_cols(Vec3::X.into(), Vec3::NEG_Z.into(), Vec3::Y.into()), translation: eye.into() };
+		let camera = crate::render::camera::Camera::perspective(eye, world, 70.0, 0.1);
+		let result = analyze(model).0.view("seam", &camera, 16.0 / 9.0, &CostOptions::default());
+		opaque(&result).triangles - 24
+	}
+
+	#[test]
+	fn a_distant_target_shows_through_the_open_seam_and_goes_behind_the_roof() {
+		assert_eq!(seam_triangles(-12.0, 0.0), 12);
+		for wall in [6.0, 12.0, 24.0] {
+			assert_eq!(seam_triangles(wall, 0.0), 0);
+		}
+		assert_eq!(seam_triangles(0.0, 1.0), 0);
+	}
+
+	#[test]
+	#[ignore = "Studio 0.751 still shows the target at both offsets where the side of the wall hides it here"]
+	fn the_distant_seam_closes_between_zero_and_six_studs() {
+		assert_eq!([-6.0, 0.0, 6.0].map(|z| seam_triangles(z, 0.0)), [12, 12, 0]);
+		assert_eq!(seam_triangles(0.0, 1.0), 0);
 	}
 
 	#[test]

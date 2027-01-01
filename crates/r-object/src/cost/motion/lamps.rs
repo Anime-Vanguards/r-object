@@ -1229,6 +1229,95 @@ mod tests {
 		}
 	}
 
+	fn add_shadow_block(groups: &mut Groups, referent: Ref, middle: Vec3, side: f32) {
+		let bounds = cube(middle, side);
+		let cell = crate::lod::group_cell(middle).unwrap();
+		let caster = Caster { bounds, diagonal: side * 3.0f32.sqrt(), longest: side, batch: 0, lamp_batch: 0, triangles: super::super::MapTriangles::fixed(12) };
+		groups.take(Part { referent, rig: None, cell, bounds, state: hashed(&middle.to_array().map(f32::to_bits)), shown: true, look: Some(0), casters: vec![caster] });
+	}
+
+	#[test]
+	fn a_point_lamp_refreshes_once_per_change_of_brightness_or_position() {
+		// Studio 0.751: commands on 17 and 21 appeared on 18 and 22. Check the update itself, before publication.
+		let eye = Vec3::new(64.0, 40032.0, 116.0);
+		let view = view(eye);
+		let place = eye - Vec3::Z * 18.0;
+		for (casters, triangles) in [(1, 48), (12, 180)] {
+			let blocks: Vec<_> = (1..=casters).map(|i| (Ref::new(), eye + Vec3::new((i % 4) as f32 * 2.0 - 3.0, (i / 4) as f32 * 2.0 - 3.0, -31.0))).collect();
+			let peer = Ref::new();
+			let scene = |shift: f32| {
+				let mut groups = Groups::default();
+				for &(id, at) in &blocks {
+					add_shadow_block(&mut groups, id, at, 1.0);
+				}
+				add_shadow_block(&mut groups, peer, place + Vec3::new(14.0, shift, 0.0), 2.0);
+				groups
+			};
+			let (still, moved) = (scene(0.0), scene(1.0));
+			for mode in ["idle", "pulse", "shift", "both"] {
+				let lamp = |high: bool| {
+					let brightness = if high && mode == "pulse" { 3.0 } else { 2.0 };
+					let at = if high && matches!(mode, "shift" | "both") { place + Vec3::X } else { place };
+					[Lamp::of(&crate::scene::Light { brightness, range: 32.0, ..point_at(at) })]
+				};
+				let (low, high) = (lamp(false), lamp(true));
+				let state = |frame| if (17..21).contains(&frame) { (if mode == "both" { &moved } else { &still }, &high[..]) } else { (&still, &low[..]) };
+				let mut held = Held::default();
+				for frame in 1..=48 {
+					let count = held.drawn(state(frame), state(frame - 1), &view, &view, frame as f32 / 60.0);
+					let refresh = mode != "idle" && matches!(frame, 17 | 21);
+					assert_eq!(count, if refresh { Count { draws: 14, triangles } } else { Count::default() }, "{casters} casters, {mode}, frame {frame}");
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn eight_lights_take_turns_then_two_deferred_points_finish() {
+		// Studio 0.751: one block per face, one spot and up to nine points, eight consecutive updates.
+		let eye = Vec3::new(64.0, 40032.0, 312.0);
+		let view = view(eye);
+		let mut groups = Groups::default();
+		let mut lights = Vec::new();
+		for i in 0..10 {
+			let (x, y) = if i == 0 { (52, 0) } else { (((i - 1) % 3 - 1) * 26, ((i - 1) / 3 - 1) * 26) };
+			let at = eye + Vec3::new(x as f32, y as f32, -84.0);
+			let kind = if i == 0 { LightKind::Spot } else { LightKind::Point };
+			let light = crate::scene::Light { kind, range: 10.0, ..point_at(at) };
+			for axis in [Vec3::NEG_Z, Vec3::Z, Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
+				add_shadow_block(&mut groups, Ref::new(), at + axis * 5.0, 1.5);
+				if i == 0 {
+					break;
+				}
+			}
+			lights.push(light);
+		}
+		for faces in [13usize, 37, 55] {
+			let mut held = Held::default();
+			let mut before = Vec::new();
+			for frame in 8..=24 {
+				let mut now = Vec::new();
+				if frame >= 9 {
+					for (i, light) in lights[..=faces / 6].iter_mut().enumerate() {
+						light.brightness = if frame <= 16 && frame % 2 == 1 { 1.1 } else { 1.0 };
+						now.push(Lamp { key: i as u64, ..Lamp::of(light) });
+					}
+				}
+				let count = held.drawn((&groups, &now), (&groups, &before), &view, &view, frame as f32 / 60.0);
+				let expected = match (faces, frame) {
+					(55, 9..=16) => if frame % 2 == 1 { 48 } else { 43 },
+					(55, 17) => 12,
+					(_, 9..=16) => faces as u64,
+					_ => 0,
+				};
+				let waiting = if faces == 55 && (9..=16).contains(&frame) { 2.0 } else { 0.0 };
+				assert_eq!((held.lit.maps, held.lit.waiting), (expected as f64, waiting), "{faces} faces, frame {frame}");
+				assert_eq!(count, Count { draws: 3 * expected, triangles: 16 * expected }, "{faces} faces, frame {frame}");
+				before = now;
+			}
+		}
+	}
+
 	#[test]
 	fn lights_that_wait_their_turn_are_counted() {
 		// (client 0.751: forty lamps due in every frame, eight of them drawn, cost .16 ms more than those eight alone)

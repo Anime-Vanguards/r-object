@@ -7922,6 +7922,33 @@ mod rate_tests {
 		}
 	}
 
+	// Studio 0.751, 60/s, 1.55 s life, 48 frames looking down, 48 in or out of view, then 24 down.
+	// The last seven return samples implied 94 / 45 / 20 particles (continuous / away / Clear).
+	// The capture missed its growth control. Pin the deterministic grid here, not the noisy counters.
+	#[test]
+	fn a_camera_turn_stops_births_but_leaves_the_stock_ageing() {
+		let frames: Vec<_> = (0..=120).map(|i| i as f32 / 60.0).collect();
+		let down = [(0.0, 1.0)];
+		let away = [(0.0, 1.0), (frames[48], 0.0), (frames[96], 1.0)];
+		let stock = |view: &[(f32, f32)], clears: Vec<f32>| {
+			let base = Timeline { enabled: vec![(0.0, true)], clears, ..Default::default() };
+			let timeline = Timeline::watched(&base, view, &frames, None, 0.0);
+			let mut scan = RateScan::new(0.0, 60.0, 1.55);
+			let mut counts = Vec::new();
+			for index in [45, 93, 114, 115, 116, 117, 118, 119, 120] {
+				let now = timeline.particle_time(0.0, frames[index]);
+				let cleared = timeline.last_clear(frames[index]).unwrap_or(f32::NEG_INFINITY);
+				scan.step(&frames[..=index], |_| 1.0, &timeline, 0.0, now, cleared, 1.55, Rates { channel: None, file: 60.0 }, true, |_, _, _, _| unreachable!());
+				counts.push(scan.live.iter().filter(|birth| !expired(now - birth.pt, now - birth.cur_s, 1.55)).count());
+			}
+			counts
+		};
+		// At frame 93 the away stock is still alive but out of view. Its oldest particles expire on return.
+		assert_eq!(stock(&down, vec![]), [44, 92, 93, 93, 93, 93, 93, 93, 93]);
+		assert_eq!(stock(&away, vec![]), [44, 47, 45, 45, 45, 45, 45, 45, 45]);
+		assert_eq!(stock(&down, vec![frames[97]]), [44, 92, 18, 19, 20, 21, 22, 23, 24]);
+	}
+
 	#[test]
 	fn a_rate_scan_steps_as_one_by_one() {
 		let slowed = Timeline { enabled: vec![(0.0, true)], time_scale: vec![(0.0, 1.0), (0.4, 0.3)], spawn_scale: vec![(0.0, 1.0), (0.4, 0.3)], ..Default::default() };

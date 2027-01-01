@@ -1010,6 +1010,20 @@ mod tests {
 	}
 
 	#[test]
+	fn a_moving_caster_at_level_five_draws_no_sun_maps() {
+		let mut scene = crate::scene::extract::extract(&ModelBuilder::new("Sun").into_document());
+		scene.environment.global_shadows = true;
+		let place = Vec3::NEG_Z * 24.0;
+		let shadows = |level| {
+			let quality = super::super::prices::Quality::of_scale(level, None, true);
+			let sun = super::super::attribute::sun_shadows(&scene, &quality);
+			redrawn(&[place], None, sun, moved(0, place + Vec3::X)).shadows
+		};
+		assert_eq!(shadows(5), Count::default());
+		assert!(shadows(21).draws > 0);
+	}
+
+	#[test]
 	fn a_world_at_rest_draws_no_shadows_and_a_part_that_moves_the_maps_it_casts_into() {
 		let (near, far) = (Vec3::new(0.0, 0.0, -30.0), Vec3::new(0.0, 0.0, -400.0));
 		let lit = Skylit { casts: true, ..Default::default() };

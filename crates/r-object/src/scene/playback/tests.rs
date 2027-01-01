@@ -2486,6 +2486,78 @@
 		assert!((4..=5).contains(&stream.len()) && stream.iter().all(|&age| age < 0.5), "{stream:?}");
 	}
 
+	// A stationary stream on the recorded 60 Hz grid. Compare equal ages after a
+	// camera cut, an Enabled change and an uninterrupted run.
+	fn stream_after_gap(rate: f32, life: f32, start: u32, back: u32, end: u32, away: bool, disabled: bool) -> Vec<usize> {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::{InstanceBuilder, types::NumberRange};
+		let mut model = ModelBuilder::new("Fx");
+		let part = model.part(&PartSpec { name: "Anchor".into(), size: Vec3::ONE, transparency: 1.0, ..Default::default() });
+		model.child(part, InstanceBuilder::new("ParticleEmitter").with_name("Dust")
+			.with_property("Rate", rate).with_property("Lifetime", NumberRange::new(life, life))
+			.with_property("Speed", NumberRange::new(0.0, 0.0)));
+		let mut document = model.into_document();
+		let at = |i: u32| i as f32 / 60.0;
+		let look = |i, x| ViewerKey {
+			at: at(i), cframe: [x, 0.0, 24.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0, aspect: 16.0 / 9.0,
+		};
+		let switch = |i, on| Action { at: at(i), target: "Fx.Anchor.Dust".into(), enabled: Some(on), ..Default::default() };
+		let playback = Playback {
+			viewer: vec![look(0, 0.0), look(start, if away { 200.0 } else { 0.0 }), look(back, 0.0)],
+			actions: if disabled { vec![switch(start, false), switch(back, true)] } else { vec![] },
+			frames: Some((0..=end).map(at).collect()),
+			..Default::default()
+		};
+		let mut resolved = playback.resolve_at(&document, at(back)).unwrap();
+		(back..=end).map(|i| {
+			if i != back && !resolved.at(at(i)) {
+				resolved = playback.resolve_at(&document, at(i)).unwrap();
+			}
+			let scene = drawn_scene(&resolved, &mut document);
+			crate::render::particles::for_cost(&scene.particles[0]).len()
+		}).collect()
+	}
+
+	/// Client 0.751, equal 330-frame arms with a 60-frame gap. A four-second
+	/// cap separates continued ageing from a freeze even after 105 frames back.
+	#[test]
+	fn a_gap_costs_a_second_of_births_at_both_long_and_capped_lifetimes() {
+		for life in [8.0, 4.0] {
+			let tail = |away| stream_after_gap(60.0, life, 165, 225, 329, away, false);
+			let (full, cut) = (tail(false), tail(true));
+			for (&a, &b) in full.iter().zip(&cut).rev().take(15) {
+				assert_eq!(a, b + 60);
+				if life == 4.0 {
+					assert_eq!((a, b), (240, 180));
+				}
+			}
+		}
+	}
+
+	/// Client 0.751, Rate 11. The two returns agreed on 97 of 99 frames,
+	/// differing by a single particle on the other two.
+	#[test]
+	fn a_camera_gap_and_a_disabled_stream_return_within_one_particle() {
+		let run = |away, disabled| stream_after_gap(11.0, 30.0 / 11.0, 220, 295, 393, away, disabled);
+		let (full, cut, stopped) = (run(false, false), run(true, false), run(false, true));
+		assert!(full.iter().all(|&n| (30..=31).contains(&n)));
+		assert_eq!(&cut[..6], &[16, 16, 16, 16, 17, 17]);
+		assert!(cut.iter().zip(&stopped).all(|(&a, &b)| a.abs_diff(b) <= 1));
+		for counts in [cut, stopped] {
+			let mut tail = counts[89..].to_vec();
+			tail.sort_unstable();
+			assert_eq!((tail[4], tail[5]), (17, 17));
+		}
+	}
+
+	#[test]
+	#[ignore = "One 0.751 take matched 97 of 99 frames. Confirm the restart phase before changing Enabled."]
+	fn a_disabled_stream_tracks_the_timing_of_a_camera_gap() {
+		let run = |away, disabled| stream_after_gap(11.0, 30.0 / 11.0, 220, 295, 393, away, disabled);
+		let (cut, stopped) = (run(true, false), run(false, true));
+		assert!(cut.iter().zip(&stopped).filter(|(a, b)| a == b).count() >= 97);
+	}
+
 	/// Client 0.751 with each frame held to a length: Rate 40 gave 39 a second at frames of 33 and 40 ms, 2.6 to 2.7 a frame at 100, 150
 	/// and 250 ms.
 	#[test]
