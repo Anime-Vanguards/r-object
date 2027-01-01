@@ -213,6 +213,11 @@ impl Frustum {
 		true
 	}
 
+	/// [`Frustum::intersects`] by the view's four sides alone, for what is not drawn at the depth it stands at.
+	pub fn intersects_sides(&self, bounds: Bounds) -> bool {
+		self.planes[..4].iter().zip(&self.abs_normals).all(|(plane, normal)| plane.truncate().dot(bounds.center) + plane.w + normal.dot(bounds.extent) >= 0.0)
+	}
+
 	/// Strictly inside `intersects` with generous margin so any box containing `[low, high]`
 	/// is guaranteed to pass [`Frustum::intersects`] even under `Bounds::new` rounding.
 	#[doc(hidden)]

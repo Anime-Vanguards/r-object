@@ -1355,6 +1355,101 @@
 		assert!(vertices.len() / 6 <= (MAX_OVERDRAW * 1.12) as usize, "{}", vertices.len() / 6);
 	}
 
+	/// A FacingCameraWorldUp quad counts by what it covers of the view: its two triangles as they are drawn, though it leans, lies back or
+	/// has its middle beside the view. Checked with 100 x 100 rays from the eye, which meet them no nearer than the near plane. The estimate
+	/// that says whether to count them at all isn't below that for any of these.
+	#[test]
+	fn a_leaning_quad_counts_as_it_lands_on_the_view() {
+		let facing = ParticleEmitter { orientation: 1, bursts: vec![(2.0, 1)], ..emitter() };
+		let made = simulate(&facing)[0];
+		let (mut wrong, mut most) = (Vec::new(), 0.0f32);
+		let mut check = |name: String, axes: glam::Mat3, fov: f32, aspect: f32, particle: Particle| {
+			let camera = Camera::perspective(Vec3::ZERO, glam::Affine3A::from_mat3(axes), fov, 0.1);
+			let view = camera.view_projection(aspect);
+			let mut vertices: Vec<ParticleVertex> = Vec::new();
+			quads(&facing, &[particle], &camera, 1.0, Some(&view), &mut vertices);
+			let triangles: Vec<[Vec3; 3]> = vertices.chunks_exact(3).map(|corners| [0, 1, 2].map(|corner| Vec3::from(corners[corner].position))).collect();
+			let tan = (fov.to_radians() * 0.5).tan();
+			let met = |ray: Vec3| {
+				triangles.iter().filter(|[a, b, c]| {
+					let normal = (b - a).cross(c - a);
+					let depth = a.dot(normal) / ray.dot(normal);
+					let inside = |from: &Vec3, to: &Vec3| (to - from).cross(ray * depth - from).dot(normal) >= 0.0;
+					depth >= 0.1 && inside(a, b) && inside(b, c) && inside(c, a)
+				}).count()
+			};
+			let across = |index: usize| (index as f32 + 0.5) / 50.0 - 1.0;
+			let drawn = (0..10_000).map(|index| met(axes * Vec3::new(across(index % 100) * tan * aspect, across(index / 100) * tan, -1.0))).sum::<usize>() as f32 / 1e4;
+			let counted = coverage(&facing, &[particle], &camera, aspect, 1.0);
+			let summary = precompute_emitter(&facing, &[particle]).1;
+			let near = coverage_depth(&facing, &camera, camera.depth(particle.position), camera.depth(particle.position)).unwrap();
+			let bound = covers_at_most(&facing, &summary, &camera, aspect, near);
+			if (counted - drawn).abs() > 0.02 || bound < counted - 1e-4 {
+				wrong.push(format!("{name}: counted {counted}, at most {bound}, drawn {drawn}"));
+			}
+			most = most.max(counted);
+			counted
+		};
+		let still = |position: Vec3, size: f32| Particle { position, size, rotation: 0.0, squash: 0.0, ..made };
+		// a square view of 2 degrees, the quad's middle 8.5 studs to its right and 6 ahead: it covers all of it
+		let leaning = glam::Mat3::from_cols(Vec3::new(0.28, 0.96, 0.0), Vec3::new(-0.96, 0.28, 0.0), Vec3::Z);
+		assert!((check("from beside".into(), leaning, 2.0, 1.0, still(Vec3::new(1.228, 8.496, -6.0), 5.0)) - 1.0).abs() < 1e-4);
+		// 4 by 4 studs of a level view of 20 by 20, and leaning by 60 degrees half as much
+		for (roll, share) in [(0.0f32, 0.04), (60.0, 0.02)] {
+			let axes = glam::Mat3::from_rotation_z(roll.to_radians());
+			assert!((check(format!("rolled by {roll}"), axes, 90.0, 1.0, still(Vec3::NEG_Z * 10.0, 2.0)) - share).abs() < 1e-4);
+		}
+		for pitch in [-90, -60, -20, 0, 35, 90] {
+			for (roll, place) in [0, 25, 90, 130].into_iter().flat_map(|roll| [(0.0, 0.0), (0.3, -0.2), (-0.7, 0.8), (1.6, 0.4)].map(|place| (roll, place))) {
+				for (ahead, rotation, squash) in [(0.3, 0.0, 0.0), (1.2, 30.0, 0.5), (4.0, 100.0, -1.5)] {
+					for (fov, aspect) in [(100.0f32, 1.0f32), (40.0, 2.25)] {
+						let axes = glam::Mat3::from_rotation_x((pitch as f32).to_radians()) * glam::Mat3::from_rotation_z((roll as f32).to_radians());
+						let half = (fov.to_radians() * 0.5).tan() * ahead;
+						let particle = Particle { rotation, squash, ..still(axes * Vec3::new(place.0 * half * aspect, place.1 * half, -ahead), 1.0) };
+						check(format!("pitch {pitch}, roll {roll}, at {place:?}, {ahead} ahead, field of view {fov}"), axes, fov, aspect, particle);
+					}
+				}
+			}
+		}
+		assert!(most > 0.9 && wrong.is_empty(), "{most}, {wrong:#?}");
+		// A square over the view 6 studs ahead shows nothing with a ZOffset of 6 or more, nor within 0.1 of that, where the near plane is; nor
+		// 0.05 ahead. Of an upright one seen from 60 degrees above it a ZOffset can leave a part.
+		let level = Camera::perspective(Vec3::ZERO, glam::Affine3A::IDENTITY, 90.0, 0.1);
+		let covers = |z_offset: f32, camera: &Camera, particle: Particle| coverage(&ParticleEmitter { z_offset, ..facing.clone() }, &[particle], camera, 1.0, 1.0);
+		let ahead = |studs: f32| still(Vec3::NEG_Z * studs, 20.0);
+		let all = |share: f32| (share - 1.0).abs() < 1e-4;
+		assert_eq!([0.0, -3.0, 5.85, 5.95, 6.0, 10.0].map(|z_offset| covers(z_offset, &level, ahead(6.0))).map(all), [true, true, true, false, false, false]);
+		assert_eq!([5.95, 6.0, 10.0].map(|z_offset| covers(z_offset, &level, ahead(6.0))), [0.0; 3]);
+		assert!(covers(0.0, &level, ahead(0.05)) == 0.0 && all(covers(0.0, &level, ahead(0.15))));
+		// (one moved away from the eye shows there too, and the estimate knows)
+		let away = ParticleEmitter { z_offset: -3.0, ..facing.clone() };
+		let summary = precompute_emitter(&away, &[still(Vec3::NEG_Z * 0.05, 0.04)]).1;
+		let bound = covers_at_most(&away, &summary, &level, 1.0, coverage_depth(&away, &level, 0.05, 0.05).unwrap());
+		let counted = covers(-3.0, &level, still(Vec3::NEG_Z * 0.05, 0.04));
+		assert!((counted - 0.64).abs() < 1e-3 && bound >= counted, "{counted}, at most {bound}");
+		// (nor is it below a square that a ZOffset towards the eye leaves a strip of there)
+		let (toward, small) = (ParticleEmitter { z_offset: 0.01, ..facing.clone() }, glam::Mat3::from_rotation_x(-45f32.to_radians()));
+		let pitched = Camera::perspective(Vec3::ZERO, glam::Affine3A::from_mat3(small), 90.0, 0.1);
+		let strip = still(small * Vec3::NEG_Z * 0.01, 0.01);
+		let bound = covers_at_most(&toward, &precompute_emitter(&toward, &[strip]).1, &pitched, 1.0, coverage_depth(&toward, &pitched, 0.01, 0.01).unwrap());
+		let counted = covers(0.01, &pitched, strip);
+		assert!(counted > 0.01 && bound >= counted, "{counted}, at most {bound}");
+		// a square with a corner in the eye, seen from its edge, covers nothing whatever its ZOffset
+		let down = Camera::perspective(Vec3::ZERO, glam::Affine3A::from_mat3(glam::Mat3::from_cols(Vec3::X, Vec3::NEG_Z, Vec3::Y)), 70.0, 0.1);
+		for (z_offset, size) in [0.0, -1.0, 0.5].into_iter().flat_map(|z_offset| [1.0, 17.0, 2000.0].map(|size| (z_offset, size))) {
+			assert_eq!(covers(z_offset, &down, still(Vec3::new(size, -size, 0.0), size)), 0.0, "ZOffset {z_offset}, Size {size}");
+		}
+		// (and one as large as any covers no more than the view)
+		for size in [1e4, 1e7, 1e10] {
+			let counted = covers(0.0, &down, still(Vec3::new(2.0, -6.0, -5.0), size));
+			assert!((0.0..=1.0).contains(&counted), "Size {size}: {counted}");
+		}
+		let steep = Camera::perspective(Vec3::ZERO, glam::Affine3A::from_mat3(glam::Mat3::from_rotation_x(-60f32.to_radians())), 90.0, 0.1);
+		let upright = still(steep.world.transform_vector3(Vec3::NEG_Z * 4.0), 2.0);
+		let [whole, part, none] = [0.0, 4.0, 6.0].map(|z_offset| covers(z_offset, &steep, upright));
+		assert!(part > 0.1 * whole && part < 0.9 * whole && none == 0.0, "{whole} {part} {none}");
+	}
+
 	#[test]
 	fn zoffset_clips_overdraw_without_resizing_the_particle() {
 		let camera = Camera::perspective(Vec3::ZERO, glam::Affine3A::IDENTITY, 90.0, 0.25);
@@ -1398,6 +1493,244 @@
 		assert_eq!(coverage(&burst, &[particle], &camera, 1.0, 1.0), 0.0);
 		burst.z_offset = 0.0;
 		assert_eq!(coverage_depth(&burst, &camera, -1.0, depth), Some(camera.near));
+	}
+
+	/// A place in clip space as the shader takes it (common.wgsl `clip_position`: each product and its sum rounded once).
+	fn as_shaded(view: &Mat4, at: Vec3) -> glam::Vec4 {
+		let step = |column: glam::Vec4, by: f32, sum: glam::Vec4| glam::Vec4::from_array(std::array::from_fn(|index| column[index].mul_add(by, sum[index])));
+		step(view.z_axis, at.z, step(view.y_axis, at.y, view.x_axis * at.x)) + view.w_axis
+	}
+
+	/// It at the depth the emitter's ZOffset gives it there (particle.wgsl `particle_vertex`).
+	fn at_offset(clip: glam::Vec4, camera: &Camera, z_offset: f32) -> glam::Vec4 {
+		let (moved, share) = (clip.w - z_offset, camera.far_share());
+		if z_offset == 0.0 { clip } else { clip.with_z(clip.w * (camera.near / if moved.abs() < 1e-6 { -1e-6 } else { moved } - share) / (1.0 - share)) }
+	}
+
+	/// The corners of a FacingCameraWorldUp square as it is drawn: top left, top right, bottom left, bottom right.
+	fn upright(particle: &Particle, camera: &Camera) -> [Vec3; 4] {
+		let axes = (Vec3::from(camera.world.matrix3.x_axis), Vec3::Y);
+		quad_corners(particle.position, axes, particle.size, 1.0, particle.rotation.to_radians().sin_cos(), false).0
+	}
+
+	/// The part of the view a triangle in clip space covers, clipped in 64 bits.
+	fn clipped_area(triangle: [glam::Vec4; 3]) -> f32 {
+		let planes: [fn(glam::DVec4) -> f64; 6] = [|c| c.w - c.z, |c| c.z, |c| c.w + c.x, |c| c.w - c.x, |c| c.w + c.y, |c| c.w - c.y];
+		let mut polygon = triangle.map(|corner| corner.as_dvec4()).to_vec();
+		for side in planes {
+			let edges = polygon.iter().zip(polygon.iter().cycle().skip(1));
+			let cut = |(&from, &to): (&glam::DVec4, &glam::DVec4)| {
+				let (a, b) = (side(from), side(to));
+				[(a >= 0.0).then_some(from), ((a >= 0.0) != (b >= 0.0)).then(|| from + (to - from) * (a / (a - b)))]
+			};
+			polygon = edges.flat_map(cut).flatten().collect();
+		}
+		let on_view: Vec<glam::DVec2> = polygon.iter().filter(|corner| corner.w > 0.0).map(|corner| glam::DVec2::new(corner.x, corner.y) / corner.w).collect();
+		(on_view.iter().zip(on_view.iter().cycle().skip(1)).map(|(from, to)| from.perp_dot(*to)).sum::<f64>().abs() * 0.125) as f32
+	}
+
+	/// A FacingCameraWorldUp square counts for what it shows where a plane it is clipped at lies within rounding of it. The shader rounds a
+	/// corner's depth once a product, the processor in separate steps: in each of these the second is on the hidden side for all four corners
+	/// and the first is not. Just beyond that it counts nothing.
+	#[test]
+	fn an_upright_square_within_rounding_of_a_plane_counts_as_shown() {
+		let axes = glam::Mat3::from_cols(Vec3::new(0.8, 0.0, -0.6), Vec3::Y, Vec3::new(0.6, 0.0, 0.8));
+		let placed = |eye: Vec3, near: f32| Camera::perspective(eye, glam::Affine3A::from_mat3_translation(axes, eye), 30.0, near);
+		let made = simulate(&ParticleEmitter { bursts: vec![(0.0, 1)], ..emitter() })[0];
+		// (the eye, the near plane, the square's middle and Size, its ZOffset, the depth its corners have to pass, how far the ZOffset has to
+		// move for it to be well before that)
+		let cases = [
+			("at the near plane by a ZOffset", Vec3::new(21.0, 0.0, 86.5), 0.1, Vec3::new(17.999_992, 0.0, 82.5), 2.5, 4.900005, 0.1, 0.01),
+			("at the near plane by a ZOffset away from the eye", Vec3::new(58.0, 0.0, 50.75), 10.0, Vec3::new(54.4, 0.0, 45.95), 2.5, -3.999998, 10.0, 0.01),
+			("at the near plane without a ZOffset", Vec3::new(38.5, 0.0, 26.0), 0.1, Vec3::new(38.44, 0.0, 25.92), 0.25, 0.0, 0.1, 0.01),
+			("at the eye", Vec3::new(62.5, 0.0, 41.5), 0.1, Vec3::new(62.499_992, 0.0, 41.499_992), 0.25, -1.0, 1.0, 1.0),
+		];
+		for (name, eye, near, center, size, z_offset, plane, away) in cases {
+			let camera = placed(eye, near);
+			let view = camera.view_projection(1.0);
+			for rotation in [0.0, 45.0] {
+				let burst = ParticleEmitter { orientation: 1, z_offset, ..emitter() };
+				let particle = Particle { position: center, size, rotation, ..made };
+				let counted = |emitter: &ParticleEmitter| (coverage(emitter, &[particle], &camera, 1.0, 1.0), world_up_shows(emitter, &[particle], &camera, &view, 1.0, Vec3::ZERO));
+				if rotation == 0.0 {
+					let corners = upright(&particle, &camera).map(|corner| (as_shaded(&view, corner).w, (view * corner.extend(1.0)).w));
+					let shown = |depth: f32| if name == "at the eye" { depth > 0.0 } else { depth - z_offset >= plane };
+					assert!(corners.iter().all(|&(fused, separate)| shown(fused) && !shown(separate)), "{name}: {corners:?}");
+				}
+				let (share, shows) = counted(&burst);
+				// (0.996 in the eye by 32-bit rounding; turned by 45 degrees it leaves the view's corners out)
+				assert!(shows && share > if rotation == 0.0 { 0.99 } else { 0.8 } && share < 1.001, "{name}, Rotation {rotation}: {share}");
+				let summary = precompute_emitter(&burst, &[particle]).1;
+				let depth = camera.depth(center);
+				let bound = covers_at_most(&burst, &summary, &camera, 1.0, coverage_depth(&burst, &camera, depth, depth).unwrap());
+				assert!(bound >= share - 1e-4, "{name}, Rotation {rotation}: {share}, at most {bound}");
+				// enough of them to be thinned
+				assert!(coverage(&burst, &vec![particle; 6000], &camera, 1.0, 1.0) > MAX_OVERDRAW, "{name}, Rotation {rotation}");
+				assert_eq!(counted(&ParticleEmitter { z_offset: z_offset + away, ..burst }), (0.0, false), "{name}, Rotation {rotation}, {away} nearer");
+			}
+		}
+	}
+
+	/// A FacingCameraWorldUp square right before the eye counts for the whole view if a ZOffset away from the eye puts it past the near plane,
+	/// as a desktop card draws it from 2^-20 to 2^-149 studs ahead, by Vulkan and by DirectX 12 (Windows' software adapter down to about 2^-24;
+	/// recorded_world_up_tests `squares_a_zoffset_leaves_at_the_near_plane_are_thinned` renders one). In the eye and behind it, without a ZOffset and with one towards the eye it counts nothing.
+	#[test]
+	fn an_upright_square_right_before_the_eye_counts_as_shown() {
+		let camera = Camera::perspective(Vec3::ZERO, glam::Affine3A::IDENTITY, 90.0, 0.1);
+		let made = simulate(&ParticleEmitter { bursts: vec![(0.0, 1)], ..emitter() })[0];
+		let counted = |ahead: f32, size: f32, rotation: f32, z_offset: f32| {
+			let (burst, particle) = (ParticleEmitter { orientation: 1, z_offset, ..emitter() }, Particle { position: Vec3::NEG_Z * ahead, size, rotation, ..made });
+			let shows = world_up_shows(&burst, &[particle], &camera, &camera.view_projection(1.0), 1.0, Vec3::ZERO);
+			let bound = covers_at_most(&burst, &precompute_emitter(&burst, &[particle]).1, &camera, 1.0, coverage_depth(&burst, &camera, ahead, ahead).unwrap());
+			(coverage(&burst, &vec![particle; 12_000], &camera, 1.0, 1.0) / 12_000.0, shows, bound)
+		};
+		let near = 2f32.powi(-21);
+		// (the last is small, and its estimate has to be as large)
+		for (ahead, size) in [(near, 0.125), (near, 3.0), (near, 1000.0), (near / 4.0, 3.0), (2f32.powi(-40), 3.0), (2f32.powi(-80), 0.125), (f32::from_bits(1), 0.125), (1e-9, 1e-7)] {
+			for rotation in [0.0, 20.0, 45.0] {
+				let (share, shows, bound) = counted(ahead, size, rotation, -1.0);
+				assert!((share - 1.0).abs() < 1e-3 && shows && bound == 1.0, "Size {size}, Rotation {rotation}, {ahead:e} ahead: {share}, at most {bound}");
+			}
+		}
+		for (ahead, z_offset) in [(0.0, -1.0), (-near, -1.0), (-f32::from_bits(1), -1.0), (near, 0.0), (near, 1.0)] {
+			let (share, shows, _) = counted(ahead, 0.125, 0.0, z_offset);
+			assert!(share == 0.0 && !shows, "{ahead:e} ahead, ZOffset {z_offset}: {share}");
+		}
+	}
+
+	/// A FacingCameraWorldUp square counts for its two triangles as the shader places them, within a hundredth and 1/5000 of the view: 2,500
+	/// random ones for each kind of view, up to 50,000 studs out, within rounding of the near plane, of the eye and of where a ZOffset ends at
+	/// the eye. Placed in separate steps, many would count for something else. And 20,000 from 2^-40 to 2^-10 studs before an eye at the world's
+	/// middle, where a place isn't rounded.
+	#[test]
+	fn upright_squares_count_for_what_the_shader_shows() {
+		let made = simulate(&ParticleEmitter { bursts: vec![(0.0, 1)], ..emitter() })[0];
+		let (mut wrong, mut vertices) = (Vec::new(), Vec::<ParticleVertex>::new());
+		// what it shows and, placed in separate steps, would show: None for one that is not drawn or shows nothing either way
+		let mut compare = |name: &str, camera: &Camera, particle: Particle, z_offset: f32| {
+			let view = camera.view_projection(1.0);
+			let emitter = ParticleEmitter { orientation: 1, z_offset, ..emitter() };
+			vertices.clear();
+			quads_at(&emitter, &[particle], camera, 1.0, 1.0, Some(&view), true, &mut vertices, None);
+			let landed = |place: &dyn Fn(Vec3) -> glam::Vec4| {
+				let [top_left, top_right, bottom_left, bottom_right] = upright(&particle, camera).map(|corner| at_offset(place(corner), camera, z_offset));
+				clipped_area([top_left, bottom_left, bottom_right]) + clipped_area([top_left, bottom_right, top_right])
+			};
+			let (shown, apart) = (landed(&|corner| as_shaded(&view, corner)), landed(&|corner| view * corner.extend(1.0)));
+			let counted = coverage(&emitter, &[particle], camera, 1.0, 1.0);
+			if vertices.is_empty() || shown.max(counted) <= 1e-6 {
+				return None;
+			}
+			if (counted - shown).abs() > shown * 0.01 + 2e-4 || (counted <= 1e-6 && shown > 1e-5) {
+				wrong.push(format!("{name}: counts {counted}, shows {shown}: {camera:?}, {particle:?}, ZOffset {z_offset}"));
+			}
+			Some((shown, apart))
+		};
+		let from = |axes: glam::Mat3, eye: Vec3| glam::Affine3A::from_mat3_translation(axes, eye);
+		// a square whose lower edge alone is past an orthographic view's near plane, and one 0.15 studs ahead of an eye 50,000 studs out both ways
+		let down = glam::Mat3::from_rotation_y(0.6435) * glam::Mat3::from_rotation_x(-std::f32::consts::FRAC_PI_4);
+		let edge = Particle { position: Vec3::new(9.893934, 9.611092, 9.858579), size: 5.0, rotation: 0.0, ..made };
+		let (shown, _) = compare("an edge past the near plane", &Camera::orthographic(from(down, Vec3::new(10.0, 5.0, 10.0)), 2.0), edge, 0.0).unwrap();
+		assert!(shown > 0.1 && shown < 0.2, "{shown}");
+		let (aside, out) = (glam::Mat3::from_cols(Vec3::new(0.8, 0.0, -0.6), Vec3::Y, Vec3::new(0.6, 0.0, 0.8)), Vec3::new(50_000.0, 0.0, 50_000.0));
+		let near_one = Particle { position: out - aside.z_axis * 0.15, size: 0.2, rotation: 0.0, ..made };
+		let (shown, _) = compare("far out", &Camera::perspective(out, from(aside, out), 70.0, 0.1), near_one, 0.0).unwrap();
+		assert!(shown > 0.999, "{shown}");
+		let mut rng = Rng::new(3, 5);
+		for reach in [300.0, 3000.0, 10_000.0, 50_000.0] {
+			// (the last is an orthographic view 5 studs high)
+			for near in [Some(0.01), Some(0.1), Some(10.0), None] {
+				let name = format!("{reach} studs out, near plane {near:?}");
+				let (mut compared, mut apart) = (0, 0);
+				for index in 0..2500 {
+					let mut within = |from: f32, to: f32| from + (to - from) * rng.unit();
+					let (turned, pitch, roll) = (within(-3.0, 3.0), if index % 3 == 0 { 0.0 } else { within(-1.5, 1.5) }, if index % 5 == 0 { within(-1.0, 1.0) } else { 0.0 });
+					let axes = glam::Mat3::from_rotation_y(turned) * glam::Mat3::from_rotation_x(pitch) * glam::Mat3::from_rotation_z(roll);
+					let stand = Vec3::new(within(-reach, reach), within(-reach, reach) * 0.2, within(-reach, reach));
+					let camera = near.map_or_else(|| Camera::orthographic(from(axes, stand), 5.0), |near| Camera::perspective(stand, from(axes, stand), 60.0, near));
+					let (near, rounding) = (near.unwrap_or(0.1), reach * 4e-7);
+					// at the near plane by a ZOffset, at the eye by one, in the eye with one away from it, at the near plane without one
+					let (ahead, z_offset) = match index % 4 {
+						0 | 1 => {
+							let ahead = within(0.2, 20.0);
+							(ahead, ahead - if index % 4 == 0 { near } else { 0.0 } + within(-rounding, rounding))
+						}
+						2 => (within(0.0, rounding), -near - 1.0),
+						_ => (near + within(-0.5, 0.5) * near.min(1.0), 0.0),
+					};
+					let particle = Particle { position: stand - axes.z_axis * ahead, size: ahead.max(0.1) * within(0.3, 2.0), rotation: if index % 8 < 4 { 0.0 } else { within(0.0, 360.0) }, ..made };
+					if let Some((shown, separate)) = compare(&name, &camera, particle, z_offset) {
+						compared += 1;
+						apart += usize::from((shown - separate).abs() > shown * 0.01 + 2e-4);
+					}
+				}
+				assert!(compared > 1000 && (near.is_none() || apart > 25), "{name}: {compared} compared, {apart} of them other in separate steps");
+			}
+		}
+		let mut compared = 0;
+		for index in 0..20_000 {
+			let mut within = |from: f32, to: f32| from + (to - from) * rng.unit();
+			let (ahead, near) = (2f32.powf(within(-40.0, -10.0)), [0.05, 0.1, 1.0, 10.0][index % 4]);
+			let axes = glam::Mat3::from_rotation_x([0.0, within(-1.5, 1.5), 2f32.powf(within(-24.0, -2.0))][index / 4 % 3]);
+			let size = [within(0.05, 3.0), 2f32.powf(within(-20.0, 0.0)), ahead * within(0.2, 20.0)][index / 12 % 3];
+			let z_offset = [-within(0.0, 1.2) * near - 0.01, -2f32.powf(within(-24.0, 2.0)), 2f32.powf(within(-24.0, 0.0))][index / 36 % 3];
+			let particle = Particle { position: axes * Vec3::NEG_Z * ahead, size, rotation: if index % 2 == 0 { 0.0 } else { within(0.0, 360.0) }, ..made };
+			compared += usize::from(compare("right before the eye", &Camera::perspective(Vec3::ZERO, from(axes, Vec3::ZERO), 60.0, near), particle, z_offset).is_some());
+		}
+		assert!(compared > 2000, "{compared} compared right before the eye");
+		assert!(wrong.is_empty(), "{} squares count for something else than they show: {:#?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+	}
+
+	/// A square near the eye and the near plane that shows more than a millionth of the view takes its room among the view's 16,000 particles and
+	/// isn't passed over when the view's coverage is counted: 240,000 random ones, of the three orientations that let a square tilt, with a
+	/// ZOffset either way or none. Each has room before an emitter of 16,000, which it then leaves out. Among those that show, at least 50 for
+	/// each orientation have no corner past the near plane at the depth their ZOffset gives them, some by a ZOffset that leaves corners behind
+	/// the eye, some behind it already with none left there. (The velocity orientations' squares are small enough for their emitter's box to hold.)
+	#[test]
+	fn a_square_that_shows_near_the_eye_takes_its_room() {
+		let made = simulate(&ParticleEmitter { bursts: vec![(0.0, 1)], ..emitter() })[0];
+		let large = ParticleEmitter { bursts: vec![(0.0, MOST_OUT as u32)], ..emitter() };
+		let summary = |emitter: &ParticleEmitter, particles: &[Particle]| precompute_emitter(emitter, particles).1;
+		let mut emitters = [emitter(), large];
+		let last = summary(&emitters[1], &simulate(&emitters[1]));
+		let mut prepared = PreparedParticles { particles: vec![Vec::new(); 2], pre: Vec::new(), groups: Vec::new(), summaries: vec![last; 2], drawn_count: 0 };
+		let (mut missed, mut strips, mut vertices) = (Vec::new(), [[0; 2]; 4], Vec::<ParticleVertex>::new());
+		let mut rng = Rng::new(15, 185);
+		for index in 0..240_000 {
+			let mut within = |from: f32, to: f32| from + (to - from) * rng.unit();
+			let (orientation, near) = (1 + index % 3, [0.05, 0.1, 1.0, 10.0][index as usize / 3 % 4]);
+			let axes = glam::Mat3::from_rotation_y(within(-3.0, 3.0)) * glam::Mat3::from_rotation_x(within(-1.5, 1.5)) * glam::Mat3::from_rotation_z(if index % 5 == 0 { within(-1.0, 1.0) } else { 0.0 });
+			let eye = Vec3::new(within(-100.0, 100.0), within(-20.0, 20.0), within(-100.0, 100.0));
+			let camera = Camera::perspective(eye, glam::Affine3A::from_mat3_translation(axes, eye), 70.0, near);
+			let size = within(0.05, if orientation == 1 { 3.0 } else { 0.7 });
+			let ahead = within(0.0, 1.0) * [0.3, 1.0, near * 1.5][index as usize / 12 % 3];
+			let z_offset = if index % 7 == 0 { 0.0 } else { within(-1.0, 1.0) * (1.2 * near + 2.0 * size) };
+			let position = eye + axes * Vec3::new(within(-0.5, 0.5) * size, within(-0.5, 0.5) * size, -ahead);
+			let velocity = Vec3::new(within(-1.0, 1.0), within(-1.0, 1.0), within(-1.0, 1.0));
+			let particle = Particle { position, size, velocity, rotation: if index % 2 == 0 { 0.0 } else { within(0.0, 360.0) }, ..made };
+			(emitters[0].orientation, emitters[0].z_offset, emitters[0].cframe.translation) = (orientation, z_offset, position.into());
+			emitters[0].size_keys = vec![(0.0, size, 0.0), (1.0, size, 0.0)];
+			vertices.clear();
+			quads_at(&emitters[0], &[particle], &camera, 1.0, 1.0, None, false, &mut vertices, None);
+			let view = camera.view_projection(1.0);
+			let corners: Vec<_> = vertices.iter().map(|vertex| at_offset(as_shaded(&view, vertex.position.into()), &camera, z_offset)).collect();
+			let shown: f32 = corners.chunks_exact(3).map(|corners| clipped_area([corners[0], corners[1], corners[2]])).sum();
+			if shown <= 1e-6 {
+				continue;
+			}
+			if corners.iter().all(|corner| corner.w - z_offset < near) {
+				strips[orientation as usize][usize::from(corners.iter().all(|corner| corner.w > z_offset))] += 1;
+			}
+			emitters[1].cframe.translation = (eye - axes.z_axis * 60.0).into();
+			prepared.summaries[0] = summary(&emitters[0], &[particle]);
+			prepared.particles[0] = vec![particle];
+			let (left_out, unseen) = crowded_out(&emitters, &prepared, &camera, 1.0, 1.0);
+			if left_out != [false, true] || !unseen.is_empty() {
+				missed.push(format!("shows {shown}, near plane at {near}, {ahead} ahead, Orientation {orientation}, Size {size}, ZOffset {z_offset}"));
+			}
+		}
+		assert!(strips[1..].iter().flatten().all(|&strips| strips >= 50), "{strips:?}");
+		assert!(missed.is_empty(), "{} squares that show take no room: {:#?}", missed.len(), &missed[..missed.len().min(8)]);
 	}
 
 	#[test]
@@ -2261,25 +2594,81 @@
 		let near = |a: &[f32], b: &[f32]| assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-5), "{a:?} where {b:?}");
 		// corners top left, top right, bottom left, bottom right, as the frame reads them
 		let corners = |points: [[f32; 2]; 4]| points.map(|[x, y]| Vec3::new(x, y, 0.0));
-		let axes = (Vec3::X, Vec3::Y);
 
 		let square = corners([[-1.0, 1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, -1.0]]);
-		let quad = quad_layers(&layers(upright), &square, Vec3::ZERO, axes, (2.0, 2.0), [1.0, 1.0]);
-		near(&quad.vertex(square[0], 0.0, 0.0).layer_uv[..2], &[0.0, 0.0]);
+		let quad = quad_layers(&layers(upright), &square, (2.0, 2.0), [1.0, 1.0]);
+		near(&quad.vertex(0, 0.0, 0.0).layer_uv[..2], &[0.0, 0.0]);
 		near(&quad.warp_base, &[0.1, 0.0, 0.0, 0.1]);
 
 		// the frame's right along the screen's up, its down along the screen's right
 		let turned = corners([[-1.0, -1.0], [-1.0, 1.0], [1.0, -1.0], [1.0, 1.0]]);
-		let quad = quad_layers(&layers(upright), &turned, Vec3::ZERO, axes, (2.0, 2.0), [1.0, 1.0]);
-		near(&quad.vertex(turned[0], 0.0, 0.0).layer_uv[..2], &[0.0, 1.0]);
+		let quad = quad_layers(&layers(upright), &turned, (2.0, 2.0), [1.0, 1.0]);
+		near(&quad.vertex(0, 0.0, 0.0).layer_uv[..2], &[0.0, 1.0]);
 		near(&quad.warp_base, &[0.0, 0.1, -0.1, 0.0]);
 
 		// Squash 1: half as wide, twice as tall
 		let squashed = corners([[-0.5, 2.0], [0.5, 2.0], [-0.5, -2.0], [0.5, -2.0]]);
-		let quad = quad_layers(&layers(LayerPose { size: 0.5, ..upright }), &squashed, Vec3::ZERO, axes, (1.0, 4.0), [1.0, 1.0]);
-		near(&quad.vertex(squashed[0], 0.0, 0.0).layer_uv[..2], &[-0.5, -0.5]);
+		let quad = quad_layers(&layers(LayerPose { size: 0.5, ..upright }), &squashed, (1.0, 4.0), [1.0, 1.0]);
+		near(&quad.vertex(0, 0.0, 0.0).layer_uv[..2], &[-0.5, -0.5]);
 		near(&quad.warp_base, &[0.1, 0.0, 0.0, 0.1]);
 		near(&quad.warp_detail, &[0.2, 0.0, 0.0, 0.2]);
+	}
+
+	/// Under a rolled camera a FacingCameraWorldUp quad's right and up are not at right angles, and rolled by 90 degrees they lie on one
+	/// another. Its layers lie on it as on one a level camera sees, turned and squashed or not (our own choice: Studio's own layers on
+	/// such a quad are not measured).
+	#[test]
+	fn a_leaning_quads_layers_lie_on_it_as_on_an_upright_one() {
+		use crate::scene::particles::{Layer, Layers};
+		let constant = |value: f32| vec![(0.0, value, 0.0), (1.0, value, 0.0)];
+		let whole = Layer { texture: "rbxassetid://1".into(), size: constant(1.0), squash: constant(0.0), scroll_x: constant(0.0), scroll_y: constant(0.0), rotation: (0.0, 0.0), rot_speed: (0.0, 0.0) };
+		let layers = Layers { detail: Some(whole.clone()), warp: Some(whole), base_warp: constant(1.0), detail_warp: constant(1.0), erosion: constant(0.0) };
+		let layered = ParticleEmitter { orientation: 1, bursts: vec![(2.0, 1)], layers: Some(Box::new(layers)), ..emitter() };
+		for (rotation, squash) in [(0.0, 0.0), (40.0, 0.0), (0.0, 0.7), (110.0, -0.5)] {
+			let particle = Particle { rotation, squash, ..simulate(&layered)[0] };
+			let seen = |roll: f32| {
+				let world = glam::Affine3A::from_mat3_translation(glam::Mat3::from_rotation_z(roll), particle.position + Vec3::Z * 30.0);
+				let camera = Camera::perspective(world.translation.into(), world, 70.0, 0.1);
+				let (mut vertices, mut found): (Vec<ParticleVertex>, _) = (Vec::new(), Vec::new());
+				quads_at(&layered, &[particle], &camera, 1.0, 1.0, None, false, &mut vertices, Some((&mut found, LayersLoaded { detail: true, warp: true })));
+				assert_eq!((vertices.len(), found.len()), (6, 6), "rolled by {roll}");
+				found.into_iter().flat_map(|vertex| [vertex.layer_uv, vertex.warp_base, vertex.warp_detail]).flatten().collect::<Vec<f32>>()
+			};
+			let level = seen(0.0);
+			if (rotation, squash) == (0.0, 0.0) {
+				// (top left, bottom left, bottom right, top left, bottom right, top right; three groups of four a corner)
+				let corners: Vec<[f32; 2]> = level.chunks_exact(12).map(|corner| [corner[0], corner[1]]).collect();
+				let near = corners.iter().flatten().zip([0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0]).all(|(ours, its)| (ours - its).abs() < 1e-5);
+				assert!(near, "{corners:?}");
+			}
+			for roll in [0.5, 1.4, std::f32::consts::FRAC_PI_2] {
+				let rolled = seen(roll);
+				assert!(rolled.iter().zip(&level).all(|(ours, its)| (ours - its).abs() < 1e-5), "Rotation {rotation}, Squash {squash}, rolled by {roll}: {rolled:?} where {level:?}");
+			}
+		}
+	}
+
+	/// What an emitter is kept in a view by holds every corner of its quads, however they lean, turn and are squashed, and is no wider than
+	/// the farthest of them
+	#[test]
+	fn no_corner_lies_past_its_emitters_reach() {
+		for orientation in [0, 1] {
+			let facing = ParticleEmitter { orientation, bursts: vec![(2.0, 1)], ..emitter() };
+			let made = simulate(&facing)[0];
+			let mut farthest = 0.0f32;
+			for roll in (0..=if orientation == 1 { 90 } else { 0 }).step_by(10) {
+				let (sin, cos) = (roll as f32).to_radians().sin_cos();
+				for (rotation, squash) in (0..180).step_by(15).flat_map(|rotation| [-3.0, -0.5, 0.0, 0.7, 3.0].map(|squash| (rotation as f32, squash))) {
+					let particle = Particle { rotation, squash, ..made };
+					let (pre, summary, _) = precompute_emitter(&facing, &[particle]);
+					let (corners, _) = quad_corners(Vec3::ZERO, (Vec3::new(cos, sin, 0.0), Vec3::Y), particle.size, pre[0].stretch, (pre[0].sin_r, pre[0].cos_r), false);
+					let reached = corners.iter().map(|corner| corner.length()).fold(0.0, f32::max) / summary.corner_reach;
+					assert!(reached < 1.0 + 1e-5, "Orientation {orientation}, rolled by {roll}, Rotation {rotation}, Squash {squash}: {reached} of its reach");
+					farthest = farthest.max(reached);
+				}
+			}
+			assert!(farthest > 1.0 - 1e-5, "Orientation {orientation}: no corner past {farthest} of its reach");
+		}
 	}
 
 	/// A particle's layers turn by Rotation + RotSpeed · age and scroll by their speeds' integral over its age, and its
