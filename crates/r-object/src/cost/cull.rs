@@ -823,11 +823,7 @@ impl Culler {
 	/// The occluder that hides most of a hidden box ([`Culler::visible_box`]): the owner of most pixels in its screen
 	/// rectangle (None when nothing marked hides it).
 	pub fn hidden_by(&self, corners: [Vec3; 8]) -> Option<u16> {
-		let ((low_x, low_y), (high_x, high_y)) = self.around(corners)?;
-		let x0 = (low_x.floor().max(0.0) as i64).min(self.width as i64 - 1);
-		let x1 = (high_x.ceil() as i64).saturating_sub(1).clamp(0, self.width as i64 - 1).max(x0);
-		let y0 = (low_y.floor().max(0.0) as i64).min(self.height as i64 - 1);
-		let y1 = (high_y.ceil() as i64).saturating_sub(1).clamp(0, self.height as i64 - 1).max(y0);
+		let (_, (x0, y0), (x1, y1)) = self.tested(corners)?;
 		// pixels per owner: a rectangle holds a few, in runs (a map per box, one insert a pixel, was
 		// a grid view's second most frequent allocation)
 		let mut counts: Vec<(u16, u32)> = Vec::new();
@@ -1226,6 +1222,21 @@ impl Shape {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn a_hidden_box_credits_the_owner_of_most_tested_samples() {
+		let camera = Camera::perspective(Vec3::ZERO, Affine3A::IDENTITY, 70.0, 0.1);
+		let mut culler = Culler::measured(&camera, 16.0 / 9.0);
+		let point = Vec3::new(0.0, 0.0, -10.0);
+		let target = [point; 8];
+		// At the intersection of four cells, the test reads both samples of each.
+		culler.depth.fill(1.0);
+		culler.owner.fill(7);
+		let center = (culler.height / 2 * culler.width + culler.width / 2) as usize;
+		culler.owner[center] = 3;
+		assert!(!culler.visible_box(target));
+		assert_eq!(culler.hidden_by(target), Some(7));
+	}
 
 	#[test]
 	fn a_pixel_nearer_than_a_triangle_can_write_is_passed_over_with_the_same_buffer() {
