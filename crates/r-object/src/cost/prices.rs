@@ -1104,8 +1104,8 @@ pub fn unmodeled(preset: &Preset, quality: &Quality) -> Vec<serde_json::Value> {
 		serde_json::json!({
 			"kind": "terrainAndGrass",
 			"scope": "draws,gpu",
-			"reason": "Roblox Terrain voxels and Terrain Grass are not drawn or counted.",
-			"settleWith": "Terrain voxel/grass draw and pixel support in the renderer.",
+			"reason": "Terrain uses the generated solid, water and grass meshes. Their triangles and generic part costs are estimates of Roblox terrain work.",
+			"settleWith": "Measure terrain batching, levels of detail, shading and grass coverage against matching Studio views.",
 		}),
 		serde_json::json!({
 			"kind": "textureStreaming",

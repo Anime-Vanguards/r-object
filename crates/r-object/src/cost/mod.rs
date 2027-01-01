@@ -873,6 +873,8 @@ fn part_triangles(part: &Part, meshes: &Meshes) -> Vec<u32> {
 	match &part.geometry {
 		// (a limb in another material or with Reflectance, client 0.751)
 		Geometry::MeshPart { mesh, .. } if part.class == "Part" && mesh.starts_with("rbxasset://avatar/meshes/") && part.transparency <= crate::scene::opaque_transparency(part) && !(matches!(part.material, PLASTIC | SMOOTH_PLASTIC) && part.reflectance < REFLECTIVE) => vec![12],
+		// Terrain's generated meshes have no asset key. Count the indices the renderer submits.
+		Geometry::Collision { mesh, .. } if part.class == "Terrain" => vec![(mesh.indices.len() / 3) as u32],
 		Geometry::Block => vec![12],
 		Geometry::Truss { style } => vec![truss_triangles(truss_segments(part), *style)],
 		Geometry::Cone => vec![64],
@@ -6045,6 +6047,35 @@ mod tests {
 			opaque(&seen_from(Vec3::ZERO, parts, Vec::new()))
 		};
 		assert_eq!([0, STUDS].map(pictures), [Count { draws: 2, triangles: 28 }, Count { draws: 4, triangles: 28 }]);
+	}
+
+	#[test]
+	fn terrain_counts_the_triangles_of_each_generated_mesh() {
+		use crate::scene::collision::Triangles;
+
+		let mut model = ModelBuilder::new("Ground");
+		model.part(&PartSpec { size: Vec3::ONE, ..Default::default() });
+		let (analysis, scene) = analyze(model);
+		let mut part = (*scene.parts[0]).clone();
+		part.class = "Terrain".into();
+		assert_eq!(part_triangles(&part, &analysis.meshes), [12]);
+
+		// Shared corners make the vertex count a poor proxy for the submitted triangles.
+		let positions = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 1.0]];
+		for (path, indices, expected) in [
+			("Terrain", vec![0, 2, 1, 1, 2, 3], 2),
+			("Terrain#water", vec![0, 2, 1], 1),
+			("Terrain#grass", vec![0, 2, 1, 1, 2, 3, 0, 1, 3], 3),
+			("Terrain", vec![], 0),
+		] {
+			part.path = path.into();
+			let mesh = Arc::new(Triangles { positions: positions.to_vec(), indices, ..Default::default() });
+			part.geometry = Geometry::Collision { mesh, key: 1, initial_size: part.size };
+			assert_eq!(part_triangles(&part, &analysis.meshes), [expected], "{path}");
+			part.class = "Part".into();
+			assert_eq!(part_triangles(&part, &analysis.meshes), [0], "{path}");
+			part.class = "Terrain".into();
+		}
 	}
 
 	/// FileMeshes with a TextureId and no file, which a file's SpecialMesh of any other MeshType opens as ([`crate::scene::load`]), and Heads
