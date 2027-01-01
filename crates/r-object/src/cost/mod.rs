@@ -613,6 +613,8 @@ pub struct Analysis {
 
 /// An emitter's steady state, and the part following the camera it stands on, if any.
 struct EmitterItem {
+	/// Index in Scene::particles before skipping idle emitters.
+	scene_index: usize,
 	emitter: crate::scene::particles::ParticleEmitter,
 	particles: Vec<crate::render::particles::Particle>,
 	follow: Option<crate::scene::follow::Follow>,
@@ -2288,7 +2290,7 @@ impl Analysis {
 		// (p1, tr1); a Beam at Transparency 1 or width 0 still does
 		let (mut emitter_items, mut idle_emitters) = (HashMap::new(), Vec::new());
 		let (mut beam_items, mut trail_items) = (HashMap::new(), HashMap::new());
-		for emitter in &scene.particles {
+		for (scene_index, emitter) in scene.particles.iter().enumerate() {
 			let particles = if scene.live { crate::render::particles::simulate(emitter) } else { crate::render::particles::for_cost(emitter) };
 			if particles.is_empty() {
 				let place = Vec3::from(emitter.cframe.translation);
@@ -2310,7 +2312,7 @@ impl Analysis {
 			// stood behind them left them one draw, and one under an Attachment between them split them)
 			let center = Vec3::from(emitter.cframe.translation);
 			items.push(effect(Kind::Emitter, Pass::Transparent, 1, particles.len() as u32 * 2, ItemBase { bounds: (low, high), center, path: emitter.path.clone() }, invisible, f32::INFINITY, false));
-			emitter_items.insert(items.len() - 1, EmitterItem { emitter: emitter.clone(), particles, follow: emitter.follow.filter(|_| emitter.births.is_none()) });
+			emitter_items.insert(items.len() - 1, EmitterItem { scene_index, emitter: emitter.clone(), particles, follow: emitter.follow.filter(|_| emitter.births.is_none()) });
 		}
 		// (one of no length at all draws nothing, one of 0.001 studs does: client 0.751)
 		for beam in scene.beams.iter().filter(|beam| beam_length(beam) > 0.0) {

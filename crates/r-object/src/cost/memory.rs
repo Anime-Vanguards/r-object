@@ -629,6 +629,9 @@ pub struct Seen {
 	/// The emitters, beams and trails in view, by path, each with how large one of its pictures stands on the screen, the most over the views (0: hidden).
 	/// One out of view loads nothing: a battle map that came back 20 times behind the camera brought back its looks and not the 1.1 MB of its effects.
 	pub effects: HashMap<String, f32>,
+	/// Per-emitter demand by scene index. Siblings can share a path and wear different images.
+	/// None means out of view, Some(0) hidden. An empty vector keeps path-only inputs usable.
+	pub emitter_pixels: Vec<Option<f32>>,
 }
 
 /// A part some view draws.
@@ -735,14 +738,19 @@ fn file_mesh_empty_corner_does_not_promote_a_decal() {
 pub fn seen<'a>(scene: &Scene, analysis: &Analysis, views: impl IntoIterator<Item = (&'a Camera, (u32, u32), &'a ViewCost)>) -> Seen {
 	/// Nothing counts as nearer than this, studs.
 	const NEAREST: f32 = 0.1;
-	let mut out = Seen::default();
+	let mut out = Seen { emitter_pixels: vec![None; scene.particles.len()], ..Default::default() };
 	for (camera, size, cost) in views {
 		let reach = reach(camera, size);
 		for &(index, _, _) in &cost.drawn {
 			let item = &analysis.items[index as usize];
 			if let Some((studs, distance)) = effect_picture(analysis, index as usize, camera.eye) {
+				let pixels = studs * reach / distance.max(NEAREST);
 				let most = out.effects.entry(item.path.clone()).or_insert(0.0);
-				*most = most.max(studs * reach / distance.max(NEAREST));
+				*most = most.max(pixels);
+				if let Some(held) = analysis.emitters.get(&(index as usize)) {
+					let demand = out.emitter_pixels[held.scene_index].get_or_insert(0.0);
+					*demand = demand.max(pixels);
+				}
 			}
 			// (a Highlight shows through walls and wears no picture)
 			let Some((index, part)) = item.part.filter(|_| item.kind != super::Kind::Highlight).and_then(|index| Some((index, scene.parts.get(index)?))) else { continue };
@@ -764,6 +772,9 @@ pub fn seen<'a>(scene: &Scene, analysis: &Analysis, views: impl IntoIterator<Ite
 			let item = &analysis.items[index as usize];
 			if matches!(item.kind, super::Kind::Emitter | super::Kind::Beam | super::Kind::Trail) {
 				out.effects.entry(item.path.clone()).or_insert(0.0);
+				if let Some(held) = analysis.emitters.get(&(index as usize)) {
+					out.emitter_pixels[held.scene_index].get_or_insert(0.0);
+				}
 			}
 		}
 	}
@@ -1530,10 +1541,10 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 		}
 	}
 	let whole = |set: MapSet| Shown { set, pixels: f32::INFINITY, effect: false };
-	for emitter in &scene.particles {
+	for (index, emitter) in scene.particles.iter().enumerate() {
 		// A disabled emitter can still show particles, including an explicit Emit. Its idle images still
 		// count in the authored inventory (collect_scene_textures), but need not be loaded for the client.
-		let pixels = seen.effects.get(&emitter.path).copied();
+		let pixels = seen.emitter_pixels.get(index).copied().unwrap_or_else(|| seen.effects.get(&emitter.path).copied());
 		let active = pixels.is_some() && (emitter.enabled || emitter.births.as_ref().is_some_and(|births| !births.is_empty()) || emitter.bursts.iter().any(|&(_, count)| count > 0));
 		let (detail, warp) = emitter.layer_textures();
 		for texture in emitter.texture.as_deref().into_iter().chain(detail).chain(warp) {

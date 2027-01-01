@@ -623,6 +623,48 @@
 	}
 
 	#[test]
+	fn same_named_emitters_only_promote_the_images_they_show() {
+		let mut model = ModelBuilder::new("Mem");
+		let host = model.part(&PartSpec::default());
+		for uri in ["rbxassetid://1", "rbxassetid://2"] {
+			model.child(host, InstanceBuilder::new("ParticleEmitter").with_property("Texture", ContentId::from(uri)).with_property("Rate", 50.0f32));
+		}
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		assert_eq!(scene.particles[0].path, scene.particles[1].path);
+		let dir = std::env::temp_dir().join(format!("r-object-memory-siblings-{}", std::process::id()));
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&dir) });
+		let options = crate::cost::CostOptions::default();
+		let analysis = crate::cost::Analysis::new(&scene, &document, &assets, &options);
+		let eye = Vec3::Z * 10.0;
+		let camera = Camera::perspective(eye, Affine3A::from_translation(eye), 70.0, 0.1);
+		let mut view = analysis.view("test", &camera, 16.0 / 9.0, &options);
+		let ids: Vec<_> = analysis.items.iter().enumerate().filter(|(_, item)| item.path == scene.particles[0].path).map(|(index, _)| index as u32).collect();
+		assert_eq!(ids.len(), 2);
+		let collect = |view: &crate::cost::ViewCost| {
+			let mut memory = MemoryCollector::default();
+			memory.add_seen(0.0, &scene, &seen(&scene, &analysis, [(&camera, (1280, 720), view)]));
+			memory.sets
+		};
+		view.drawn = vec![(ids[0], 0, 1)];
+		view.hidden.clear();
+		let visible = collect(&view);
+		assert_eq!(visible.len(), 1);
+		assert!(visible[0].1 > 0.0);
+		view.hidden.push(ids[1]);
+		let mixed = collect(&view);
+		assert_eq!(mixed.len(), 2);
+		for (set, pixels) in mixed {
+			assert_eq!(pixels > 0.0, set.maps[0] == visible[0].0.maps[0]);
+		}
+		view.drawn = vec![(ids[1], 0, 1)];
+		view.hidden.clear();
+		let other = collect(&view);
+		assert_eq!(other.len(), 1);
+		assert_ne!(visible[0].0.maps[0], other[0].0.maps[0]);
+	}
+
+	#[test]
 	fn flipbook_mip_demand_uses_the_measured_sheet_and_flight_range() {
 		let mut model = ModelBuilder::new("Mem");
 		let host = model.part(&PartSpec::default());
