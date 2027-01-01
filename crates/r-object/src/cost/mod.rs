@@ -5592,6 +5592,65 @@ mod tests {
 		block_at(Vec3::ONE, position, 1.0).with_child(gui)
 	}
 
+	/// Client 0.751: a world GUI between two translucent blocks adds its own draw and, unless on top,
+	/// splits theirs. Detaching its part leaves Adornee set but removes both extra draws.
+	#[test]
+	fn world_guis_follow_their_parts_out_of_the_world() {
+		use rbx_dom_weak::types::{UDim, UDim2, Vector2};
+
+		let seen = |class: &str, mode: &str| {
+			let mut model = ModelBuilder::new("World");
+			let eye = Vec3::new(72.0, 40032.0, 110.0);
+			let block = |x: f32, depth: f32, alpha: f32| block_at(Vec3::new(6.0, 4.0, 1.0), eye + Vec3::new(x, 0.0, -depth), alpha);
+			model.child(model.model, block(0.0, 28.0, 0.6));
+			model.child(model.model, block(0.0, 32.0, 0.6));
+			let part = model.child(model.model, block(if mode == "side" { 22.0 } else { 0.0 }, 30.0, 1.0));
+			let player = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+			let gui = model.child(if mode == "parent" { part } else { player }, InstanceBuilder::new(class));
+			if !matches!(mode, "nil" | "parent") {
+				model.set(gui, "Adornee", part);
+			}
+			model.set(gui, "AlwaysOnTop", mode == "top");
+			model.set(gui, "MaxDistance", match mode {
+				"far" => 24.0f32,
+				"side" => 33.0,
+				_ => 100.0,
+			});
+			if class == "BillboardGui" {
+				model.set(gui, "Size", UDim2::new(UDim::new(0.0, 100), UDim::new(0.0, 64)));
+			} else {
+				model.set(gui, "CanvasSize", Vector2::new(100.0, 64.0));
+				model.set(gui, "SizingMode", Enum::from_u32(0));
+				model.set(gui, "Face", Enum::from_u32(if mode == "back" { 5 } else { 2 }));
+			}
+			let full = UDim::new(1.0, 0);
+			model.child(gui, InstanceBuilder::new("Frame").with_property("Size", UDim2::new(full, full)).with_property("BorderSizePixel", 0i32));
+			let mut document = model.into_document();
+			if mode == "detached" {
+				document.dom.transfer_within(part, Ref::none());
+				assert_eq!(props::reference(document.dom.get_by_ref(gui).unwrap(), "Adornee"), Some(part));
+				assert!(document.dom.get_by_ref(part).unwrap().parent().is_none());
+			}
+			let camera = crate::render::camera::CameraSpec::LookAt { eye: eye.to_array(), target: (eye - Vec3::Z).to_array(), fov: 70.0 }.place(None, 1280, 720);
+			let view = analyze_document(document).0.view("test", &camera, 1280.0 / 720.0, &CostOptions { quality: Some(21), ..Default::default() });
+			[Pass::Opaque, Pass::Ui].map(|pass| view.passes.get(&pass).map_or((0, 0), |count| (count.draws, count.triangles)))
+		};
+		let hidden = [(1, 24), (0, 0)];
+		let shown = [(2, 24), (1, 2)];
+		for class in ["BillboardGui", "SurfaceGui"] {
+			for mode in ["explicit", "parent"] {
+				assert_eq!(seen(class, mode), shown, "{class} {mode}");
+			}
+			assert_eq!(seen(class, "top"), [(1, 24), (1, 2)], "{class} on top");
+			for mode in ["nil", "far", "detached"] {
+				assert_eq!(seen(class, mode), hidden, "{class} {mode}");
+			}
+		}
+		assert_eq!(seen("BillboardGui", "side"), shown);
+		assert_eq!(seen("SurfaceGui", "side"), hidden);
+		assert_eq!(seen("SurfaceGui", "back"), hidden);
+	}
+
 	/// Client 0.751: a wall that hides a part hides neither a BillboardGui nor a SurfaceGui behind it.
 	#[test]
 	fn no_wall_hides_a_gui() {

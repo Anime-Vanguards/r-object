@@ -2188,9 +2188,8 @@ fn child_of_class<'a>(document: &'a Document, instance: &Instance, classes: &[&s
 /// PivotTo and by WorldPivot) seen from two sides, the anchor within 0.02 studs of the box's centre (the
 /// world box missed a turned model's by up to 1.6); offsets on three turned models, a turned part and an
 /// attachment within 0.7 px (in world axes, off by 27 to 151 px).
-fn billboard_anchor(document: &Document, instance: &Instance) -> Option<(Affine3A, Vec3)> {
-	let target = props::reference(instance, "Adornee").unwrap_or_else(|| instance.parent());
-	let adornee = document.dom.get_by_ref(target)?;
+fn billboard_anchor(document: &Document, adornee: &Instance) -> Option<(Affine3A, Vec3)> {
+	let target = adornee.referent();
 	if props::is_a(adornee, "BasePart") {
 		return Some((props::cframe(adornee, "CFrame")?, props::vec3(adornee, "Size", Vec3::new(4.0, 1.0, 2.0)) * 0.5));
 	}
@@ -2262,9 +2261,14 @@ pub(super) fn world_gui_kind(document: &Document, instance: &Instance) -> Result
 			if hidden_from_local_player(document, instance) {
 				return Err(("hidden from the local player (PlayerToHideFrom)", None));
 			}
-			let Some((frame, half)) = billboard_anchor(document, instance) else {
-				return Err(("no part, attachment or model adornee", Some("BillboardGui without a part, attachment or model to follow (not drawn)")));
-			};
+			let missing = ("no part, attachment or model adornee", Some("BillboardGui without a part, attachment or model to follow (not drawn)"));
+			let target = props::reference(instance, "Adornee").unwrap_or_else(|| instance.parent());
+			let adornee = document.dom.get_by_ref(target).ok_or(missing)?;
+			// Client 0.751 retains the reference when the part loses its parent, but draws no billboard.
+			if adornee.parent().is_none() && target != document.dom.root_ref() && props::is_a(adornee, "BasePart") {
+				return Err(("adornee not in world", None));
+			}
+			let (frame, half) = billboard_anchor(document, adornee).ok_or(missing)?;
 			Ok(GuiKind::Billboard(billboard(instance, frame, half)))
 		}
 		_ => Err(("not a world GUI", None)),
