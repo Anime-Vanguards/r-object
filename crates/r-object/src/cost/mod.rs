@@ -531,6 +531,7 @@ struct BlockHistory {
 /// [`OcclusionWork::missed`] reports. (Not cut-outs and slightly transparent parts: a block would
 /// show through them.)
 struct NotOccluder {
+	part: Option<usize>,
 	bounds: (Vec3, Vec3),
 	cframe: glam::Affine3A,
 	size: Vec3,
@@ -2158,9 +2159,9 @@ impl Analysis {
 							let (positions, detail) = detail.unzip();
 							let block = if part.class == "Part" && matches!(part.geometry, Geometry::Block) { index.zip(part.referent) } else { None };
 							let (shape, mesh) = (shape.clone(), mesh.clone());
-							occluders.push(Occluder { block, bounds, cframe: drawn_at, inv_cframe: facts.inverse, size: drawn_size, shape, positions, detail, path: part.path.clone(), mesh });
+							occluders.push(Occluder { part: index, block, bounds, cframe: drawn_at, inv_cframe: facts.inverse, size: drawn_size, shape, positions, detail, path: part.path.clone(), mesh });
 						}
-						Err(Some(reason)) => not_occluders.push(NotOccluder { bounds, cframe: drawn_at, size: drawn_size, reason: reason.clone(), path: part.path.clone() }),
+						Err(Some(reason)) => not_occluders.push(NotOccluder { part: index, bounds, cframe: drawn_at, size: drawn_size, reason: reason.clone(), path: part.path.clone() }),
 						Err(None) => {}
 					}
 				}
@@ -3394,7 +3395,14 @@ impl Analysis {
 			// copies batch per distance band from the camera
 			let band = self.distance_band(index, item, stand);
 			let key = match item.label {
-				Some(label) => (label, depth, (level as u8) << 4 | band, usize::MAX),
+				Some(label) => {
+					// A character's label includes its display path. Same-named models still have separate clusters.
+					let owner = match (item.kind, item.cluster) {
+						(Kind::Part | Kind::Decal | Kind::Texture, Cluster::Character(id, _)) => id as usize,
+						_ => usize::MAX,
+					};
+					(label, depth, (level as u8) << 4 | band, owner)
+				}
 				None => (u32::MAX, 0, 0, index),
 			};
 			if item.queued > 0 {
@@ -3613,24 +3621,24 @@ impl Analysis {
 			occlusion.tested = 0;
 		} else {
 			// what a block filling each large non-occluder would hide of what is drawn now
-			let mut missed: Vec<(f32, (Vec3, Vec3), &glam::Affine3A, Vec3, String, &String)> = self
+			let mut missed: Vec<_> = self
 				.not_occluders
 				.iter()
 				.filter(|part| {
 					let local = part.cframe.inverse().transform_point3(stand).abs();
 					!local.cmple(part.size * 0.5).all() && culler.in_frustum(part.bounds)
 				})
-				.map(|part| (culler.screen_extent(part.bounds).0, part.bounds, &part.cframe, part.size, part.reason.clone(), &part.path))
+				.map(|part| (culler.screen_extent(part.bounds).0, part.part, &part.cframe, part.size, part.reason.clone(), &part.path))
 				.collect();
 			for (occluder, cells, needed) in too_detailed.into_inner() {
 				let faces = occluder.detail.map_or(0, |detail| detail.faces);
 				let reason = format!("a mesh of {faces} flat faces, too detailed for its size here (it would occlude {:.1} times as large)", (needed / cells.max(1.0)).sqrt());
-				missed.push((culler.screen_extent(occluder.bounds).0, occluder.bounds, &occluder.cframe, occluder.size, reason, &occluder.path));
+				missed.push((culler.screen_extent(occluder.bounds).0, occluder.part, &occluder.cframe, occluder.size, reason, &occluder.path));
 			}
 			let least = MISSED_MIN_SHARE * cull::BUFFER_WIDTH as f32 * cull::BUFFER_WIDTH as f32 / aspect.max(0.01);
 			missed.retain(|entry| entry.0 >= least);
 			missed.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.5.cmp(b.5)));
-			for (pixels, _, cframe, size, reason, path) in missed.into_iter().take(MISSED_PER_VIEW) {
+			for (pixels, part, cframe, size, reason, path) in missed.into_iter().take(MISSED_PER_VIEW) {
 				let mut trial = culler.clone();
 				for triangle in cull::block_triangles(cframe, size) {
 					trial.occlude(triangle);
@@ -3639,7 +3647,8 @@ impl Analysis {
 				for &(index, triangles) in &shown {
 					// not what lies inside the part itself
 					let item = &self.items[index];
-					if item.path != entry.path && !trial.visible_box(item.tested()) {
+					let same = part.zip(item.part).map_or_else(|| item.path == entry.path, |(a, b)| a == b);
+					if !same && !trial.visible_box(item.tested()) {
 						entry.would_hide += 1;
 						entry.would_hide_triangles += triangles;
 					}
@@ -3973,7 +3982,7 @@ mod tests {
 					(Affine3A::from_rotation_translation(rotation, place), Vec3::new(random() * 12.0 + 0.2, random() * 12.0 + 0.2, random() * 12.0 + 0.2))
 				})
 				.collect();
-			let occluder = |(cframe, size): &(Affine3A, Vec3)| Occluder { block: None, bounds: cull::world_box(cframe, *size), cframe: *cframe, inv_cframe: cframe.inverse(), size: *size, shape: cull::Shape::block(cframe, *size), positions: None, detail: None, path: String::new(), mesh: None };
+			let occluder = |(cframe, size): &(Affine3A, Vec3)| Occluder { part: None, block: None, bounds: cull::world_box(cframe, *size), cframe: *cframe, inv_cframe: cframe.inverse(), size: *size, shape: cull::Shape::block(cframe, *size), positions: None, detail: None, path: String::new(), mesh: None };
 			let all: Vec<Occluder> = blocks.iter().map(occluder).collect();
 			let paired: Vec<(Occluder, (Vec3, Vec3))> = blocks.iter().map(occluder).map(|occluder| {
 				let shape = triangles_box(&occluder);
@@ -4157,6 +4166,24 @@ mod tests {
 		let view = view(&analyze(model).0);
 		assert_eq!(view.batches.iter().filter(|batch| batch.kind == Kind::Part).count(), 2);
 		assert_eq!(saved(&view, "levelsOfDetail"), [0u64; 0]);
+	}
+
+	#[test]
+	fn same_named_characters_keep_their_own_batches() {
+		let mut model = ModelBuilder::new("World");
+		for x in [-5.0, 5.0] {
+			let rig = model.child(model.model, InstanceBuilder::new("Model").with_name("Rig"));
+			model.child(rig, InstanceBuilder::new("Humanoid"));
+			for y in [-2.0, 2.0] {
+				let part = model.part(&PartSpec { cframe: Affine3A::from_translation(Vec3::new(x, y, -40.0)), size: Vec3::splat(2.0), ..Default::default() });
+				model.dom.transfer_within(part, rig);
+			}
+		}
+		let (analysis, _) = analyze(model);
+		let view = view_north(&analysis);
+		let parts: Vec<_> = view.batches.iter().filter(|batch| batch.kind == Kind::Part).collect();
+		assert_eq!(parts.len(), 2);
+		assert!(parts.iter().all(|batch| batch.instances == 2 && batch.draws == 1));
 	}
 
 	/// The two draws a character adds to post-processing are Unified's alone, and so is what leaving it out saves of them.
@@ -7290,6 +7317,20 @@ mod tests {
 	}
 
 	#[test]
+	fn a_missed_occluder_can_hide_a_same_named_sibling() {
+		let mut model = ModelBuilder::new("Wall");
+		let wall = model.part(&PartSpec { cframe: Affine3A::from_translation(-Vec3::Z * 10.0), size: Vec3::new(16.0, 10.0, 1.0), ..Default::default() });
+		model.child(wall, InstanceBuilder::new("SpecialMesh").with_property("MeshType", Enum::from_u32(mesh_type::SPHERE)));
+		model.part(&PartSpec { cframe: Affine3A::from_translation(-Vec3::Z * 40.0), size: Vec3::splat(2.0), ..Default::default() });
+		let (analysis, scene) = analyze(model);
+		assert_eq!(scene.parts[0].path, scene.parts[1].path);
+		let view = view_north(&analysis);
+		assert_eq!(view.occlusion.missed.len(), 1);
+		let missed = &view.occlusion.missed[0];
+		assert_eq!((missed.would_hide, missed.would_hide_triangles), (1, 12));
+	}
+
+	#[test]
 	fn a_wall_hides_what_is_behind_it() {
 		let mut model = ModelBuilder::new("Wall");
 		grid(&mut model, 20, |index| PartSpec { material: [256, 512, 784, 800, 816, 832, 848, 864, 880, 896, 912, 928, 944, 960, 976, 992, 1008, 1024, 1040, 1056][index], size: Vec3::splat(2.0), ..Default::default() });
@@ -7309,7 +7350,7 @@ mod tests {
 
 	/// A mesh's occluder as the limit on its detail sees it: its flat faces, how much of its box they fill along each axis, its box.
 	fn detailed(faces: u32, fill: [f32; 3], cframe: Affine3A, size: Vec3) -> Occluder {
-		Occluder { block: None, bounds: cull::world_box(&cframe, size), cframe, inv_cframe: cframe.inverse(), size, shape: cull::Shape::block(&cframe, size), positions: Some(faces), detail: Some(meshes::Detail { faces, fill }), path: String::new(), mesh: None }
+		Occluder { part: None, block: None, bounds: cull::world_box(&cframe, size), cframe, inv_cframe: cframe.inverse(), size, shape: cull::Shape::block(&cframe, size), positions: Some(faces), detail: Some(meshes::Detail { faces, fill }), path: String::new(), mesh: None }
 	}
 
 	/// The cells of the occlusion buffer that meshes' boxes took on screen, faced straight on, when they began to hide a block

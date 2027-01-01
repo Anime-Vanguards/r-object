@@ -19,6 +19,61 @@
 		Seen { effects: scene.particles.iter().map(|emitter| (emitter.path.clone(), f32::INFINITY)).collect(), ..Default::default() }
 	}
 
+	#[test]
+	fn same_named_ribbons_only_promote_the_images_they_show() {
+		use crate::scene::trails::TrailPoint;
+
+		let dir = std::env::temp_dir().join(format!("r-object-memory-ribbons-{}", std::process::id()));
+		let assets = Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(dir) });
+		let options = crate::cost::CostOptions::default();
+		let eye = Vec3::Z * 10.0;
+		let camera = Camera::perspective(eye, Affine3A::from_translation(eye), 70.0, 0.1);
+		for classes in [["Beam", "Beam"], ["Trail", "Trail"], ["Beam", "Trail"]] {
+			let mut model = ModelBuilder::new("Mem");
+			let host = model.part(&PartSpec::default());
+			let a = model.child(host, InstanceBuilder::new("Attachment"));
+			let b = model.child(host, InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::X))));
+			for (class, uri) in classes.into_iter().zip(["rbxassetid://1", "rbxassetid://2"]) {
+				model.child(host, InstanceBuilder::new(class).with_name("Ribbon").with_property("Attachment0", a).with_property("Attachment1", b).with_property("Texture", ContentId::from(uri)));
+			}
+			let document = model.into_document();
+			let mut scene = crate::scene::extract::extract(&document);
+			for trail in &mut scene.trails {
+				for i in 0..2 {
+					let at = Vec3::X * i as f32;
+					trail.points.push(TrailPoint { time: i as f32 / 60.0, position0: at, position1: at + Vec3::Y, starts_strip: i == 0 });
+				}
+			}
+			let analysis = crate::cost::Analysis::new(&scene, &document, &assets, &options);
+			let ids: Vec<_> = analysis.items.iter().enumerate().filter(|(_, item)| item.path.ends_with(".Ribbon")).map(|(i, _)| i as u32).collect();
+			assert_eq!(ids.len(), 2);
+			assert_eq!(analysis.items[ids[0] as usize].path, analysis.items[ids[1] as usize].path);
+			let mut view = analysis.view("test", &camera, 16.0 / 9.0, &options);
+			let collect = |view: &crate::cost::ViewCost| {
+				let mut memory = MemoryCollector::default();
+				memory.add_seen(0.0, &scene, &seen(&scene, &analysis, [(&camera, (1280, 720), view)]));
+				let images = ["rbxassetid://1", "rbxassetid://2"].map(crate::cost::meshes::canonical);
+				memory.sets.into_iter().filter(|(set, _)| set.maps[0].as_ref().is_some_and(|key| images.contains(key))).collect::<Vec<_>>()
+			};
+			view.drawn = vec![(ids[0], 0, 2)];
+			view.hidden.clear();
+			let first = collect(&view);
+			assert_eq!(first.len(), 1);
+			assert!(first[0].1 > 0.0);
+			view.hidden.push(ids[1]);
+			let mixed = collect(&view);
+			assert_eq!(mixed.len(), 2);
+			for (set, pixels) in mixed {
+				assert_eq!(pixels > 0.0, set.maps[0] == first[0].0.maps[0]);
+			}
+			view.drawn = vec![(ids[1], 0, 2)];
+			view.hidden.clear();
+			let second = collect(&view);
+			assert_eq!(second.len(), 1);
+			assert_ne!(first[0].0.maps[0], second[0].0.maps[0]);
+		}
+	}
+
 	/// The bytes a client has of one image of 1,024 x 1,024 on a part, seen as `seen` says.
 	fn image_bytes(scene: &Scene, has_alpha: bool, seen: &Seen) -> u64 {
 		let mut memory = MemoryCollector::default();

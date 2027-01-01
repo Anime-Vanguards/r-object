@@ -737,21 +737,35 @@ fn occlusion_lines(report: &CostReport) -> Vec<String> {
 		let wasted: u64 = uses.iter().filter(|(_, used)| used.hidden == 0 && used.mesh).map(|(_, used)| used.triangles as u64 * used.uses as u64).sum();
 		lines.push(format!("  {idle} mesh occluders hide nothing in any view: {} triangles rasterized per view for nothing (cost.json lists them under each view's occlusion.used)", thousands((wasted as f64 / count) as u64)));
 	}
-	// the large parts that cannot occlude
+	lines.extend(missed_lines(views.iter().map(|view| view.occlusion.missed.as_slice())));
+	lines
+}
+
+fn missed_lines<'a>(views: impl Iterator<Item = &'a [super::MissedOccluder]>) -> Vec<String> {
+	let mut lines = Vec::new();
 	struct Missed {
 		views: usize,
+		in_view: u64,
+		last: usize,
 		hides: u64,
 		most: u64,
 		reason: String,
 	}
 	let mut missed: HashMap<&str, Missed> = HashMap::new();
-	for view in views {
-		for entry in &view.occlusion.missed {
-			let item = missed.entry(entry.path.as_str()).or_insert(Missed { views: 0, hides: 0, most: 0, reason: entry.reason.clone() });
-			item.views += 1;
+	for (index, entries) in views.enumerate() {
+		// Several candidates at one path can occur in a single view.
+		for entry in entries {
+			let path = entry.path.as_str();
+			let item = missed.entry(path).or_insert_with(|| Missed { views: 0, in_view: 0, last: usize::MAX, hides: 0, most: 0, reason: entry.reason.clone() });
+			if item.last != index {
+				item.last = index;
+				item.in_view = 0;
+				item.views += 1;
+			}
 			item.hides += entry.would_hide;
-			if entry.would_hide > item.most {
-				item.most = entry.would_hide;
+			item.in_view += entry.would_hide;
+			if item.in_view > item.most {
+				item.most = item.in_view;
 				item.reason = entry.reason.clone();
 			}
 		}
@@ -775,6 +789,15 @@ mod tests {
 	use glam::{Affine3A, Vec3};
 	use rbx_dom_weak::InstanceBuilder;
 	use rbx_dom_weak::types::NumberRange;
+
+	#[test]
+	fn same_named_missed_occluders_count_their_view_once() {
+		let entry = |would_hide| super::super::MissedOccluder { path: "Map.Rock".into(), reason: "a mesh".into(), would_hide, ..Default::default() };
+		let first = [entry(2), entry(3)];
+		let second = [entry(4)];
+		let lines = missed_lines([first.as_slice(), second.as_slice()].into_iter());
+		assert!(lines.iter().any(|line| line.contains("9  Map.Rock: a mesh (in 2 views, up to 5 in one)")));
+	}
 
 	/// A batch is called by its first copy's whole name, dots, quotes and all.
 	#[test]

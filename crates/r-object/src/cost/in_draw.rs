@@ -17,6 +17,9 @@ pub fn cut_out(part: &Part) -> bool {
 /// A part that hides what is behind it.
 #[doc(hidden)]
 pub struct Occluder {
+	/// The scene part to leave out when testing a block in place of a mesh too detailed to occlude.
+	#[doc(hidden)]
+	pub part: Option<usize>,
 	/// Scene index for this view's items and stable identity across a timeline (an ordinary block's).
 	#[doc(hidden)]
 	pub block: Option<(usize, rbx_dom_weak::types::Ref)>,
@@ -147,7 +150,7 @@ pub fn part_occluder(part: &Part, meshes: &Meshes) -> Option<Occluder> {
 	}
 	let (shape, detail) = occluder_shape(part, meshes).ok()?;
 	let (positions, detail) = detail.unzip();
-	Some(Occluder { block: None, bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, shape, positions, detail, path: part.path.clone(), mesh: None })
+	Some(Occluder { part: None, block: None, bounds: world_box(&part.cframe, part.size), cframe: part.cframe, inv_cframe: part.cframe.inverse(), size: part.size, shape, positions, detail, path: part.path.clone(), mesh: None })
 }
 
 /// [`occluding`] for testing `boxes` alone ([`Culler::visible`]), each occluder with the box its triangles lie in: only the

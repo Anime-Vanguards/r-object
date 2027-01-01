@@ -623,6 +623,8 @@ fn level(side: u32, pixels: f32) -> u32 {
 /// What the views of a moment show.
 #[derive(Clone, Debug, Default)]
 pub struct Seen {
+	/// Beam and Trail demand by instance. None preserves inputs that supply only the path summary.
+	pub ribbon_pixels: Option<HashMap<rbx_dom_weak::types::Ref, f32>>,
 	/// The parts the views draw, by their index in the scene. One a wall hides is as good as out of view: a client loads the smallest version of its
 	/// pictures and the rest at once when the wall goes.
 	pub parts: HashMap<usize, Sight>,
@@ -767,6 +769,23 @@ pub fn seen<'a>(scene: &Scene, analysis: &Analysis, views: impl IntoIterator<Ite
 				distance = file_mesh_distance(hull, (stats.bounds.0 + stats.bounds.1) * 0.5, *scale, from, delta);
 			}
 			sight.pixels = sight.pixels.max(reach / distance.max(NEAREST));
+		}
+		// A path can name several ribbons, including some too short to get an analysis item.
+		if !scene.beams.is_empty() || !scene.trails.is_empty() {
+			let ribbons = out.ribbon_pixels.get_or_insert_with(HashMap::new);
+			let drawn = cost.drawn.iter().map(|&(index, _, _)| (index, true));
+			for (index, visible) in drawn.chain(cost.hidden.iter().map(|&index| (index, false))) {
+				let index = index as usize;
+				let referent = match analysis.items[index].kind {
+					super::Kind::Beam => analysis.beams[&index].referent,
+					super::Kind::Trail => analysis.trails[&index].referent,
+					_ => continue,
+				};
+				let most = ribbons.entry(referent).or_insert(0.0);
+				if visible && let Some((studs, distance)) = effect_picture(analysis, index, camera.eye) {
+					*most = most.max(studs * reach / distance.max(NEAREST));
+				}
+			}
 		}
 		for &index in &cost.hidden {
 			let item = &analysis.items[index as usize];
@@ -1556,13 +1575,18 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 			}
 		}
 	}
-	let beams = scene.beams.iter().filter_map(|beam| Some((&beam.path, beam.texture.as_deref()?)));
-	for (path, texture) in beams.chain(scene.trails.iter().filter_map(|trail| Some((&trail.path, trail.texture.as_deref()?)))) {
+	let beams = scene.beams.iter().filter_map(|beam| Some((beam.referent, &beam.path, beam.texture.as_deref()?)));
+	let trails = scene.trails.iter().filter_map(|trail| Some((trail.referent, &trail.path, trail.texture.as_deref()?)));
+	for (referent, path, texture) in beams.chain(trails) {
+		let pixels = match &seen.ribbon_pixels {
+			Some(ribbons) => ribbons.get(&referent),
+			None => seen.effects.get(path),
+		};
 		if let Some(set) = MapSet::new([Some(texture), None, None, None, None], false)
-			&& (seen.effects.contains_key(path) || loaded(&set))
+			&& (pixels.is_some() || loaded(&set))
 			&& delivery.available(texture)
 		{
-			out.push(Shown { set, pixels: seen.effects.get(path).copied().unwrap_or(0.0), effect: true });
+			out.push(Shown { set, pixels: pixels.copied().unwrap_or(0.0), effect: true });
 		}
 	}
 	if let Some(sky) = &scene.environment.sky {
