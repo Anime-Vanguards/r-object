@@ -271,16 +271,14 @@ impl LiveEmitters {
 	}
 
 	/// Drop revised scans before alignment can park one or the steady path can consume one.
-	/// A scene that let go of its past (`forgot`) keeps a trail's: the change counts from the next frame on.
-	pub(super) fn revise(&mut self, revised: &HashMap<Ref, f32>, forgot: bool) {
-		for slot in self.trails.iter_mut().filter(|_| !forgot) {
-			if slot.scan.as_ref().is_some_and(|scan| scan.revised(revised.get(&slot.referent))) {
-				slot.scan = None;
-			}
+	/// A scene that let go of its past (`forgot`) keeps a trail's, which goes back to the frame that something came late for.
+	pub(super) fn revise(&mut self, revised: &HashMap<Ref, super::Late>, forgot: bool) {
+		for slot in &mut self.trails {
+			slot.scan.take_if(|scan| !scan.revise(revised.get(&slot.referent), forgot));
 		}
 		for slot in &mut self.beams {
-			if let Some(&at) = revised.get(&slot.referent)
-				&& slot.scan.is_some_and(|scan| at <= scan.time + 1e-6)
+			if let Some(&[lifetime, at]) = revised.get(&slot.referent)
+				&& slot.scan.is_some_and(|scan| lifetime.min(at) <= scan.time + 1e-6)
 			{
 				slot.scan = None;
 				slot.steady = None;
@@ -559,15 +557,13 @@ impl Resolved<'_> {
 		}
 	}
 
-	/// How far back a trail whose attachments are set or tweened reads: a write that comes late has it scanned again. Its
-	/// oldest point can be from long ago (a trail that is off or stands still makes no new ones), but none older than the
-	/// longest Lifetime is drawn, whatever Lifetime the playback gives it later.
+	/// How far back a trail reads: what comes late, a place or something of its own, has it scanned again from there on. The oldest point
+	/// of one that is changed, or whose attachments are set or tweened, can be from long ago (a trail that is off or stands still makes no
+	/// new ones), but none older than the longest Lifetime is drawn, whatever Lifetime the playback gives it later. One in motion that
+	/// nothing has changed reads back to its oldest point that has time left, so nothing once it was off or stood still for its Lifetime.
 	pub(super) fn trail_needs(&self, document: &Document, trail: Ref, scan: &TrailScan, needs: &mut live::Needs) {
-		if !scan.written() {
-			return;
-		}
 		let floor = |at: f32| at.max(self.time - crate::scene::trails::LONGEST_LIFE) - NEED_MARGIN;
-		let first = scan.points.first().map(|point| point.time);
+		let first = scan.needs();
 		// its own switches and MinLength back to there too, and to the Clear that took what was before
 		let cleared = self.timelines.get(&trail).and_then(|timeline| timeline.last_clear(self.time));
 		if let Some(own) = first.into_iter().chain(cleared).reduce(f32::min).map(floor) {
@@ -575,6 +571,13 @@ impl Resolved<'_> {
 			*from = from.min(own);
 		}
 		let Some(oldest) = first.map(floor) else { return };
+		// An end in motion is read again with the other one, back to where that is written late: also the first time it is.
+		for end in [scan.end0, scan.end1] {
+			if let super::TrailEnd::Anchored(super::TrailAnchor::Tracked { track, .. } | super::TrailAnchor::Dynamic { track, .. }) = end {
+				let from = needs.tracks.entry(track).or_insert(oldest);
+				*from = from.min(oldest);
+			}
+		}
 		// everything that carried an attachment since, a parent it had only for a while too
 		let mut open: Vec<Ref> = [(scan.end0, scan.attachment0), (scan.end1, scan.attachment1)].into_iter()
 			.filter(|(end, _)| matches!(end, super::TrailEnd::Written)).map(|(_, attachment)| attachment).collect();
@@ -627,7 +630,8 @@ impl Resolved<'_> {
 				_ => self.trail_ends(document, trail),
 			};
 			// (or the one a resolution made anew took up: [`Resolved::resume`])
-			let kept = slot.scan.take().or_else(|| self.trails.lock().remove(&trail.referent)).filter(|scan| scan.goes_on(live.placed_from));
+			let mut kept = slot.scan.take().or_else(|| self.trails.lock().remove(&trail.referent));
+			kept.iter_mut().for_each(|scan| scan.place(live.placed_from));
 			slot.scan = Some(self.trail_history(document, trail, end0, end1, kept, next_frame));
 		}
 	}

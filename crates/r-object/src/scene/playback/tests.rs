@@ -3765,7 +3765,7 @@
 			playback.frames.as_mut().unwrap().push(0.04);
 			playback.actions.extend([write(0.03, 1000.0), write(0.04, 0.0)]);
 			let mut remade = playback.resolve_at(&document, 0.04).unwrap();
-			remade.resume(scans, &playback);
+			remade.resume(scans, &document, &playback);
 			let undo = remade.apply_state(&mut document).unwrap();
 			assert_eq!(read(&remade, &document).len(), 3);
 			undo.restore(&mut document);
@@ -4337,7 +4337,7 @@
 		playback.tweens.push(slide(0.25, 80.0));
 		playback.frames.as_mut().unwrap().push(21.0 / 64.0);
 		let mut later = playback.resolve_at(&document, 21.0 / 64.0).unwrap();
-		later.resume(scans, &playback);
+		later.resume(scans, &document, &playback);
 		let found = points(&drawn_scene(&later, &mut document));
 		let expected = points(&drawn_scene(&playback.resolve_at(&document, 21.0 / 64.0).unwrap(), &mut document));
 		assert!(before.last().unwrap().1.x < 17.0 && expected.iter().any(|point| point.0 <= 0.3125 && point.1.x > 20.0), "{before:?} {expected:?}");
@@ -4411,6 +4411,39 @@
 				} else {
 					// The repeated assignment at 0.9 leaves the strip from 0.6 intact.
 					assert!((points[0].time - 0.6).abs() < 1e-5, "{property}: {:?}", points[0]);
+				}
+			}
+		}
+	}
+
+	/// A clip that goes back to before a Trail's attachments changed, for good or for a while, draws it there as a frame drawn alone does,
+	/// and so it does on the way forward again.
+	#[test]
+	fn a_trail_goes_back_to_before_its_attachments_changed() {
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use rbx_dom_weak::InstanceBuilder;
+
+		for min_length in [0.0f32, 0.7] {
+			let mut model = ModelBuilder::new("Fx");
+			let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+			let mut end = |name: &str, y: f32| model.child(arm, InstanceBuilder::new("Attachment").with_name(name).with_property("CFrame", cframe(Affine3A::from_translation(Vec3::Y * y))));
+			let (a, b) = (end("A", 1.0), end("B", -1.0));
+			end("Other", 2.0);
+			model.child(arm, InstanceBuilder::new("Trail").with_name("Ribbon").with_property("Attachment0", Variant::Ref(a)).with_property("Attachment1", Variant::Ref(b)).with_property("Enabled", true).with_property("Lifetime", 2.0f32).with_property("MinLength", min_length));
+			let mut document = model.into_document();
+			for (property, original) in [("Attachment0", "Fx.Arm.A"), ("Attachment1", "Fx.Arm.B")] {
+				let set = |at, target: &str| Action { at, target: "Fx.Arm.Ribbon".into(), set: [(property.to_string(), serde_json::json!(target))].into(), ..Default::default() };
+				for actions in [vec![set(0.5, "Fx.Arm.Other")], vec![set(0.4, "Fx.Arm.Other"), set(0.6, original)]] {
+					let keys = vec![MotionKey { at: 0.0, cframe: vec![0.0; 3], ..Default::default() }, MotionKey { at: 1.0, cframe: vec![20.0, 0.0, 0.0], easing: Some("Linear".into()), ..Default::default() }];
+					let playback = Playback { actions, motion: vec![Motion { target: "Fx.Arm".into(), keys, ..Default::default() }], ..Default::default() };
+					let mut resolved = playback.resolve_at(&document, 0.8).unwrap();
+					for time in [0.8, 0.3, 0.35, 0.45, 0.8, 0.45, 0.3, 0.7, 0.9] {
+						assert!(resolved.at(time));
+						let moved = drawn_scene(&resolved, &mut document).trails;
+						let alone = drawn_scene(&playback.resolve_at(&document, time).unwrap(), &mut document).trails;
+						assert!(alone[0].points.len() > 1, "{property}, {time}");
+						assert_eq!((&moved[0].points, moved[0].dropped_length), (&alone[0].points, alone[0].dropped_length), "MinLength {min_length}, {property}, {} changes, {time}", playback.actions.len());
+					}
 				}
 			}
 		}
@@ -6432,8 +6465,9 @@
 		for count in [2_000usize, 20_000] {
 			let frames: Vec<f32> = (0..count).map(|frame| frame as f32 / count as f32).collect();
 			let turns = frames.iter().enumerate().skip(1).map(|(index, &at)| (at, "TextureMode", (index % 2 * 2) as f32)).collect();
-			// one late change, one early, and Stretch and Static by turns: how many times the most points a frame goes through
-			for (changes, most) in [(vec![(0.9, "TextureLength", 0.5)], 1.0), (vec![(0.1, "TextureLength", 0.5)], 2.0), (turns, 2.5)] {
+			let lives = frames.iter().enumerate().skip(1).map(|(index, &at)| (at, "Lifetime", 0.6 + (index % 2) as f32)).collect();
+			// one late change, one early, Stretch and Static by turns, and a Lifetime of 1.6 and 0.6 s by turns: how many times the most points a frame goes through
+			for (changes, most) in [(vec![(0.9, "TextureLength", 0.5)], 1.0), (vec![(0.1, "TextureLength", 0.5)], 2.0), (turns, 2.5), (lives, 3.0)] {
 				let (mut document, playback) = changed_ribbon(2, 1.0, &frames, &changes);
 				let trail = document.dom.descendants().find(|instance| instance.class == "Trail").unwrap().referent();
 				// (12,000 of 20,000 points are out at once)
@@ -6457,6 +6491,312 @@
 				}
 			}
 		}
+	}
+
+	/// Whatever Lifetime changes to, and however late some of it comes, a Trail's points have the time left that each of them would have
+	/// that kept it for itself. (Changes by chance, in 64ths of a second, which add up without rounding.)
+	#[test]
+	fn a_trail_s_points_live_as_if_each_kept_the_time_it_has_left() {
+		use crate::scene::trails::{Lay, Laying, TrailPoint};
+		let mut seed = 1u32;
+		let mut chance = |most: usize| {
+			seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+			(seed >> 16) as usize % most
+		};
+		let at = |frame: usize| frame as f32 / 64.0;
+		let (mut compared, mut cut) = (0, 0);
+		for run in 0..60 {
+			let often = 1 + run % 4;
+			let mut lifetimes: Vec<f32> = Vec::new();
+			let (mut lay, mut points, mut dropped) = (Lay::default(), Vec::new(), 0.0);
+			// when the point of each frame came or was last cut, and the Lifetime it goes by since
+			let mut own: Vec<(f32, f32)> = Vec::new();
+			let step = |own: &mut Vec<(f32, f32)>, time: f32, lifetime: f32| {
+				for (since, life) in own.iter_mut().filter(|(since, life)| *life - (time - *since) > lifetime) {
+					(*since, *life) = (time, lifetime);
+				}
+				own.push((time, lifetime));
+			};
+			for frame in 0..300 {
+				let life = if frame == 0 || chance(often) == 0 { at(1 + chance(256)) } else { lifetimes[frame - 1] };
+				lifetimes.push(life);
+				if frame > 2 && chance(6) == 0 {
+					let first = frame - 1 - chance((frame - 1).min(40));
+					for (late, lifetime) in lifetimes.iter_mut().enumerate().take(frame).skip(first) {
+						if late == first || chance(3) == 0 {
+							*lifetime = at(1 + chance(256));
+						}
+					}
+					let frames: Vec<f32> = (first..frame).map(at).collect();
+					lay.late(&mut points, None, &mut dropped, &frames, None, (|time| lifetimes[(time * 64.0) as usize], |_| false));
+					own.clear();
+					(0..frame).for_each(|frame| step(&mut own, at(frame), lifetimes[frame]));
+				}
+				let now = Laying { mode: 0, texture_length: 1.0, lifetime: life, max_length: 0.0 };
+				lay.frame(&mut points, &mut None, &mut dropped, at(frame), now);
+				points.push(TrailPoint { time: at(frame), position0: Vec3::ZERO, position1: Vec3::Y, starts_strip: frame == 0 });
+				step(&mut own, at(frame), life);
+				// (what went by before a longer Lifetime came late stays gone)
+				let lives = lay.lives_at(&points, at(frame), now);
+				for (index, point) in points.iter().enumerate().skip(lay.released) {
+					let (since, left) = own[(point.time * 64.0) as usize];
+					let seen = (lives.over(index, point, at(frame), life), lives.drawn(point, at(frame), life));
+					assert_eq!(seen, (at(frame) - since > left, (since + left - life).min(at(frame))), "run {run}, frame {frame}, the point of {} s", point.time);
+					(compared, cut) = (compared + 1, cut + usize::from(since > point.time));
+				}
+			}
+		}
+		assert!(compared > 100_000 && cut > compared / 4, "{compared} compared, {cut} cut");
+	}
+
+	/// Where MaxLength cuts a point in the frame that lets go of the ten before it, the last of those is known still: how far the cut one was from
+	/// it tells from when on the Trail can be read again.
+	#[test]
+	fn the_tenth_expired_point_is_known_where_max_length_cuts_the_next_in_its_frame() {
+		use crate::scene::trails::{Lay, Laying, TrailPoint};
+		let (mut lay, mut points, mut dropped) = (Lay::default(), Vec::new(), 0.0);
+		for frame in 0..=20 {
+			let now = Laying { mode: 2, texture_length: if frame == 0 { 1.0 } else { 2.0 }, lifetime: 10.5 / 64.0, max_length: if frame == 20 { 8.5 } else { 0.0 } };
+			lay.frame(&mut points, &mut None, &mut dropped, frame as f32 / 64.0, now);
+			points.push(TrailPoint { time: frame as f32 / 64.0, position0: Vec3::X * frame as f32, position1: Vec3::X * frame as f32, starts_strip: frame == 0 });
+		}
+		lay.settle(&mut points, &mut dropped);
+		assert_eq!((lay.ends(&points)[0].map(|point| point.time * 64.0), lay.held.len(), lay.knows_step(&points)), (Some(10.0), 0, true));
+	}
+
+	/// A Trail that rests, or is off, keeps its first point, and with it each change of its TextureLength since: they go with the longest time a
+	/// point can live, too.
+	#[test]
+	fn a_resting_trail_keeps_no_change_of_its_texture_length_for_longer_than_a_point_lives() {
+		for (count, off) in [(2_000usize, false), (2_000, true), (20_000, false), (20_000, true)] {
+			// (over 40 seconds)
+			let frames: Vec<f32> = (0..=count).map(|frame| 40.0 * frame as f32 / count as f32).collect();
+			let mut changes: Vec<_> = frames.iter().enumerate().skip(1).map(|(index, &at)| (at, "TextureLength", 1.0 + (index % 2) as f32)).collect();
+			if off {
+				changes.insert(0, (frames[1], "Enabled", 0.0));
+			}
+			let (mut document, mut playback) = changed_ribbon(2, 1.0, &frames, &changes);
+			for key in playback.motion.iter_mut().flat_map(|motion| &mut motion.keys) {
+				key.cframe[0] = 0.0;
+			}
+			if off {
+				let switch = &mut playback.actions[0];
+				switch.set.clear();
+				switch.enabled = Some(false);
+			}
+			let mut clip = playback.resolve_at(&document.copy(), 0.0).unwrap();
+			for (moment, least) in [(count / 4, count / 4 - 2), (count / 2, count / 2 - 2), (count, count / 2 - 2)] {
+				assert!(clip.at(frames[moment]));
+				drawn_scene(&clip, &mut document);
+				let kept = clip.trail_changes_kept.load(std::sync::atomic::Ordering::Relaxed);
+				assert!((least..=count / 2 + 2).contains(&kept), "{count} frames, off {off}: {kept} changes kept at frame {moment}");
+			}
+		}
+	}
+
+	/// A Trail that rests keeps its first point, and with it each change of its Lifetime since. A frame goes through a few of these, however
+	/// many there are: where none cuts the point again, where each does, and where one does that stands for all before it. Once the Lifetime
+	/// stays as it is, the changes go with the longest time a point can live, 20 seconds.
+	#[test]
+	fn a_resting_trail_goes_through_few_changes_of_its_lifetime_a_frame() {
+		for count in [2_000usize, 20_000] {
+			// (the changes within a second, then 25 seconds at 60 frames a second)
+			let frames: Vec<f32> = (0..count).map(|frame| frame as f32 / count as f32).chain((0..=1_500).map(|frame| 1.0 + frame as f32 / 60.0)).collect();
+			let turns = |frame: usize| 2.0 + (frame % 2) as f32;
+			let shorter = |frame: usize| 3.0 - 2.0 * frame as f32 / count as f32;
+			let kinds: [(&str, &dyn Fn(usize) -> f32); 3] = [("2 and 3 s by turns", &turns), ("shorter each time", &shorter), ("by turns, then shorter each time", &|frame| if frame < count / 2 { turns(frame) } else { shorter(frame) - 0.5 })];
+			for (kind, lifetime) in kinds {
+				let mut changes: Vec<_> = frames[..count].iter().enumerate().skip(1).map(|(index, &at)| (at, "Lifetime", lifetime(index))).collect();
+				// (a clip steps on to ten seconds after the last action)
+				changes.push((26.0, "LightInfluence", 1.0));
+				let (mut document, mut playback) = changed_ribbon(2, 1.0, &frames, &changes);
+				for key in playback.motion.iter_mut().flat_map(|motion| &mut motion.keys) {
+					key.cframe[0] = 0.0;
+				}
+				let trail = document.dom.descendants().find(|instance| instance.class == "Trail").unwrap().referent();
+				document.dom.get_by_ref_mut(trail).unwrap().properties.insert("Lifetime".into(), rbx_dom_weak::types::Variant::Float32(3.0));
+				let still = document.copy();
+				let mut read = |clip: &super::Resolved<'_>| {
+					drawn_scene(clip, &mut document);
+					clip.trail_points_visited.load(std::sync::atomic::Ordering::Relaxed)
+				};
+				let alone = read(&playback.resolve_at(&still, frames[count - 1]).unwrap());
+				let mut clip = playback.resolve_at(&still, 0.0).unwrap();
+				let stepped = [count / 2, count / 2 + 1, count - 2, count - 1].map(|moment| {
+					assert!(clip.at(frames[moment]));
+					read(&clip)
+				});
+				for visited in [alone, stepped[3]] {
+					assert!(visited >= 2 * (count - 2) && visited <= 5 * count, "{count} frames, {kind}: {} points and changes a frame", visited as f64 / count as f64);
+				}
+				assert!(stepped[3] - stepped[2] <= 5, "{count} frames, {kind}: {} points and changes in the last", stepped[3] - stepped[2]);
+				let kept = |clip: &super::Resolved<'_>| clip.trail_changes_kept.load(std::sync::atomic::Ordering::Relaxed);
+				// (the first may be none)
+				assert!(kept(&clip) >= count - 2, "{count} frames, {kind}: {} changes kept", kept(&clip));
+				for (seconds, most) in [(10usize, count - 1), (20, 0), (25, 0)] {
+					let moment = count + seconds * 60;
+					assert!(clip.at(frames[moment]));
+					let visited = read(&clip);
+					assert!(kept(&clip) <= most && (most == 0 || kept(&clip) > 0), "{count} frames, {kind}: {} changes kept {seconds} seconds after the last", kept(&clip));
+					// (each change once more as it goes, and the point)
+					assert!(visited - stepped[3] <= 2 * count + 5 * seconds * 60, "{count} frames, {kind}: {} points and changes in the {seconds} seconds after the last", visited - stepped[3]);
+				}
+				let alone = playback.resolve_at(&still, frames[count + 1_500]).unwrap();
+				read(&alone);
+				assert_eq!(kept(&alone), 0, "{count} frames, {kind}");
+			}
+		}
+	}
+
+	/// The first change of Lifetime lets go of what is over the most points there can be after it, once: of 12,000 that are out it goes
+	/// through the 7,000 that go and, like each change after it, a few times through the ones that stay.
+	#[test]
+	fn the_first_lifetime_of_a_long_trail_goes_through_its_past_once() {
+		use crate::scene::trails::MOST_POINTS;
+		let frames: Vec<f32> = (0..20_000).map(|frame| frame as f32 / 20_000.0).collect();
+		let changes: Vec<_> = (18_000..18_020).map(|frame| (frames[frame], "Lifetime", 1.6 - (frame % 2) as f32)).collect();
+		let (mut document, playback) = changed_ribbon(2, 1.0, &frames, &changes);
+		let trail = document.dom.descendants().find(|instance| instance.class == "Trail").unwrap().referent();
+		document.dom.get_by_ref_mut(trail).unwrap().properties.insert("Lifetime".into(), rbx_dom_weak::types::Variant::Float32(0.6));
+		let still = document.copy();
+		let mut clip = playback.resolve_at(&still, frames[17_990]).unwrap();
+		let mut drawn = |clip: &super::Resolved<'_>| (drawn_scene(clip, &mut document).trails.remove(0).points.len(), clip.trail_points_visited.load(std::sync::atomic::Ordering::Relaxed));
+		let mut last = drawn(&clip);
+		assert!(last.0 > 11_990, "{}", last.0);
+		let mut pruned = Vec::new();
+		for (frame, &time) in frames.iter().enumerate().take(18_020).skip(17_991) {
+			assert!(clip.at(time));
+			let now = drawn(&clip);
+			let visited = now.1 - last.1;
+			// (a change counts from a frame or two before it on where they are this close; until then a step of a clip lets go of the ones
+			// that expired in it, which moves the others up)
+			if now.0 > 11_990 {
+				assert!(visited <= last.0 + 10, "frame {frame}: {visited} points gone through of {}", last.0);
+			} else {
+				assert_eq!(now.0, MOST_POINTS + 1, "frame {frame}");
+				let gone = if last.0 > 11_990 { last.0 - now.0 } else { 0 };
+				if gone > 0 {
+					pruned.push(gone);
+				}
+				assert!(visited >= gone && visited - gone <= 3 * MOST_POINTS + 10, "frame {frame}: {visited} points gone through, {gone} of them let go");
+				// (three times through those that stay leaves no room for the ones let go not to be counted)
+				assert!(gone == 0 || visited >= gone + 3 * (MOST_POINTS - 10), "frame {frame}: {visited} points gone through, with the {gone} let go");
+			}
+			last = now;
+		}
+		assert!(pruned.len() == 1 && pruned[0] > 6_900, "{pruned:?}");
+	}
+
+	/// Which of the steps a point came at are out in each frame of 60 a second, in a clip, where a Trail's Lifetime of 20 s changes so.
+	fn steps_out(changes: &[(usize, f32)], moments: std::ops::Range<usize>) -> Vec<Vec<usize>> {
+		let frames: Vec<f32> = (0..200).map(|frame| frame as f32 / 60.0).collect();
+		let changes: Vec<_> = changes.iter().map(|&(frame, lifetime)| (frames[frame], "Lifetime", lifetime)).collect();
+		let (mut document, playback) = changed_ribbon(0, 1.0, &frames, &changes);
+		let trail = document.dom.descendants().find(|instance| instance.class == "Trail").unwrap().referent();
+		document.dom.get_by_ref_mut(trail).unwrap().properties.insert("Lifetime".into(), rbx_dom_weak::types::Variant::Float32(20.0));
+		let still = document.copy();
+		let mut clip = playback.resolve_at(&still, 0.0).unwrap();
+		moments.map(|moment| {
+			assert!(clip.at(frames[moment]));
+			let trail = drawn_scene(&clip, &mut document).trails.remove(0);
+			// (none that is out looks older than it can be)
+			assert!(trail.points.iter().all(|point| (0.0..=trail.lifetime + 1e-5).contains(&(trail.time - point.time))), "frame {moment}");
+			trail.points.iter().map(|point| (point.position0.x * 60.0 / 8.0).round() as usize).collect()
+		}).collect()
+	}
+
+	/// A longer Lifetime leaves the frame alone that a point goes in, also where a shorter one cut it to a whole number of frames before and
+	/// it has no time left but for rounding.
+	#[test]
+	fn a_longer_lifetime_leaves_the_frame_a_point_goes_in() {
+		let mut wrong = Vec::new();
+		// (cut to 0.4 s at 0.6 s: they are there at 1 s for the last time)
+		for (cut, frames_left) in (30..48).flat_map(|cut| [6usize, 9, 24, 31].map(|left| (cut, left))) {
+			let lifetime = frames_left as f32 / 60.0;
+			let moments = cut + 1..cut + frames_left + 4;
+			let old = |out: Vec<Vec<usize>>| -> Vec<usize> { out.into_iter().map(|out| out.into_iter().filter(|&step| step < cut).count()).collect() };
+			let left = old(steps_out(&[(cut, lifetime)], moments.clone()));
+			assert_eq!((left[0], left[frames_left - 2], left[left.len() - 1]), (cut, cut, 0), "cut to {frames_left} frames at {cut}");
+			for longer in [vec![(cut + 4, lifetime + 0.1)], vec![(cut + 1, 20.0)], vec![(cut + 2, lifetime + 0.05), (cut + 3, lifetime + 0.3), (cut + 5, 7.0)]] {
+				let raised = old(steps_out(&[&[(cut, lifetime)], &longer[..]].concat(), moments.clone()));
+				if raised != left {
+					wrong.push(format!("cut to {frames_left} frames at {cut}, then {longer:?}: {raised:?} instead of {left:?}"));
+				}
+			}
+		}
+		assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+		let [kept, raised] = [&[(36, 0.4)][..], &[(36, 0.4), (45, 0.5)]].map(|changes| steps_out(changes, 60..62));
+		assert!(kept[0].contains(&0) && raised[0].contains(&0), "still there at 1 s");
+		assert!(!kept[1].contains(&0) && !raised[1].contains(&0), "and gone a frame later");
+	}
+
+	/// Points that a short Lifetime lets go of all at once: those out when it was set have that much left from there on, however old.
+	#[test]
+	fn a_shorter_lifetime_lets_go_of_what_is_out_after_its_time() {
+		let out: Vec<_> = steps_out(&[(19, 0.1)], 18..27).iter().map(Vec::len).collect();
+		assert_eq!(out[0], 19);
+		// (all 20 are there for a tenth of a second more, and then those of the last tenth are)
+		assert_eq!(out[6], 25);
+		assert!((6..=8).contains(&out[8]), "{out:?}");
+	}
+
+	/// Between two frames a Trail reaches its attachments, also while a tween takes more off its Lifetime than the time that goes by.
+	#[test]
+	fn a_trail_reaches_its_attachments_while_its_lifetime_shrinks() {
+		let frames: Vec<f32> = (0..60).map(|frame| frame as f32 / 60.0).collect();
+		let head = |tweened: bool, time: f32| {
+			let (mut document, mut playback) = changed_ribbon(0, 1.0, &frames, &[]);
+			if tweened {
+				playback.tweens = vec![Tween { target: "Docs.Mover.Ribbon".into(), property: "Lifetime".into(), to: Some(serde_json::json!(2.0)), at: 0.1, duration: 0.5, easing: Some("Linear".into()), ..Default::default() }];
+			}
+			let trail = document.dom.descendants().find(|instance| instance.class == "Trail").unwrap().referent();
+			document.dom.get_by_ref_mut(trail).unwrap().properties.insert("Lifetime".into(), rbx_dom_weak::types::Variant::Float32(20.0));
+			let still = document.copy();
+			drawn_scene(&playback.resolve_at(&still, time).unwrap(), &mut document).trails.remove(0).points.last().unwrap().position0
+		};
+		for moment in [19.25f32, 19.5, 19.75, 20.0] {
+			assert_eq!(head(true, moment / 60.0), head(false, moment / 60.0), "frame {moment}");
+		}
+	}
+
+	/// A Lifetime that grows by a fifth of a millisecond at each frame has grown by all of it more than an hour after the start too, where
+	/// two moments are told apart by half a millisecond.
+	#[test]
+	fn small_changes_of_a_trail_s_lifetime_add_up_late_in_a_recording() {
+		let frames: Vec<f32> = (0..=120).map(|frame| 4_100.0 + frame as f32 / 120.0).collect();
+		let changes: Vec<_> = frames.iter().enumerate().skip(1).map(|(index, &at)| (at, "Lifetime", 2.0 + index as f32 * 0.0002)).collect();
+		let (mut document, playback) = changed_ribbon(0, 1.0, &frames, &changes);
+		let trail = document.dom.descendants().find(|instance| instance.class == "Trail").unwrap().referent();
+		document.dom.get_by_ref_mut(trail).unwrap().properties.insert("Lifetime".into(), rbx_dom_weak::types::Variant::Float32(2.0));
+		let still = document.copy();
+		let trail = drawn_scene(&playback.resolve_at(&still, frames[120]).unwrap(), &mut document).trails.remove(0);
+		// (the first came when it was 2 s, so it has 1 s of 2.024 left)
+		let left = trail.lifetime - (trail.time - trail.points[0].time);
+		assert!((left - 1.0).abs() < 0.0011, "{left} s left");
+	}
+
+	/// A Lifetime changed and set back within a frame does nothing: not to a Trail with a MaxLength whose newest point came back either.
+	#[test]
+	fn a_lifetime_set_back_within_its_frame_changes_nothing_of_a_trail() {
+		let frames = [0.0, 0.125, 0.25, 0.375];
+		let drawn = |changes: &[(f32, &str, f32)]| {
+			let (mut document, mut playback) = changed_ribbon(2, 1.0, &frames, changes);
+			for (end, motion) in playback.motion.iter_mut().enumerate() {
+				motion.keys = frames.iter().zip([0.0, 1.0, 1.8, 1.1]).map(|(&at, x)| MotionKey { at, cframe: vec![x, end as f32, 0.0], easing: Some("Linear".into()), ..Default::default() }).collect();
+			}
+			let trail = document.dom.descendants().find(|instance| instance.class == "Trail").unwrap().referent();
+			for (name, value) in [("MinLength", 1.0f32), ("MaxLength", 1.25)] {
+				document.dom.get_by_ref_mut(trail).unwrap().properties.insert(name.into(), rbx_dom_weak::types::Variant::Float32(value));
+			}
+			let still = document.copy();
+			let trail = drawn_scene(&playback.resolve_at(&still, 0.375).unwrap(), &mut document).trails.remove(0);
+			(trail.points, trail.laid, trail.dropped_length, trail.lifetime)
+		};
+		let unchanged = drawn(&[]);
+		assert_eq!(unchanged.0.len(), 3);
+		assert_eq!(drawn(&[(0.375, "Lifetime", 0.1), (0.375, "Lifetime", 0.5)]), unchanged);
+		assert_eq!(drawn(&[(0.25, "Lifetime", 0.5)]), unchanged, "set to what it is");
+		assert_ne!(drawn(&[(0.375, "Lifetime", 0.4)]), unchanged);
 	}
 
 	/// The TextureLength the texture lay by before its first change is the file's, not a number too.
