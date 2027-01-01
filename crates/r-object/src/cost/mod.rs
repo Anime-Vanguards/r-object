@@ -1726,6 +1726,11 @@ fn visible_glyphs(object: &rbx_dom_weak::Instance) -> (u32, u32) {
 	}
 	let count = |text: &str| text.chars().filter(|c| !c.is_whitespace() && !c.is_control()).count() as u32;
 	if !props::bool(object, "RichText", false) {
+		// In plain printable ASCII each byte is one grapheme. Keep the full text for layout.
+		let limit = props::i32(object, "MaxVisibleGraphemes", -1);
+		if limit >= 0 && object.class == "TextLabel" && text.bytes().all(|b| b.is_ascii_graphic() || b == b' ') {
+			return (count(&text[..text.len().min(limit as usize)]), 0);
+		}
 		return (count(&text), 0);
 	}
 	let plain = |run: &str| {
@@ -5261,6 +5266,49 @@ mod tests {
 				}
 			}
 		}
+	}
+
+	/// Studio 0.751.0.7511587, Level21. TextBounds stayed 67 by 18 at all three limits.
+	#[test]
+	fn grapheme_limits_cap_the_quads_of_a_plain_label() {
+		for (limit, expected) in [(-1, (1, 12)), (0, (0, 0)), (3, (1, 6))] {
+			let label = capped_text("TextLabel", "ABCDEF", limit);
+			assert_eq!(shown_in_window(vec![label], (1280, 720)), expected, "limit {limit}");
+		}
+	}
+
+	fn capped_text(class: &str, text: &str, limit: i32) -> InstanceBuilder {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let offset = |x, y| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		InstanceBuilder::new(class).with_property("BackgroundTransparency", 1.0f32)
+			.with_property("Position", offset(80, 80)).with_property("Size", offset(180, 54))
+			.with_property("Font", Enum::from_u32(1)).with_property("TextSize", 18.0f32)
+			.with_property("Text", text).with_property("MaxVisibleGraphemes", limit)
+	}
+
+	#[test]
+	fn grapheme_limits_include_spaces_and_apply_before_outlines() {
+		let label = |limit| capped_text("TextLabel", "A BC", limit);
+		let shown = |item| shown_in_window(vec![item], (1280, 720));
+		assert_eq!(shown(label(2)), (1, 2));
+		assert_eq!(shown(label(i32::MAX)), (1, 6));
+		assert_eq!(shown(label(2).with_property("TextStrokeTransparency", 0.0f32)), (1, 10));
+		assert_eq!(shown(label(2).with_child(InstanceBuilder::new("UIStroke"))), (1, 4));
+		assert_eq!(shown(label(0).with_child(InstanceBuilder::new("UIStroke"))), (0, 0));
+	}
+
+	#[test]
+	fn grapheme_prefix_is_limited_to_plain_printable_ascii_labels() {
+		let shown = |class, text, rich: bool| {
+			let item = capped_text(class, text, 1).with_property("RichText", rich);
+			shown_in_window(vec![item], (1280, 720))
+		};
+		assert_eq!(shown("TextLabel", "éB", false), (1, 4));
+		assert_eq!(shown("TextLabel", "A\r\nB", false), (1, 4));
+		assert_eq!(shown("TextLabel", "<stroke>AB</stroke>", true), (1, 8));
+		assert_eq!(shown("TextButton", "AB", false), (1, 4));
+		assert_eq!(shown("TextBox", "AB", false), (1, 4));
 	}
 
 	fn clipped_bottom_frame(mode: u32, overlap: i32) -> (u64, u64) {
