@@ -67,6 +67,7 @@ const QUAD: u64 = 2;
 /// What the sky's light falls on in one frame.
 #[derive(Default)]
 pub(super) struct Sky {
+	pub global_shadows: bool,
 	/// The way the light goes; none at Brightness 0, which has no such shadows.
 	pub light: Option<Vec3>,
 	pub groups: Groups,
@@ -366,7 +367,8 @@ impl Held {
 	fn draw(&mut self, now: &Sky, before: &Sky, view: &View, was: &View, at: f32) -> Count {
 		self.at = Some(at);
 		self.lit = Skylit { casts: now.light.is_some(), ..Skylit::default() };
-		let redraw = self.turn(now.light, at) || before.light.is_none();
+		// The sun keeps its direction while GlobalShadows is off, but its maps need drawing on return.
+		let redraw = self.turn(now.light, at) || before.light.is_none() || (now.global_shadows && !before.global_shadows);
 		self.note(now, view, at);
 		let mut drawn = Count::default();
 		let Some(light) = now.light else {
@@ -686,6 +688,35 @@ mod tests {
 
 	fn lit(light: Vec3) -> Sky {
 		Sky { light: Some(light), ..Sky::default() }
+	}
+
+	#[test]
+	fn enabling_global_shadows_draws_a_stationary_world_once() {
+		// Studio 0.751, 55 blocks and a fixed camera. The first sun update was 11 draws and 2,504 triangles.
+		let eye = Vec3::new(64.0, 40032.0, 312.0);
+		let camera = view(eye, 0.0, 0.0, 70.0);
+		let mut off = lit(-crate::render::environment::sun_direction(14.5, 0.0));
+		let mut on = lit(off.light.unwrap());
+		on.global_shadows = true;
+		for i in 0..10 {
+			let (x, y) = if i == 0 { (52, 0) } else { (((i - 1) % 3 - 1) * 26, ((i - 1) / 3 - 1) * 26) };
+			let at = eye + Vec3::new(x as f32, y as f32, -84.0);
+			for axis in [Vec3::NEG_Z, Vec3::Z, Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y] {
+				let id = Ref::new();
+				for sky in [&mut off, &mut on] {
+					cube(sky, id, at + axis * 5.0, 1.5, 12, 0);
+				}
+				if i == 0 {
+					break;
+				}
+			}
+		}
+		let mut held = Held::default();
+		let first = held.drawn(&on, &off, &camera, &camera, 1.0);
+		assert_eq!(first.draws, 11);
+		assert!(first.triangles.abs_diff(2504) * 20 <= 2504, "{first:?}");
+		assert_eq!(held.drawn(&on, &on, &camera, &camera, 1.0 + FRAME), Count::default());
+		assert_eq!(Held::default().drawn(&on, &on, &camera, &camera, 1.0), Count::default());
 	}
 
 	/// One mesh so far ahead that trembles under a sun straight above (`shadow_lod`): of five levels three high-quality ones, then two; and

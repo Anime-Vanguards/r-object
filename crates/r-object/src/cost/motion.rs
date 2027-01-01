@@ -381,7 +381,7 @@ impl Moment {
 			}
 		}
 		let (mut bodies, mut things) = (HashMap::new(), HashMap::new());
-		let mut sky = sun::Sky::default();
+		let mut sky = sun::Sky { global_shadows: scene.environment.global_shadows, ..Default::default() };
 		let mut rigs: HashMap<Ref, Option<Ref>> = HashMap::new();
 		// (what the Highlights are over is known once all of the world was gone through)
 		let (mut parts, mut over) = (Vec::new(), HashSet::new());
@@ -815,6 +815,42 @@ mod tests {
 		let before = moment(&document);
 		change(&mut document, &parts);
 		moment(&document).since(&before, &mut Held::default(), 1.0, sun, true)
+	}
+
+	#[test]
+	fn changing_which_blocks_cast_refreshes_a_stationary_lamp_once() {
+		// Studio 0.751, with a peer on another face and the hidden holder in the same cell.
+		let eye = Vec3::new(64.0, 40032.0, 116.0);
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: eye.into(), target: (eye - Vec3::Z).into(), fov: 70.0 }.place(None, 1280, 720);
+		let mut model = ModelBuilder::new("World");
+		let block = |offset: Vec3, side: f32| PartSpec { cframe: Affine3A::from_translation(eye + offset), size: Vec3::splat(side), ..Default::default() };
+		let holder = model.part(&PartSpec { transparency: 1.0, cast_shadow: false, ..block(Vec3::NEG_Z * 18.0, 1.0) });
+		model.child(holder, InstanceBuilder::new("PointLight").with_property("Range", 32.0f32).with_property("Brightness", 2.0f32).with_property("Shadows", true));
+		model.part(&block(Vec3::new(14.0, 0.0, -18.0), 2.0));
+		let blocks: Vec<_> = (1..=12).map(|i| model.part(&block(Vec3::new((i % 4) as f32 * 2.0 - 3.0, (i / 4) as f32 * 2.0 - 3.0, -31.0), 1.0))).collect();
+		let mut document = model.into_document();
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let mut snapshot = |count: usize| {
+			for (i, &id) in blocks.iter().enumerate() {
+				document.dom.get_by_ref_mut(id).unwrap().properties.insert("CastShadow".into(), (i < count).into());
+			}
+			let scene = crate::scene::extract::extract(&document);
+			let analysis = Analysis::new(&scene, &document, &assets, &super::super::CostOptions { technology: Some(4), ..Default::default() });
+			Moment::of(&document, &scene, Some(&analysis), Some(&camera), 16.0 / 9.0)
+		};
+		let mut before = snapshot(12);
+		let mut held = Held::default();
+		let mut at = 0.0;
+		for (count, triangles) in [(1, 48), (12, 180), (12, 0), (1, 48)] {
+			let now = snapshot(count);
+			at += groups::FRAME;
+			let expected = if triangles == 0 { Count::default() } else { Count { draws: 14, triangles } };
+			assert_eq!(now.since(&before, &mut held, at, false, true).shadows, expected);
+			at += groups::FRAME;
+			assert_eq!(now.since(&now, &mut held, at, false, true).shadows, Count::default());
+			before = now;
+		}
 	}
 
 	fn moved(part: usize, to: Vec3) -> impl Fn(&mut Document, &[Ref]) {
