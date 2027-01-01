@@ -1484,7 +1484,9 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 			let quads_drawn = Quads::of(outline, false, reach).covering(pixels * f64::from(outline));
 			quads.push((z, if shaded { GuiTexture::Own } else { GuiTexture::LargeOutlines }, quads_drawn));
 		}
-		let copies = text_copies(object);
+		// On screen a plain contextual UIStroke replaces the native outline. Two letters
+		// with both drew eight triangles, as with the UIStroke alone (client 0.751).
+		let copies = if screen && stroke.is_some() && !shaded { 1 } else { text_copies(object) };
 		let glyphs = shown * copies + if apart { 0 } else { outline };
 		if glyphs > 0 {
 			let quads_drawn = Quads::of(glyphs, false, reach).covering(pixels * f64::from(glyphs));
@@ -5043,6 +5045,71 @@ mod tests {
 		assert_eq!(between(group.with_children([frame(), frame()])), (3, 6), "a group's picture, whatever it holds");
 		let beside = UDim2::new(UDim::new(1.0, 0), UDim::new(0.0, 0));
 		assert_eq!(shown_on_screen(vec![frame().with_property("Position", beside).with_child(InstanceBuilder::new("UIStroke"))]), (0, 0), "past the view's edge");
+	}
+
+	/// Studio 0.751.0.7511587, Level21. Both directions gave the same UI2D counts.
+	#[test]
+	fn contextual_screen_stroke_replaces_the_native_outline() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+
+		let offset = |x, y| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		for class in ["TextLabel", "TextButton", "TextBox"] {
+			for (text, size, transparency, triangles) in [
+				("A B", 18.0f32, 0.0f32, [4, 20, 8, 8]),
+				("A B", 18.0, 0.5, [4, 20, 8, 8]),
+				("A B", 32.0, 0.0, [4, 20, 8, 8]),
+				("ABCDEF", 18.0, 0.0, [12, 60, 24, 24]),
+			] {
+				// Bare, native only, contextual only, both.
+				for (state, expected) in triangles.into_iter().enumerate() {
+					let mut item = InstanceBuilder::new(class).with_property("BackgroundTransparency", 1.0f32).with_property("BorderSizePixel", 0i32)
+						.with_property("Position", offset(20, 50)).with_property("Size", offset(340, 50))
+						.with_property("Font", Enum::from_u32(1)).with_property("Text", text).with_property("TextSize", size)
+						.with_property("TextStrokeTransparency", if state & 1 == 1 { transparency } else { 1.0 });
+					if class == "TextBox" {
+						item = item.with_property("TextEditable", false).with_property("PlaceholderText", "");
+					}
+					if state >= 2 {
+						item = item.with_child(InstanceBuilder::new("UIStroke").with_property("ApplyStrokeMode", Enum::from_u32(0))
+							.with_property("Thickness", 1.0f32).with_property("Transparency", transparency));
+					}
+					assert_eq!(shown_in_window(vec![item], (1280, 720)), (1, expected), "{class} {text} {size} {transparency} state {state}");
+				}
+			}
+		}
+	}
+
+	fn clipped_bottom_frame(mode: u32, overlap: i32) -> (u64, u64) {
+		use rbx_dom_weak::types::{UDim, UDim2, Vector2};
+
+		let offset = |x, y| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		let frame = |w, h| InstanceBuilder::new("Frame").with_property("Size", offset(w, h)).with_property("BorderSizePixel", 0i32);
+		let content = frame(40, 16).with_property("Position", offset(0, 4)).with_property("BackgroundTransparency", 1.0f32);
+		let item = frame(if mode == 3 { 4 } else { 40 }, if mode == 0 { 20 } else { 4 })
+			.with_property("Position", offset(0, 44)).with_property("AnchorPoint", Vector2::new(0.0, 1.0))
+			.with_property("AutomaticSize", Enum::from_u32(mode)).with_child(content);
+		let panel = frame(56, 24 + overlap).with_property("BackgroundTransparency", 1.0f32).with_property("ClipsDescendants", true).with_child(item);
+		shown_in_window(vec![panel], (1280, 720))
+	}
+
+	#[test]
+	fn a_manual_frame_draws_at_every_positive_overlap() {
+		for mode in [0, 2, 3] {
+			assert_eq!(clipped_bottom_frame(mode, 0), (0, 0));
+		}
+		for overlap in [1, 2, 4, 8] {
+			assert_eq!(clipped_bottom_frame(0, overlap), (1, 2));
+		}
+	}
+
+	#[test]
+	#[ignore = "Studio 0.751 measured the same rectangle but submitted no automatic frame through eight pixels"]
+	fn automatic_height_stays_hidden_through_eight_pixels() {
+		for mode in [2, 3] {
+			for overlap in [1, 2, 4, 8] {
+				assert_eq!(clipped_bottom_frame(mode, overlap), (0, 0), "AutomaticSize {mode}, overlap {overlap}");
+			}
+		}
 	}
 
 	/// Client 0.751, one case at a time: a text and its stroke, however clear either is, a TextBox's placeholder, UIShadows, a ViewportFrame.
