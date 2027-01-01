@@ -28,27 +28,57 @@ const LEGACY: &str = include_str!("../../shaders/legacy.wgsl");
 /// whose box is in the view take their room by turns, the nearest first, by how far the nearest point of that box
 /// ([`ParticleEmitter::reach`]) is from the eye, whatever their ZOffset; one that no longer fits is left out whole, and those after it
 /// still get their turn. Of two as near the one made first goes first, and one behind a wall takes its room as well (19 views in a Roblox
-/// client, to the last emitter: recorded_crowd_tests). A legacy effect takes the room of a client's own, one system after another
+/// client, to the last emitter: recorded_crowd_tests). The quads of a FacingCameraWorldUp emitter reach further than that box where they
+/// lean: one of which some shows takes its room too, in the same turn, and so does one of another Orientation whose ZOffset brings its box into the
+/// view from before the near plane or past the far one, or leaves a part of it behind the eye where a tilted square could still show (both our
+/// own choice, not measured). A legacy effect takes the room of a client's own, one system after another
 /// (`ParticleEmitter::room`; systems of ours that stand for one of a client's stay or go together). `rate` is what the graphics quality
-/// leaves of every Rate.
+/// leaves of every Rate. Also which FacingCameraWorldUp emitters it found to show nothing, in order, so that they aren't clipped again.
 #[doc(hidden)]
-pub fn crowded_out(emitters: &[ParticleEmitter], summaries: &[EmitterSummary], camera: &Camera, aspect: f32, rate: f32) -> Vec<bool> {
+pub fn crowded_out(emitters: &[ParticleEmitter], prepared: &PreparedParticles, camera: &Camera, aspect: f32, rate: f32) -> (Vec<bool>, Vec<usize>) {
+	let summaries = &prepared.summaries;
 	let out: usize = emitters.iter().zip(summaries).map(|(emitter, summary)| emitter.room.taken(summary.out, 1.0).ceil() as usize).sum();
 	if out <= MOST_OUT {
-		return Vec::new();
+		return (Vec::new(), Vec::new());
 	}
-	let frustum = super::culling::Frustum::new(camera.view_projection(aspect));
+	let view = camera.view_projection(aspect);
+	let frustum = super::culling::Frustum::new(view);
 	let forward = -Vec3::from(camera.world.matrix3.z_axis);
+	let bounds = |low: Vec3, high: Vec3| super::culling::Bounds::new((low, high), glam::Affine3A::IDENTITY);
+	let holds = |low: Vec3, high: Vec3| frustum.intersects(bounds(low, high));
+	// (at the depths a ZOffset gives a box: it stays where it is on the screen, and what is behind the eye doesn't show)
+	let holds_moved = |low: Vec3, high: Vec3, emitter: &ParticleEmitter| {
+		let z_offset = emitter.z_offset;
+		let bounds = bounds(low, high);
+		let (middle, extent) = bounds.center_extent();
+		let (depth, half) = (camera.depth(middle), forward.abs().dot(extent) + 16.0 * f32::EPSILON * (camera.near + z_offset.abs()));
+		let (nearest, farthest) = (depth - half - z_offset, depth + half - z_offset);
+		// (a tilted square before the near plane still shows a strip if some of it is behind the eye, where it stands or at those depths, and
+		// some ahead: [`offset_clipped`])
+		let strip = emitter.orientation != 0 && z_offset != 0.0 && nearest.min(depth - half) < 0.0 && farthest > 0.0;
+		depth + half > 0.0 && (farthest >= camera.near || strip) && camera.far().is_none_or(|far| nearest <= far) && frustum.intersects_sides(bounds)
+	};
 	// (how near it is, whose turn it is among those as near, which emitter, how many it takes)
 	let mut turns: Vec<(f32, i64, usize, f32)> = Vec::new();
+	let mut unseen = Vec::new();
 	for (index, (emitter, summary)) in emitters.iter().zip(summaries).enumerate() {
 		let follows = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |follow| follow.offset(camera.stand(), forward));
 		let middle = Vec3::from(emitter.cframe.translation) + follows;
 		let (low, high) = emitter.room.half.map_or(summary.reach, |half| (Vec3::splat(-half), Vec3::splat(half)));
-		if summary.out == [0, 0] || !frustum.intersects(super::culling::Bounds::new((middle + low, middle + high), glam::Affine3A::IDENTITY)) {
+		let share = (super::distance_lod(camera.distance(middle)) * rate).clamp(0.0, 1.0);
+		let leans_in = || {
+			let reach = Vec3::splat(summary.corner_reach);
+			emitter.orientation == 1
+				&& summary.pos_bounds.is_some_and(|(from, to)| holds_moved(from + follows - reach, to + follows + reach, emitter))
+				&& world_up_shows(emitter, &prepared.particles[index], camera, &view, share, follows)
+		};
+		let in_view = || holds(middle + low, middle + high) || (emitter.orientation != 1 && emitter.z_offset != 0.0 && holds_moved(middle + low, middle + high, emitter));
+		if summary.out == [0, 0] || !(in_view() || leans_in()) {
+			if emitter.orientation == 1 {
+				unseen.push(index);
+			}
 			continue;
 		}
-		let share = (super::distance_lod(camera.distance(middle)) * rate).clamp(0.0, 1.0);
 		turns.push((from_box((low, high), camera.eye - middle), index as i64 + i64::from(emitter.room.later), index, emitter.room.taken(summary.out, share)));
 	}
 	turns.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -60,7 +90,7 @@ pub fn crowded_out(emitters: &[ParticleEmitter], summaries: &[EmitterSummary], c
 			None => turn.iter().for_each(|&(_, _, index, _)| left_out[index] = true),
 		}
 	}
-	left_out
+	(left_out, unseen)
 }
 struct LayerLayout;
 impl LayerLayout {

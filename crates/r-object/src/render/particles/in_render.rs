@@ -148,14 +148,12 @@ impl super::super::Renderer {
 		let m = camera.world.matrix3;
 		let (camera_right, camera_up, camera_back) = (Vec3::from(m.x_axis), Vec3::from(m.y_axis), Vec3::from(m.z_axis));
 		let forward = -camera_back;
-		let tan = (camera.fov.to_radians() * 0.5).tan();
-		let aspect_safe = aspect.max(1e-3);
 		let view_proj = camera.view_projection(aspect);
 		let side_planes = super::super::indirect::frustum_planes(view_proj);
 
 		// what the graphics quality level leaves of every Rate, by how many particles they all keep alive
 		let rate = if budget.is_finite() { crate::quality::Quality::particle_share(budget, scene.particles.iter().map(kept_alive).sum()) } else { 1.0 };
-		let left_out = crowded_out(&scene.particles, &prepared.summaries, camera, aspect, rate);
+		let (left_out, unseen) = crowded_out(&scene.particles, prepared, camera, aspect, rate);
 		let left_out = |index: usize| left_out.get(index).is_some_and(|&left| left);
 
 		// O(emitters) mathematically conservative upper bound on total viewport coverage + frustum cull.
@@ -192,15 +190,7 @@ impl super::super::Renderer {
 			if summary.max_size > 0.0 && max_depth > -2.0 * summary.max_size
 				&& let Some(near) = coverage_depth(emitter, camera, min_depth, max_depth)
 			{
-				// A box crossing the eye can contain a visible square arbitrarily close to it.
-				let per_p = if near > 0.0 {
-					let height = near * tan;
-					let ratio = summary.max_size / if offset_billboard(emitter) { height } else { height.max(1e-6) };
-					(ratio * ratio / aspect_safe).min(1.0)
-				} else {
-					1.0
-				};
-				upper_cov += list.len() as f32 * per_p;
+				upper_cov += list.len() as f32 * covers_at_most(emitter, summary, camera, aspect, near);
 			}
 
 			if max_depth <= 0.0 {
@@ -232,7 +222,7 @@ impl super::super::Renderer {
 				.iter()
 				.zip(&prepared.particles)
 				.enumerate()
-				.filter(|&(index, _)| !left_out(index))
+				.filter(|&(index, _)| !left_out(index) && unseen.binary_search(&index).is_err())
 				.map(|(_, (emitter, list))| {
 					let follow_off = emitter.follow.filter(|_| emitter.births.is_none()).map_or(Vec3::ZERO, |f| f.offset(camera.stand(), forward));
 					coverage_at(emitter, list, camera, aspect, rate, follow_off)
@@ -357,7 +347,7 @@ impl super::super::Renderer {
 					}
 					let velocity = pre.vel_norm;
 					let (right, up) = match orient {
-						1 => (Vec3::Y.cross(camera.eye - center).normalize_or(camera_right), Vec3::Y),
+						1 => (camera_right, Vec3::Y),
 						2 => {
 							let up = velocity.cross(camera_back);
 							(velocity, if up.length_squared() > 1e-8 { up.normalize() } else { camera_right })
