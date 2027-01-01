@@ -1240,7 +1240,16 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					let depth = -relative.dot(back);
 					(depth > camera.near).then(|| glam::Vec2::new(relative.dot(across) / depth, relative.dot(upward) / depth) * focal)
 				};
-				let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| project(surface.point(u, v)));
+				let face = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(u, v)| surface.point(u, v));
+				// The client's effects range reaches the face's box, even for AlwaysOnTop (0.751, faceFar).
+				if let Some(level) = request.quality.filter(|_| request.lod.is_none() && camera.pull == 0.0) {
+					let (low, high) = face.iter().fold((face[0], face[0]), |(low, high), &point| (low.min(point), high.max(point)));
+					if crate::lod::box_distance(stand, low, high) > crate::quality::view_distance(level.clamp(1, crate::quality::TOP)) {
+						skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "beyond client view distance".into() });
+						continue;
+					}
+				}
+				let corners = face.map(project);
 				// Frustum-cull SurfaceGuis whose 4 corners all lie behind the near plane, or (when
 				// clipped to the face) all lie strictly outside one viewport edge: skips off-screen
 				// ViewportFrame portal renders and GUI texture lookups entirely.
@@ -1313,7 +1322,9 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "behind near plane".into() });
 					continue;
 				}
-				if gui.max_distance > 0.0 && stand.distance(position) > gui.max_distance {
+				// A perspective billboard goes by the anchor's depth, before offsets (client 0.751, bbSide).
+				let distance = if camera.pull > 0.0 { stand.distance(position) } else { camera.depth(billboard.anchor) };
+				if gui.max_distance > 0.0 && distance > gui.max_distance {
 					skipped.push(crate::scene::guis::SkippedGui { path: gui.path.clone(), reason: "beyond MaxDistance".into() });
 					continue;
 				}

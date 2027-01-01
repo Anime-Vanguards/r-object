@@ -1310,6 +1310,32 @@ use crate::render::gui_letters::Look;
 		assert_eq!(clips.fit_reaching([500.0; 4]), clips.fit());
 	}
 
+	#[test]
+	fn perspective_billboard_range_uses_anchor_depth() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{UDim, UDim2, Vector3};
+
+		let request = ViewRequest { width: 1280, height: 720, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }, ..Default::default() };
+		let camera = request.camera.place(None, request.width, request.height);
+		for (limit, offset, visible) in [(33.0f32, 0.0f32, true), (30.0, -5.0, true), (29.0, 5.0, false), (0.0, 0.0, true)] {
+			let mut model = ModelBuilder::new("Side");
+			let part = model.part(&PartSpec { cframe: glam::Affine3A::from_translation(Vec3::new(22.0, 0.0, -30.0)), transparency: 1.0, ..Default::default() });
+			let gui = InstanceBuilder::new("BillboardGui")
+				.with_property("Size", UDim2::new(UDim::new(0.0, 100), UDim::new(0.0, 64)))
+				.with_property("MaxDistance", limit)
+				.with_property("StudsOffsetWorldSpace", Vector3::new(0.0, 0.0, offset));
+			model.child(part, gui.with_child(InstanceBuilder::new("Frame").with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)))));
+			let scene = crate::scene::extract::extract(&model.into_document());
+			let (draws, skipped) = plan_with_skips(&scene, &camera, &request);
+			assert_eq!(draws.len(), usize::from(visible), "MaxDistance {limit}, offset {offset}");
+			if !visible {
+				assert_eq!(skipped[0].reason, "beyond MaxDistance");
+			}
+		}
+	}
+
 	/// SurfaceGui.MaxDistance and BillboardGui.MaxDistance measure how far the panel is from the camera.
 	/// The board is six studs ahead but eight to the side. Both its centre and its near face are over nine studs away.
 	/// https://create.roblox.com/docs/reference/engine/classes/SurfaceGui#MaxDistance
@@ -1333,6 +1359,36 @@ use crate::render::gui_letters::Look;
 			let (draws, skipped) = plan_with_skips(&scene, &camera, &request);
 			assert_eq!((draws.len(), skipped.len()), (2 - hidden, hidden), "MaxDistance {limit}");
 			assert!(skipped.iter().all(|skip| skip.reason == "beyond MaxDistance"));
+		}
+	}
+
+	#[test]
+	fn client_range_culls_only_the_distant_surface() {
+		use crate::render::camera::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use rbx_dom_weak::types::{Enum, UDim, UDim2};
+
+		let mut model = ModelBuilder::new("Far");
+		let part = model.part(&PartSpec { cframe: glam::Affine3A::from_translation(-Vec3::Z * 1680.0), size: Vec3::new(64.0, 64.0, 1.0), transparency: 1.0, ..Default::default() });
+		let full = UDim::new(1.0, 0);
+		let side = UDim::new(0.0, 48);
+		let surface = InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(2));
+		let billboard = InstanceBuilder::new("BillboardGui").with_property("Size", UDim2::new(side, side));
+		for gui in [surface, billboard] {
+			let frame = InstanceBuilder::new("Frame").with_property("Size", UDim2::new(full, full)).with_property("BorderSizePixel", 0i32);
+			model.child(part, gui.with_property("AlwaysOnTop", true).with_property("MaxDistance", 3000f32).with_child(frame));
+		}
+		let scene = crate::scene::extract::extract(&model.into_document());
+		for (quality, count) in [(Some(5), 1), (Some(21), 2), (None, 2)] {
+			let request = ViewRequest { quality, width: 960, height: 540, camera: CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }, ..Default::default() };
+			let camera = request.camera.place(None, request.width, request.height);
+			let (draws, skipped) = plan_with_skips(&scene, &camera, &request);
+			assert_eq!((draws.len(), skipped.len()), (count, 2 - count));
+			if count == 1 {
+				assert!(matches!(&scene.guis[draws[0].gui].kind, GuiKind::Billboard(_)));
+				assert_eq!(skipped[0].reason, "beyond client view distance");
+			}
 		}
 	}
 
