@@ -74,6 +74,9 @@ pub fn shading_weight(part: &Part) -> f64 {
 		return if part.texture.is_some() || material == super::FORCEFIELD { weight::TEXTURED } else { weight::PLAIN };
 	}
 	match part.material {
+		// A SurfaceAppearance or a MeshPart's own image replaces Neon's unlit shading (render::part_material and prepare_part).
+		NEON if part.surface_appearance.is_some() => weight::TEXTURED,
+		NEON if part.texture.is_some() && part.composite.is_none() && part.class == "MeshPart" && matches!(part.geometry, crate::scene::Geometry::MeshPart { .. }) => weight::TEXTURED,
 		NEON => weight::NEON,
 		GLASS if part.surface_appearance.is_none() => weight::GLASS,
 		_ if part.surface_appearance.is_some() || part.texture.is_some() => weight::TEXTURED,
@@ -722,6 +725,29 @@ mod tests {
 
 	fn each(first: usize, bits: u32, pixel: &mut impl FnMut(usize)) {
 		(0..LANES).filter(|lane| bits >> lane & 1 != 0).for_each(|lane| pixel(first + lane));
+	}
+
+	#[test]
+	fn opaque_neon_with_a_lit_surface_uses_the_textured_weight() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use crate::scene::{Geometry, SurfaceAppearance};
+
+		let mut model = ModelBuilder::new("Neon");
+		model.part(&PartSpec { material: NEON, ..Default::default() });
+		let scene = crate::scene::extract::extract(&model.into_document());
+		let mut part = (*scene.parts[0]).clone();
+		assert_eq!(shading_weight(&part), weight::NEON);
+		part.class = "MeshPart".into();
+		part.texture = Some("image".into());
+		assert_eq!(shading_weight(&part), weight::NEON, "a block fallback");
+		part.geometry = Geometry::MeshPart { mesh: "mesh".into(), initial_size: Vec3::ONE, fidelity: 0 };
+		assert_eq!(shading_weight(&part), weight::TEXTURED);
+		part.texture = None;
+		assert_eq!(shading_weight(&part), weight::NEON);
+		part.surface_appearance = Some(SurfaceAppearance::default());
+		assert_eq!(shading_weight(&part), weight::TEXTURED);
+		part.texture = Some("image".into());
+		assert_eq!(shading_weight(&part), weight::TEXTURED);
 	}
 
 	/// The triangle's pixels one by one, as they were tested before.
