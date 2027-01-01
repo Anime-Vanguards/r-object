@@ -821,8 +821,8 @@ pub struct MemoryCollector {
 	of_effects: HashSet<usize>,
 	/// The paths whose looks the game had loaded whole ([`crate::scene::playback::Playback::preloaded`]).
 	preloaded: Vec<String>,
-	/// The parts of the latest moment, by their paths.
-	parts: HashSet<u64>,
+	/// How many parts shared each path at the latest moment. Siblings can have the same name.
+	parts: HashMap<u64, usize>,
 	#[doc(hidden)]
 	pub moments: Moments,
 }
@@ -908,8 +908,11 @@ impl MemoryCollector {
 			self.sets[id].1 = self.sets[id].1.max(pixels);
 			self.moments.size(time, id, pixels);
 		}
-		let parts: HashSet<u64> = scene.parts.iter().map(|part| super::motion::hashed(&part.path)).collect();
-		let came = parts.difference(&self.parts).count();
+		let mut parts = HashMap::<u64, usize>::with_capacity(scene.parts.len());
+		for part in &scene.parts {
+			*parts.entry(super::motion::hashed(&part.path)).or_default() += 1;
+		}
+		let came = parts.iter().map(|(path, count)| count.saturating_sub(self.parts.get(path).copied().unwrap_or(0))).sum();
 		self.parts = parts;
 		self.moments.add(time, shown.into_keys().collect(), came);
 	}

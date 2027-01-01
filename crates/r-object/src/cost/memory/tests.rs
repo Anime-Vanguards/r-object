@@ -778,6 +778,21 @@
 		assert_eq!(client_textures(&memory.sets, 0, &infos).seen_bytes - far.seen_bytes, 868_352);
 	}
 
+	#[test]
+	fn same_named_parts_arrive_individually() {
+		let mut memory = MemoryCollector::default();
+		for (picture, count, came) in [(1, 2, 2), (2, 5, 3), (3, 1, 0), (4, 1, 0)] {
+			let mut model = ModelBuilder::new("Mem");
+			for _ in 0..count {
+				let part = model.part(&PartSpec { name: "Tile".into(), ..Default::default() });
+				model.child(part, InstanceBuilder::new("Decal").with_property("Texture", ContentId::from(format!("rbxassetid://{picture}"))));
+			}
+			let scene = crate::scene::extract::extract(&model.into_document());
+			memory.add_seen(picture as f64, &scene, &Seen::default());
+			assert_eq!(memory.moments.came(), came, "at {picture}");
+		}
+	}
+
 	/// Two battles' maps swapped in one moment: the second one's parts have come, though the world has no more of them than before.
 	#[test]
 	fn a_map_that_takes_anothers_place_has_come() {
