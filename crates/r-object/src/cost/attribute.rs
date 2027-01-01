@@ -469,7 +469,7 @@ pub struct CardWork {
 	/// Pixels of ScreenGui glyphs, repeated for each outline.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub letters: f64,
-	/// Of both counts above, pixels in a draw that begins an object with a UIGradient.
+	/// Of both counts above, pixels of layers with a UIGradient.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub interface_gradient: f64,
 	/// The parts drawn, each copy by itself, and the vertices of what they draw.
@@ -1163,7 +1163,7 @@ impl Owners {
 	pub fn item(&self, analysis: &Analysis, index: usize) -> Ref {
 		let item = &analysis.items[index];
 		if let Some(part) = item.part
-			&& matches!(item.kind, Kind::Part | Kind::Decal | Kind::Texture)
+			&& matches!(item.kind, Kind::Part | Kind::Decal | Kind::Texture | Kind::Highlight)
 		{
 			return self.parts.get(part).copied().unwrap_or_else(Ref::none);
 		}
@@ -1233,9 +1233,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 					} else {
 						entry.card.interface += draw.pixels;
 					}
-					if draw.gradients > 0 {
-						entry.card.interface_gradient += draw.pixels;
-					}
+					entry.card.interface_gradient += draw.gradient_pixels;
 				}
 				entry.screen_draws = entry.screen_draws.with(&ScreenWork::of(draw, hard, gui.soft.into()), |a, b| a + b);
 			}
@@ -1246,11 +1244,8 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 		}
 	}
 	// a wall takes an emitter's or a beam's draw away, not what making it costs
-	for &index in &view.hidden {
-		let item = &analysis.items[index as usize];
-		if item.kind == Kind::Emitter {
-			work.entry(owners.item(analysis, index as usize)).or_default().particles += item.triangles.first().copied().unwrap_or(0) as f64 / 2.0;
-		}
+	for &(index, particles) in &view.hidden_particles {
+		work.entry(owners.item(analysis, index)).or_default().particles += particles as f64;
 	}
 	let in_view = || view.drawn.iter().map(|&(index, _, _)| index as usize).chain(view.hidden.iter().map(|&index| index as usize));
 	// the copies of a batch in one cell are one group, whose cost they share; what draws alone is one by itself
@@ -2493,6 +2488,23 @@ mod tests {
 		assert_eq!((walled.emitters, walled.particles, walled.beams, walled.groups.round()), (1.0, 200.0, 1.0, 3.0));
 		assert_eq!((open.card.pass_only, walled.card.pass_only), (0.0, 200.0));
 		assert!(walled.draws < open.draws, "{} {}", walled.draws, open.draws);
+	}
+
+	#[test]
+	fn a_highlight_redraw_belongs_to_the_part_it_covers() {
+		let mut model = ModelBuilder::new("Map");
+		let spec = PartSpec { name: "Twin".into(), ..Default::default() };
+		let first = model.part(&spec);
+		let second = model.part(&spec);
+		model.child(second, InstanceBuilder::new("Highlight"));
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		let meshes = crate::cost::meshes::Meshes { stats: HashMap::new(), missing: Vec::new(), absent: Default::default() };
+		let analysis = Analysis::new_with_meshes(&scene, &document, crate::cost::undrawn(&scene, &document), meshes, &Default::default(), &Default::default(), &HashMap::new(), None, &mut Default::default());
+		let owners = Owners::new(&document, &scene, &analysis, false);
+		let index = analysis.items.iter().position(|item| item.kind == Kind::Highlight).unwrap();
+		assert_eq!(owners.by_path[&analysis.items[index].path], first);
+		assert_eq!(owners.item(&analysis, index), second);
 	}
 
 	/// Two emitters named Dust on one part, the first at Rate 0 (fired by script, no item), and two

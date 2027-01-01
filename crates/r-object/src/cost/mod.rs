@@ -1197,6 +1197,7 @@ struct GuiItem {
 struct ScreenDraw {
 	kind: QuadKind,
 	pixels: f64,
+	gradient_pixels: f64,
 	/// Whether no draw before it looks the same, whatever ScreenGui they are of, and whether one of the last two does.
 	first: bool,
 	again: bool,
@@ -1215,6 +1216,7 @@ struct Quads {
 	/// Buffer space on a screen, independent of the two triangles per quad.
 	corners: u32,
 	pixels: f64,
+	gradient_pixels: f64,
 	soft: u32,
 	viewports: u32,
 	gradients: u32,
@@ -1227,7 +1229,7 @@ impl Quads {
 		let soft = if softened { 4 * own } else { 0 };
 		// A softened box has four inner and four outer corners for its five quads.
 		let corners = if softened { 8 * own } else { 4 * own };
-		Self { all: own + soft, corners, soft, pixels: 0.0, viewports: 0, gradients: 0, reach: Some(reach) }
+		Self { all: own + soft, corners, soft, pixels: 0.0, gradient_pixels: 0.0, viewports: 0, gradients: 0, reach: Some(reach) }
 	}
 
 	fn covering(self, pixels: f64) -> Self {
@@ -1240,6 +1242,7 @@ impl std::ops::AddAssign for Quads {
 		self.all += other.all;
 		self.corners += other.corners;
 		self.pixels += other.pixels;
+		self.gradient_pixels += other.gradient_pixels;
 		self.soft += other.soft;
 		self.viewports += other.viewports;
 		self.gradients += other.gradients;
@@ -1290,7 +1293,9 @@ fn texture_runs(screen: bool, quads: impl Iterator<Item = (usize, (i32, GuiTextu
 		// (a text longer than a buffer takes as many as it needs)
 		while corners > BUFFER {
 			let pixels = count.pixels * f64::from(BUFFER / 4) / f64::from(count.all);
-			let part = Quads { all: BUFFER / 4, corners: BUFFER, soft: count.soft.min(BUFFER / 4), pixels, ..count };
+			let gradient_pixels = count.gradient_pixels * f64::from(BUFFER / 4) / f64::from(count.all);
+			let part = Quads { all: BUFFER / 4, corners: BUFFER, soft: count.soft.min(BUFFER / 4), pixels, gradient_pixels, ..count };
+			count.gradient_pixels -= gradient_pixels;
 			corners -= BUFFER;
 			count.corners = corners;
 			count.pixels -= pixels;
@@ -1488,6 +1493,10 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 	if shaded {
 		if let Some((_, _, first)) = quads.get_mut(before + 1) {
 			first.gradients = 1;
+			// One CPU setup per object. Its layers can span textures and buffers.
+			for (_, _, layer) in &mut quads[before + 1..] {
+				layer.gradient_pixels = layer.pixels;
+			}
 		}
 		end_apart(quads, before, z);
 	}
@@ -1519,7 +1528,7 @@ fn end_apart(quads: &mut Vec<(i32, GuiTexture, Quads)>, before: usize, z: i32) {
 /// A UIShadow's quads: 54 at any BlurRadius from 0 to 300, Spread, Offset, Transparency (1 too), size (none too), corner and turn, and those
 /// of all objects in one draw (client 0.751, one case at a time). They cost the CPU as much as eight of a frame's
 /// (200 of them .33 ms, 50 .10).
-const SHADOW: Quads = Quads { all: 54, corners: SHADOW_CORNERS, soft: 46, viewports: 0, gradients: 0, pixels: 0.0, reach: None };
+const SHADOW: Quads = Quads { all: 54, corners: SHADOW_CORNERS, soft: 46, viewports: 0, gradients: 0, pixels: 0.0, gradient_pixels: 0.0, reach: None };
 
 /// The UIShadows of a GUI object, drawn beneath it.
 fn shadows(document: &Document, object: &rbx_dom_weak::Instance) -> usize {
@@ -2310,7 +2319,7 @@ impl Analysis {
 			let base = ItemBase { bounds: (Vec3::ZERO, Vec3::ZERO), center: Vec3::ZERO, path: screens[screen].2.clone() };
 			let again = runs[at.saturating_sub(2)..at].iter().any(|(_, before, _)| before.look() == texture.look());
 			let first = looks.insert(texture.look());
-			let draw = ScreenDraw { kind: texture.kind(), first, again, rounded: matches!(texture, GuiTexture::Rounded(..)), gradients: quads.gradients, pixels: quads.pixels };
+			let draw = ScreenDraw { kind: texture.kind(), first, again, rounded: matches!(texture, GuiTexture::Rounded(..)), gradients: quads.gradients, pixels: quads.pixels, gradient_pixels: quads.gradient_pixels };
 			gui_items.insert(items.len(), GuiItem { gui: screens[screen].1, soft: quads.soft * 2, viewports: quads.viewports, screen: Some(draw) });
 			items.push(effect(Kind::ScreenGui, Pass::Ui2d, 1, quads.all * 2, base, false, f32::INFINITY, true));
 		}
@@ -2750,6 +2759,9 @@ pub struct ViewCost {
 	/// Each item in view that occlusion culling hides, for `items.json`.
 	#[serde(skip)]
 	pub hidden: Vec<u32>,
+	/// Particles retained in the shared pass for each occluded emitter, after stream thinning.
+	#[serde(skip)]
+	pub(crate) hidden_particles: Vec<(usize, u64)>,
 	/// The emitters without particles in it ([`Visible::idle_emitters`]).
 	#[serde(skip)]
 	pub(crate) idle_emitters: Vec<u32>,
@@ -3151,6 +3163,7 @@ impl Analysis {
 		let record = options.items || options.attribute;
 		let mut drawn: Vec<(u32, u8, u64)> = Vec::new();
 		let mut hidden: Vec<u32> = Vec::new();
+		let mut hidden_particles = Vec::new();
 		let mut character_opaque: HashMap<u32, (HashSet<u32>, u64)> = HashMap::new();
 		let look = -Vec3::from(camera.world.matrix3.z_axis);
 		let at_camera = self.streams_at(stand, look, &culler);
@@ -3234,7 +3247,12 @@ impl Analysis {
 				(self.level.effects.is_finite() && matches!(item.kind, Kind::Emitter | Kind::Beam)).then_some(((low + high) * 0.5, high - low))
 			});
 			if let Some((middle, size)) = cull
-				&& !lod.drawn(camera, middle, size)
+				&& !(if options.studio && lod.cull {
+					let half = size * 0.5;
+					self.level.drawn(stand, camera.fov, (middle - half, middle + half), middle, size.length())
+				} else {
+					lod.drawn(camera, middle, size)
+				})
 			{
 				culled.quality += 1;
 				if item.queued > 0 {
@@ -3281,6 +3299,9 @@ impl Analysis {
 					culled.occluded += 1;
 					if record {
 						hidden.push(index as u32);
+						if let Some(front) = in_front {
+							hidden_particles.push((index, front / 2));
+						}
 					}
 					if item.queued > 0 {
 						self.sort_in(&mut lists, &culler, camera, (index, item), None);
@@ -3559,7 +3580,7 @@ impl Analysis {
 			groups.truncate(12);
 			occlusion.groups = groups;
 		}
-		(ViewCost { name: name.to_string(), total, passes, visible, culled, occlusion, batches, opportunities, level_gains, breakdown, drawn, hidden, idle_emitters }, culler)
+		(ViewCost { name: name.to_string(), total, passes, visible, culled, occlusion, batches, opportunities, level_gains, breakdown, drawn, hidden, hidden_particles, idle_emitters }, culler)
 	}
 
 	/// What the whole scene holds, whatever a view sees.
@@ -4869,6 +4890,32 @@ mod tests {
 		assert_eq!((content.outside, content.outside_pictures, content.pictures, content.slices), (2, 1, 0, 0));
 		let plain = prices::GuiContent { outside_pictures: 0, ..content };
 		assert!((prices::REMAKE.ms(&content) - prices::REMAKE.ms(&plain) - 0.000_053).abs() < 1e-10);
+	}
+
+	#[test]
+	fn a_gradient_pays_once_for_setup_and_for_every_layer_it_covers() {
+		use rbx_dom_weak::types::{ContentId, UDim, UDim2};
+		let side = UDim::new(0.0, 64);
+		let image = InstanceBuilder::new("ImageLabel").with_property("Size", UDim2::new(side, side))
+			.with_property("Image", ContentId::from("rbxasset://textures/a.png")).with_property("BorderSizePixel", 0i32)
+			.with_property("BackgroundTransparency", 0.0f32).with_child(InstanceBuilder::new("UIGradient"));
+		let mut model = ModelBuilder::new("World");
+		let player = model.child(model.model, InstanceBuilder::new("PlayerGui"));
+		model.child(player, InstanceBuilder::new("ScreenGui").with_child(image));
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let options = CostOptions { preset: Some("desktop".into()), attribute: true, ..Default::default() };
+		let analysis = Analysis::with_screen(&scene, &document, &assets, &options, &HashMap::new(), Some([1280.0, 720.0]));
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 0.0, 5.0], target: [0.0; 3], fov: 70.0 }.place(None, 1280, 720);
+		let cost = analysis.view("screen", &camera, 16.0 / 9.0, &options);
+		let owners = attribute::Owners::new(&document, &scene, &analysis, false);
+		let preset = agent::preset_of(&options, (1280, 720)).unwrap();
+		let work = attribute::view(&scene, &analysis, &owners, &ids::InstanceIds::new(&document), &cost, &camera, None, &preset, &prices::Quality::of_scale(21, None, false)).total;
+		assert_eq!((work.screen_draws.gradients, work.screen_draws.draws), (1.0, 2.0));
+		assert!(work.card.interface > 0.0);
+		assert_eq!(work.card.interface_gradient, work.card.interface);
 	}
 
 	/// The 2D draws and triangles of a ScreenGui's objects in a view of 1920 x 1080.
@@ -6387,8 +6434,18 @@ mod tests {
 			let scene = crate::scene::extract::extract(&document);
 			let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
 			let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
-			let options = CostOptions { quality: Some(level), studio, ..Default::default() };
-			view(&Analysis::new(&scene, &document, &assets, &options))
+			let options = CostOptions { quality: Some(level), studio, attribute: true, ..Default::default() };
+			let analysis = Analysis::new(&scene, &document, &assets, &options);
+			let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 60.0, 80.0], target: [0.0; 3], fov: 70.0 }.place(None, 1644, 1116);
+			let cost = analysis.view("stream", &camera, 1644.0 / 1116.0, &options);
+			if wall {
+				let owners = attribute::Owners::new(&document, &scene, &analysis, false);
+				let preset = prices::Preset::for_view("desktop", 1644, 1116).unwrap();
+				let work = attribute::view(&scene, &analysis, &owners, &ids::InstanceIds::new(&document), &cost, &camera, None, &preset, &prices::Quality::of_scale(level, None, false)).total;
+				assert_eq!(work.particles, cost.passes[&Pass::Particles].triangles as f64 / 2.0);
+				assert_eq!(work.card.pass_only, work.particles - cost.visible.particles as f64);
+			}
+			cost
 		};
 		// Client 0.751 measured about 802 particles at level 1 with one Rate 600, Lifetime 2 stream.
 		let one = sample(1, false, &[20.0], false).visible.particles;
@@ -6790,6 +6847,22 @@ mod tests {
 		assert_eq!([190.0, 195.0].map(|long| draws(10, Some((long, 0.0)))), [3, 4], "a bar of 190 studs stretches its cell's box, of 195 not");
 		assert_eq!([190.0, 230.0].map(|long| draws(10, Some((long, 1.0)))), [2, 3], "nor does it matter that nobody sees it");
 		assert_eq!(draws(4, None), 2, "level 4 knows no bands");
+	}
+
+	#[test]
+	fn edit_and_client_use_their_own_view_distances() {
+		let mut model = ModelBuilder::new("World");
+		model.part(&PartSpec { size: Vec3::splat(20.0), cframe: Affine3A::from_translation(Vec3::new(0.0, 0.0, -400.0)), ..Default::default() });
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov: 70.0 }.place(None, 1280, 720);
+		let draws = |studio, level| {
+			let options = CostOptions { studio, quality: Some(level), no_occlusion: true, ..Default::default() };
+			opaque(&Analysis::new(&scene, &document, &assets, &options).view("level", &camera, 16.0 / 9.0, &options)).draws
+		};
+		assert_eq!((draws(false, 1), draws(true, 1), draws(true, 4)), (1, 0, 1));
 	}
 
 	/// Client 0.751: how far ahead a second block stands when it stops drawing with the first, each in a cell of its own.
