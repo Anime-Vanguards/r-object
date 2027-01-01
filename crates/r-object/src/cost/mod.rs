@@ -807,6 +807,10 @@ fn appearance_label(part: &Part, scene: &Scene, document: &Document) -> String {
 	if let Some(sa) = &part.surface_appearance {
 		let maps = [&sa.color_map, &sa.normal_map, &sa.roughness_map, &sa.metalness_map];
 		if maps.iter().all(|map| map.is_none()) {
+			// MeshParts with no mesh or maps batch by alpha mode on client 0.751 at Q5 and Q21.
+			if meshless(part) && part.class == "MeshPart" && part.transparency == 0.0 && sa.texture_pack.is_none() && sa.emissive_mask.is_none() && sa.alpha_mode == ALPHA_TRANSPARENCY {
+				return format!("SurfaceAppearance pack - transparency{sides}");
+			}
 			return format!("SurfaceAppearance pack {}{sides}", sa.texture_pack.as_deref().map(short).unwrap_or_else(|| "-".into()));
 		}
 		let maps: Vec<String> = maps.iter().map(|map| map.as_deref().map(short).unwrap_or_else(|| "-".into())).collect();
@@ -817,7 +821,27 @@ fn appearance_label(part: &Part, scene: &Scene, document: &Document) -> String {
 	let mut label = if any { "any material".to_string() } else { material_name(part.material) };
 	label.push_str(hidden.unwrap_or_default());
 	if let Some(variant) = scene.materials.variant(part.material, &part.material_variant).filter(|_| !any) {
-		label.push_str(&format!(" ({})", variant.name));
+		// Two otherwise default Plastic variants with different names shared a draw, apart from bare Plastic (client 0.751).
+		if part.material == PLASTIC
+			&& part.class == "Part"
+			&& matches!(part.geometry, Geometry::Block)
+			&& part.transparency == 0.0
+			&& variant.color_map.is_none()
+			&& variant.normal_map.is_none()
+			&& variant.roughness_map.is_none()
+			&& variant.metalness_map.is_none()
+			&& variant.emissive_mask.is_none()
+			&& variant.texture_pack.is_none()
+			&& variant.pattern == 0
+			&& variant.alpha_mode == 3
+			&& variant.studs_per_tile == 10.0
+			&& variant.emissive_strength == 1.0
+			&& variant.emissive_tint == Vec3::ONE
+		{
+			label.push_str(" default variant");
+		} else {
+			label.push_str(&format!(" ({})", variant.name));
+		}
 	}
 	if let Some(texture) = &part.texture {
 		label.push_str(&format!(" texture {}", short(texture)));
@@ -3938,6 +3962,44 @@ mod tests {
 				model.part(&PartSpec { cframe: Affine3A::from_translation(position), ..spec(index) })
 			})
 			.collect()
+	}
+
+	// Studio 0.751.0.7511587, Future, 1280x720. Counts above the empty scene at both levels.
+	#[test]
+	fn mapless_surface_modes_and_default_plastic_variants_batch_as_on_the_client() {
+		let state = std::env::temp_dir().join(format!("r-object-cost-test-{}", std::process::id()));
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(&state) });
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [64.0, 40032.0, 116.0], target: [64.0, 40032.0, 94.0], fov: 70.0 }.place(None, 1280, 720);
+		let check = |model: ModelBuilder, draws| {
+			let document = model.into_document();
+			let scene = crate::scene::extract::extract(&document);
+			for quality in [5, 21] {
+				let options = CostOptions { technology: Some(4), quality: Some(quality), ..Default::default() };
+				let analysis = Analysis::new(&scene, &document, &assets, &options);
+				assert_eq!(opaque(&analysis.view("pair", &camera, 1280.0 / 720.0, &options)), Count { draws, triangles: 24 });
+			}
+		};
+		let spec = |x| PartSpec { material: PLASTIC, size: Vec3::splat(3.0), cframe: Affine3A::from_translation(Vec3::new(x, 40032.0, 94.0)), ..Default::default() };
+		for (a, b, draws) in [(0, 0, 1), (1, 1, 1), (0, 1, 2), (1, 0, 2)] {
+			let mut model = ModelBuilder::new("Surface");
+			for (x, mode) in [(61.0, a), (67.0, b)] {
+				let part = model.part(&PartSpec { class: "MeshPart", ..spec(x) });
+				model.child(part, InstanceBuilder::new("SurfaceAppearance").with_property("AlphaMode", Enum::from_u32(mode)));
+			}
+			check(model, draws);
+		}
+		for (a, b, draws) in [("A", "A", 1), ("A", "B", 1), ("B", "A", 1), ("A", "", 2), ("Missing", "", 1)] {
+			let mut model = ModelBuilder::new("Variants");
+			let service = model.child(model.model, InstanceBuilder::new("MaterialService"));
+			for name in ["A", "B"] {
+				model.child(service, InstanceBuilder::new("MaterialVariant").with_name(name).with_property("BaseMaterial", Enum::from_u32(PLASTIC)));
+			}
+			for (x, name) in [(61.0, a), (67.0, b)] {
+				let part = model.part(&spec(x));
+				model.set(part, "MaterialVariant", name);
+			}
+			check(model, draws);
+		}
 	}
 
 	#[test]
