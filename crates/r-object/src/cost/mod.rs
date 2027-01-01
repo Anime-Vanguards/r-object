@@ -1282,7 +1282,7 @@ impl std::ops::AddAssign for Quads {
 /// a glyph and none a space, two fonts one draw), ended round an object with a UIGradient. A shown background's border is four quads more. Text with a
 /// TextStrokeTransparency draws each glyph five times; a UIStroke draws the glyphs again with their text (before it and apart where
 /// they are large, [`Area::large_text`]), or round a frame a draw of its own of four or eight quads ([`gui_strokes`]). A sliced image draws up to nine ([`slices`]). An object turned off the canvas's axes draws five quads for each of
-/// its own ([`softened`]). A CanvasGroup draws its content and one quad more. What stands out of its `canvas` (its GUI pixels
+/// its own ([`softened`]). A CanvasGroup adds a quad for its picture. Whether its content counts depends on the GUI. What stands out of its `canvas` (its GUI pixels
 /// across and down) draws nothing ([`canvas`]).
 fn gui_runs(document: &Document, root: rbx_dom_weak::types::Ref, canvas: &Area) -> Vec<Quads> {
 	texture_runs(false, ordered_quads(document, root, false, 0.0, canvas).into_iter().map(|quad| (0, quad))).into_iter().map(|(_, _, count)| count).collect()
@@ -1357,16 +1357,27 @@ fn gui_children<'a, 'p>(document: &'a Document, instance: &'a rbx_dom_weak::Inst
 /// The shown quads under `referent`, each with its ZIndex: siblings in ZIndex order (Sibling behaviour), or the tree's
 /// order for the caller to sort (Global). Draws also end round a gradient's object, on a screen round a clipping frame's content too,
 /// each only where it draws anything, and a text's contextual UIStroke joins its glyphs (client 0.751, one case at a time). A
-/// CanvasGroup on a screen draws one quad alone: the client keeps its picture. `turned`: how far the parents turn them, in degrees.
+/// CanvasGroup on a Sibling screen draws one quad alone: the client keeps its picture. `turned`: how far the parents turn them, in degrees.
 /// `area`: where they are placed.
 fn gui_quads(document: &Document, referent: rbx_dom_weak::types::Ref, global: bool, screen: bool, turned: f32, area: &Area, quads: &mut Vec<(i32, GuiTexture, Quads)>) {
 	let mut sizes = Measurements::default();
+	// Keep the root mode when a group orders its children as siblings.
+	let root = document.dom.get_by_ref(referent);
+	let layers = GuiLayers {
+		screen,
+		group_contents: if screen {
+			global
+		} else {
+			global || !root.is_some_and(|gui| gui.class == "BillboardGui" && props::bool(gui, "AlwaysOnTop", false))
+		},
+		surface_viewports: !screen && !global && root.is_some_and(|gui| gui.class == "SurfaceGui"),
+	};
 	let mut steps = vec![GuiStep::Under { holder: referent, global, turned, area: *area }];
 	while let Some(step) = steps.pop() {
 		let left = steps.len();
 		match step {
 			GuiStep::Under { holder, global, turned, area } => under(document, holder, global, turned, &area, &mut steps, &mut sizes),
-			GuiStep::Object { object, at } => object_quads(document, object, screen, at, quads, &mut steps),
+			GuiStep::Object { object, at } => object_quads(document, object, layers, at, quads, &mut steps),
 			GuiStep::Quads(more) => quads.extend(more),
 			GuiStep::Group { object, turned, place, first } => {
 				let (z, reach) = (props::i32(object, "ZIndex", 1), place.reach(turned));
@@ -1422,8 +1433,17 @@ fn under<'a>(document: &'a Document, holder: rbx_dom_weak::types::Ref, global: b
 	}
 }
 
+/// Which render targets contribute their own content to the root's counters (client 0.751).
+#[derive(Clone, Copy)]
+struct GuiLayers {
+	screen: bool,
+	group_contents: bool,
+	surface_viewports: bool,
+}
+
 /// An object's quads up to what it holds, and the steps of the rest.
-fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, screen: bool, at: GuiPlace<'a>, quads: &mut Vec<(i32, GuiTexture, Quads)>, steps: &mut Vec<GuiStep<'a>>) {
+fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, layers: GuiLayers, at: GuiPlace<'a>, quads: &mut Vec<(i32, GuiTexture, Quads)>, steps: &mut Vec<GuiStep<'a>>) {
+	let GuiLayers { screen, group_contents, surface_viewports } = layers;
 	let GuiPlace { global, turned, place, laid_out } = at;
 	let class = object.class.as_str();
 	let z = props::i32(object, "ZIndex", 1);
@@ -1432,7 +1452,7 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 	let reach = place.reach(turned);
 	if class == "CanvasGroup" {
 		if props::f32(object, "GroupTransparency", 0.0) < 1.0 && place.drawn() {
-			if !screen {
+			if group_contents {
 				// (a group draws what it holds in the order of its siblings)
 				steps.push(GuiStep::Under { holder: object.referent(), global: false, turned, area: within });
 			}
@@ -1468,7 +1488,11 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 		quads.push((z, GuiTexture::Break, Quads::default()));
 	}
 	let roomless = !laid_out && takes_no_room(document, object) && !place.lengths().iter().all(|v| v.is_some_and(|l| l > 0.0));
-	if props::f32(object, "BackgroundTransparency", 0.0) < 1.0 && !roomless {
+	// A borderless Sibling viewport submits one picture even when its image is clear.
+	// Its opaque background is already in that picture.
+	let viewport = class == "ViewportFrame" && !roomless;
+	let composite = viewport && screen && !global && props::i32(object, "BorderSizePixel", 1) == 0;
+	if !composite && props::f32(object, "BackgroundTransparency", 0.0) < 1.0 && !roomless {
 		let border = if props::i32(object, "BorderSizePixel", 1) > 0 { 4 } else { 0 };
 		quads.push((z, drawn(GuiTexture::Plain), Quads::of(1 + border, soft, reach).covering(pixels)));
 	}
@@ -1488,8 +1512,14 @@ fn object_quads<'a>(document: &'a Document, object: &'a rbx_dom_weak::Instance, 
 			parts => quads.push((z, GuiTexture::Image(image), Quads::of(parts, soft, reach).covering(pixels))),
 		}
 	}
-	if screen && class == "ViewportFrame" && !roomless && props::f32(object, "ImageTransparency", 0.0) < 1.0 {
-		quads.push((z, GuiTexture::Own, Quads { viewports: 1, pixels, ..Quads::of(1, soft, reach) }));
+	if viewport {
+		let image = props::f32(object, "ImageTransparency", 0.0) < 1.0;
+		if composite || (screen && image) {
+			quads.push((z, GuiTexture::Own, Quads { viewports: 1, pixels, ..Quads::of(1, soft, reach) }));
+		} else if surface_viewports && image && props::f32(object, "BackgroundTransparency", 0.0) >= 1.0 {
+			// Scene submission only. No screen viewport timing calibration for surfaces.
+			quads.push((z, GuiTexture::Own, Quads::of(1, soft, reach)));
+		}
 	}
 	let text_object = matches!(class, "TextLabel" | "TextButton" | "TextBox");
 	if text_object {
@@ -5231,7 +5261,9 @@ mod tests {
 		assert_eq!(between(clipping(clear()).with_child(frame())), (3, 6));
 		assert_eq!(between(clipping(clear()).with_child(frame().with_property("Position", sized(90, 5)))), (1, 4), "clipped away");
 		let group = InstanceBuilder::new("CanvasGroup").with_property("BorderSizePixel", 0i32).with_property("Size", sized(60, 60));
-		assert_eq!(between(group.with_children([frame(), frame()])), (3, 6), "a group's picture, whatever it holds");
+		let screen = InstanceBuilder::new("ScreenGui").with_property("ZIndexBehavior", rbx_dom_weak::types::Enum::from_u32(1))
+			.with_children([frame(), group.with_children([frame(), frame()]), frame()]);
+		assert_eq!(shown_screen_with_options(screen, (1920, 1080), &CostOptions { preset: Some("desktop".into()), ..Default::default() }), (3, 6), "a Sibling group's picture, whatever it holds");
 		let beside = UDim2::new(UDim::new(1.0, 0), UDim::new(0.0, 0));
 		assert_eq!(shown_on_screen(vec![frame().with_property("Position", beside).with_child(InstanceBuilder::new("UIStroke"))]), (0, 0), "past the view's edge");
 	}
@@ -5342,6 +5374,50 @@ mod tests {
 				assert_eq!(clipped_bottom_frame(mode, overlap), (0, 0), "AutomaticSize {mode}, overlap {overlap}");
 			}
 		}
+	}
+
+	/// Studio 0.751.0.7511587, viewport-canvas-disc. One target at a time, above the empty view.
+	#[test]
+	fn viewport_and_group_pictures_follow_their_gui() {
+		use rbx_dom_weak::types::{Enum, UDim, UDim2};
+		let pixels = |w, h| UDim2::new(UDim::new(0.0, w), UDim::new(0.0, h));
+		let object = |class: &str, w, h| InstanceBuilder::new(class).with_property("BorderSizePixel", 0i32).with_property("Size", pixels(w, h));
+		let viewport = |background: f32, image: f32| {
+			object("ViewportFrame", 96, 96).with_property("BackgroundTransparency", background).with_property("ImageTransparency", image)
+				.with_children([InstanceBuilder::new("Camera"), InstanceBuilder::new("WorldModel").with_child(InstanceBuilder::new("Part"))])
+		};
+		let pair = || {
+			let frame = || object("Frame", 30, 30);
+			[frame(), frame().with_property("Position", pixels(40, 0))]
+		};
+		let group = || object("CanvasGroup", 120, 100).with_property("BackgroundTransparency", 1.0f32);
+		let two = || group().with_children(pair());
+		let drawn = |class: &str, global: bool, content: InstanceBuilder| {
+			let screen = class == "ScreenGui";
+			let root = InstanceBuilder::new(class).with_property("ZIndexBehavior", Enum::from_u32(u32::from(!global)));
+			let root = if class == "BillboardGui" { root.with_property("AlwaysOnTop", true) } else { root };
+			let dom = rbx_dom_weak::WeakDom::new(root.with_child(content.with_property("Position", pixels(20, 20))));
+			let gui = dom.root_ref();
+			let document = crate::scene::load::Document::new(dom);
+			let pictures = Pictures::default();
+			let area = Area::canvas(if screen { [1280.0, 720.0] } else { [360.0, 200.0] }, &pictures);
+			let area = if class == "BillboardGui" { area.of_billboard() } else { area };
+			let quads = ordered_quads(&document, gui, screen, 0.0, &area);
+			let runs = texture_runs(screen, quads.into_iter().map(|quad| (0, quad)));
+			(runs.len(), runs.iter().map(|(_, _, q)| 2 * q.all).sum::<u32>())
+		};
+		for (background, image) in [(1.0, 0.0), (1.0, 1.0), (0.0, 0.0)] {
+			assert_eq!(drawn("ScreenGui", false, viewport(background, image)), (1, 2));
+		}
+		assert_eq!(drawn("ScreenGui", false, viewport(1.0, 0.0).with_property("Visible", false)), (0, 0));
+		assert_eq!(drawn("SurfaceGui", false, viewport(1.0, 0.0)), (1, 2));
+		assert_eq!(drawn("ScreenGui", false, two()), (1, 2));
+		assert_eq!(drawn("ScreenGui", true, two()), (2, 6));
+		assert_eq!(drawn("BillboardGui", false, two()), (1, 2));
+		assert_eq!(drawn("BillboardGui", false, group().with_child(two().with_property("Size", pixels(80, 80)))), (1, 2));
+		assert_eq!(drawn("BillboardGui", false, two().with_property("GroupTransparency", 1.0f32)), (0, 0));
+		// Preserve the existing Global world path pending its own control.
+		assert_eq!(drawn("BillboardGui", true, two()), (2, 6));
 	}
 
 	/// Client 0.751, one case at a time: a text and its stroke, however clear either is, a TextBox's placeholder, UIShadows, a ViewportFrame.
