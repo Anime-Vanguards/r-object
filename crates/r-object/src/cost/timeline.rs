@@ -2684,6 +2684,63 @@ mod tests {
 		let _ = std::fs::remove_dir_all(&temp);
 	}
 
+	// Client 0.751 at 60 Hz. Count the fourteen frames after six frames out of
+	// view or disabled. A running Clear removes particles but keeps the fraction.
+	#[test]
+	fn fractional_emission_after_a_pause_or_clear() {
+		use crate::scene::playback::ViewerKey;
+		#[derive(Clone, Copy, Debug)]
+		enum Gap { Disabled, Away, ClearWhileDisabled, ClearWhileRunning }
+		use Gap::*;
+		let counts = |rate: f32, lead: usize, gap: Gap| {
+			let mut model = ModelBuilder::new("Fx");
+			let anchor = model.part(&PartSpec { name: "Anchor".into(), size: Vec3::ONE, transparency: 1.0, ..Default::default() });
+			model.child(anchor, InstanceBuilder::new("ParticleEmitter").with_name("Stream")
+				.with_property("Rate", rate).with_property("Lifetime", NumberRange::new(3.0, 3.0))
+				.with_property("Speed", NumberRange::new(0.0, 0.0)));
+			let mut doc = model.into_document();
+			let back = lead + 6;
+			let at = |i: usize| i as f32 / 60.0;
+			let look = |i, x| ViewerKey {
+				at: at(i), cframe: look_at_cframe(Vec3::new(x, 0.0, 24.0), Vec3::new(x, 0.0, 0.0)), fov: 70.0, aspect: 16.0 / 9.0,
+			};
+			let action = |i| Action { at: at(i), target: "Fx.Anchor.Stream".into(), ..Default::default() };
+			let mut actions = Vec::new();
+			if matches!(gap, Disabled | ClearWhileDisabled) {
+				actions.push(Action { enabled: Some(false), ..action(lead) });
+				if matches!(gap, ClearWhileDisabled) {
+					actions.push(Action { clear: true, ..action(lead + 3) });
+				}
+				actions.push(Action { enabled: Some(true), ..action(back) });
+			} else if matches!(gap, ClearWhileRunning) {
+				actions.push(Action { clear: true, ..action(lead) });
+			}
+			let viewer = if matches!(gap, Away) { vec![look(0, 0.0), look(lead, 200.0), look(back, 0.0)] } else { vec![] };
+			let pb = Playback { actions, viewer, frames: Some((0..back + 14).map(at).collect()), ..Default::default() };
+			let mut resolved = pb.resolve_at(&doc, at(back)).unwrap();
+			std::array::from_fn::<_, 14, _>(|i| {
+				if i != 0 && !resolved.at(at(back + i)) {
+					resolved = pb.resolve_at(&doc, at(back + i)).unwrap();
+				}
+				let undo = resolved.apply_state(&mut doc).unwrap();
+				let mut scene = crate::scene::extract::extract(&doc);
+				resolved.apply_history(&doc, &mut scene);
+				undo.restore(&mut doc);
+				crate::render::particles::for_cost(&scene.particles[0]).len()
+			})
+		};
+		assert_eq!(counts(11.0, 15, ClearWhileDisabled), [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 2, 2, 2]);
+		assert_eq!(counts(17.0, 10, ClearWhileRunning), [2, 2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6]);
+		for gap in [Away, Disabled] {
+			let returns = [(11.0, 15), (17.0, 10), (23.0, 7)].map(|(rate, lead)| counts(rate, lead, gap));
+			assert_eq!(returns, [
+				[2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4, 4, 4, 5],
+				[2, 3, 3, 3, 3, 4, 4, 4, 5, 5, 5, 5, 6, 6],
+				[2, 3, 3, 3, 4, 4, 4, 5, 5, 6, 6, 6, 7, 7],
+			], "{gap:?}");
+		}
+	}
+
 	#[test]
 	fn every_frame_steps_rate_only_on_the_frames_given() {
 		let temp = std::env::temp_dir().join(format!("r-object-timeline-rate-{}", std::process::id()));

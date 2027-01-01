@@ -3450,6 +3450,8 @@ struct RateScan {
 	longest: f32,
 	index: usize,
 	accumulated: f64,
+	/// First disabled frame, including when a later step skips to the next switch.
+	paused_at: Option<f32>,
 	deferred: f64,
 	on: bool,
 	previous: Option<f32>,
@@ -3457,7 +3459,7 @@ struct RateScan {
 	live: std::collections::VecDeque<RateBirth>,
 	/// The latest birth, an Emit's or Rate's, dead or cleared since too: its frame and its moment by the particle and the spawning clock.
 	newest: Option<(f32, f32, f32)>,
-	/// Where the last frame switched the emitter off, the calls its step went by: one that comes later for that frame can change them.
+	/// Where the last frame switched the emitter off or resumed its credit, the calls its step went by: one that comes later for that frame can change them.
 	stopped: Option<(f32, bool)>,
 	/// What its clocks were at the last frame, bit for bit ([`RateScan::on_clocks`]).
 	clocks: Option<[u32; 2]>,
@@ -3469,7 +3471,7 @@ impl RateScan {
 	fn new(time: f32, rate: f32, longest: f32) -> Self {
 		Self {
 			mask: None,
-			burst_rates: Vec::new(), time, rate, longest, index: 0, accumulated: 0.0, deferred: 0.0, on: false,
+			burst_rates: Vec::new(), time, rate, longest, index: 0, accumulated: 0.0, paused_at: None, deferred: 0.0, on: false,
 			previous: None, stream: 0, live: std::collections::VecDeque::new(), newest: None, stopped: None, clocks: None, capped: false,
 		}
 	}
@@ -3598,8 +3600,19 @@ impl RateScan {
 					}
 				}
 			}
+			if self.on && !enabled {
+				self.paused_at = Some(frame);
+			}
 			if enabled && !self.on {
-				self.accumulated = 0.0;
+				// Only a constant Rate carries through a pause. A Clear at either
+				// boundary or in the skipped interval starts a fresh stream.
+				let paused = self.paused_at.take();
+				if constant.is_none() || paused.is_none_or(|off| timeline.last_clear(frame).is_some_and(|at| at >= off)) {
+					self.accumulated = 0.0;
+				} else {
+					// A late Clear at this frame invalidates a resumed scan too.
+					self.stopped = Some(timeline.calls_at(frame));
+				}
 				// the enabling frame's own excess over 1/60 s, counted with the next frame
 				self.deferred = match self.previous {
 					Some(prev) => {
@@ -7908,6 +7921,46 @@ mod rate_tests {
 			assert_eq!(whole_particles(count), ((1 << 53) - 1, 1.0), "{count}");
 		}
 		assert_eq!(whole_particles(f64::NAN).0, 0);
+	}
+
+	// Only the first step is in view. Its first 1/60 s gives a third of a
+	// particle at Rate 20. A long step also gives 3/60 s on the next frame.
+	#[test]
+	fn a_turn_away_counts_only_excess_from_the_last_visible_step() {
+		for (first, expected) in [(1.0 / 60.0, vec![]), (0.125, vec![0.25f32])] {
+			let frames = [0.0, first, 0.25, 0.375];
+			let base = Timeline { enabled: vec![(0.0, true)], ..Default::default() };
+			let timeline = Timeline::watched(&base, &[(0.0, 1.0), (first, 0.0)], &frames, None, 0.0);
+			let mut scan = RateScan::new(0.0, 20.0, 3.0);
+			scan.step(&frames, |_| 1.0, &timeline, 0.0, frames[3], f32::NEG_INFINITY, 3.0, Rates { channel: None, file: 20.0 }, true, |_, _, _, _| unreachable!());
+			assert_eq!(scan.live.iter().map(|birth| birth.frame).collect::<Vec<_>>(), expected);
+			assert!((scan.accumulated - 1.0 / 3.0).abs() < 1e-9);
+			assert_eq!(scan.deferred, 0.0);
+		}
+	}
+
+	// A Clear on either boundary or inside a skipped disabled span must not
+	// let the old stream start its next run partway to its first particle.
+	#[test]
+	fn a_cleared_disabled_gap_restarts_a_constant_rate() {
+		let frames: Vec<_> = (0..=24).map(|i| i as f32 / 60.0).collect();
+		for clear in [15, 18, 21] {
+			let timeline = Timeline {
+				enabled: vec![(0.0, true), (frames[15], false), (frames[21], true)],
+				clears: vec![frames[clear]],
+				..Default::default()
+			};
+			for ends in [vec![24], vec![15, 19, 21, 24]] {
+				let mut scan = RateScan::new(0.0, 11.0, 3.0);
+				for end in ends {
+					let now = frames[end];
+					let cleared = timeline.last_clear(now).unwrap_or(f32::NEG_INFINITY);
+					scan.step(&frames[..=end], |_| 1.0, &timeline, 0.0, now, cleared, 3.0, Rates { channel: None, file: 11.0 }, true, |_, _, _, _| unreachable!());
+				}
+				assert!(scan.live.is_empty());
+				assert!((scan.accumulated - 33.0 / 60.0).abs() < 1e-8);
+			}
+		}
 	}
 
 	#[test]

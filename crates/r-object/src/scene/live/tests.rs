@@ -2743,7 +2743,11 @@
 			let (whole, ..) = run(super::Mode::Anew, under, seen_from, turns);
 			let case = format!("under {under}, seen from {seen_from}, turns {turns}");
 			let (soon, last) = (&whole[55][0].0, &whole[1150][0].0);
-			if soon.len() < 12 || soon[0].0 >= time(45) || seen_from && soon.iter().any(|birth| birth.0 >= time(45) && birth.0 < time(54)) {
+			// Frame 44's excess takes the saved fraction past one on frame 45.
+			// No time out of view contributes to Rate, through frame 54 inclusive.
+			let during = soon.iter().filter(|birth| birth.0 >= time(45) && birth.0 < time(55))
+				.map(|birth| (birth.0, birth.1, birth.2));
+			if soon.len() < 12 || soon[0].0 >= time(45) || seen_from && !during.eq([(time(45), 24, 26)]) {
 				wrong.push(format!("{case}, back soon: {soon:?}"));
 			}
 			// (what was told at frame 501)
