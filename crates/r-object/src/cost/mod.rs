@@ -215,9 +215,18 @@ fn band_boxes(items: &[Item], standing: &[(Vec3, (Vec3, Vec3))]) -> Vec<(Vec3, V
 /// falling to a tenth at 920 studs, at least one (Studio 0.751 Scene Analysis, two triangles a segment: a 40-segment
 /// beam at 150, 200, 450, 600, 750, 825, 900 and 1,000 studs read 80, 78, 54, 38, 24, 16, 8 and 8 triangles, a
 /// 10-segment one at 300, 600 and 900 read 16, 8 and 2, zoom made no difference, and a beam running 600 studs off
-/// to the side took its far end's count). And no more than one for every 0.05 studs of it (client 0.751: of 10 segments a
+/// to the side took its far end's count). For straight beams keep the length limit (client 0.751: of 10 segments a
 /// beam 0.05, 0.1, 0.2 and 0.5 studs long drew 1, 2, 4 and 10).
 fn beam_segments(beam: &crate::scene::beams::Beam, eye: Vec3) -> u32 {
+	if beam.curve_size0 != 0.0 || beam.curve_size1 != 0.0 {
+		// Studio 0.751: all 62 curved probes match the ribbon's row spacing, including a half-stud
+		// bow at Y = 40031.75 where rounding the world positions to f32 costs one more interval.
+		use crate::render::beams::{bezier, control, kept_rows, lod_segments};
+		let points = control(beam);
+		let segments = lod_segments(beam.segments, points[0], points[3], eye);
+		let rows: Vec<_> = (0..=segments).map(|i| bezier(points, i as f32 / segments as f32)).collect();
+		return (kept_rows(&rows).count() - 1) as u32;
+	}
 	let far = eye.distance(Vec3::from(beam.attachment0.translation)).max(eye.distance(Vec3::from(beam.attachment1.translation)));
 	let share = ((1000.0 - far) / 800.0).clamp(0.1, 1.0);
 	let steps = (beam_length(beam) / 0.05 + 0.01) as u32;
@@ -6810,7 +6819,55 @@ mod tests {
 			(count.draws, count.triangles)
 		};
 		assert_eq!([0.0, 0.001, 0.05, 0.1, 0.2, 0.5, 10.0].map(|length| beam(length, 0.0)), [(0, 0), (1, 2), (1, 2), (1, 4), (1, 8), (1, 20), (1, 20)]);
-		assert_eq!(beam(0.0, 2.0), (1, 20), "a loop");
+		assert_eq!(beam(0.0, 2.0), (1, 18), "a loop");
+	}
+
+	fn beam_count(start: Vec3, delta: Vec3, curves: (f32, f32), segments: i32, face: bool) -> Count {
+		let a = InstanceBuilder::new("Attachment");
+		let b = InstanceBuilder::new("Attachment").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(delta)));
+		let beam = InstanceBuilder::new("Beam")
+			.with_property("Attachment0", a.referent())
+			.with_property("Attachment1", b.referent())
+			.with_property("Width0", 0.5f32)
+			.with_property("Width1", 0.5f32)
+			.with_property("FaceCamera", face)
+			.with_property("Segments", segments)
+			.with_property("CurveSize0", curves.0)
+			.with_property("CurveSize1", curves.1);
+		let part = block_at(Vec3::splat(2.0), start, 1.0).with_children([a, b, beam]);
+		let view = seen_at(4, Some(21), Vec3::new(64.0, 40032.0, 116.0), vec![part], Vec::new());
+		view.passes.get(&Pass::Transparent).copied().unwrap_or_default()
+	}
+
+	#[test]
+	fn short_curved_beams_skip_rows_near_the_last_kept_row() {
+		// Studio 0.751, Q21: the inline and bowed strips each added one draw and six triangles.
+		let start = Vec3::new(64.0, 40032.0, 106.0);
+		let inline = beam_count(start, Vec3::X * 0.125, (0.0625, 0.0625), 10, true);
+		let bowed = beam_count(start, Vec3::Y * 0.125, (0.0625, -0.0625), 10, true);
+		assert_eq!([inline, bowed], [Count { draws: 1, triangles: 6 }; 2]);
+	}
+
+	#[test]
+	fn a_gentle_beam_keeps_seven_intervals_at_its_world_position() {
+		// Studio 0.751: row 3 falls within 0.05 studs of row 2 here. Evaluating near the origin keeps it.
+		let start = Vec3::new(64.0, 40031.75, 106.0);
+		assert_eq!(beam_count(start, Vec3::Y * 0.5, (0.03125, -0.03125), 10, true), Count { draws: 1, triangles: 14 });
+	}
+
+	#[test]
+	fn straight_beams_keep_the_length_limit() {
+		let start = Vec3::new(64.0, 40032.0, 106.0);
+		assert_eq!(beam_count(start, Vec3::X * 0.125, (0.0, 0.0), 10, true).triangles, 4);
+		assert_eq!(beam_count(start, Vec3::X * 0.461655, (0.0, 0.0), 10, false), Count { draws: 1, triangles: 18 });
+	}
+
+	#[test]
+	fn signed_and_dense_beams_keep_well_spaced_rows() {
+		let signed = beam_count(Vec3::new(64.0, 40032.0, 106.0), Vec3::Y * 3.0, (-1.0, 1.0), 10, false);
+		let dense = beam_count(Vec3::new(64.0, 40022.0, 36.0), Vec3::Y * 20.0, (250.0, 250.0), 300, true);
+		assert_eq!(signed, Count { draws: 1, triangles: 20 });
+		assert_eq!(dense, Count { draws: 1, triangles: 600 });
 	}
 
 	#[test]
