@@ -1602,16 +1602,40 @@ fn map_sets(scene: &Scene, packs: &HashMap<String, Option<PackMaps>>, seen: &See
 	out
 }
 
+#[test]
+fn opaque_png_shortcut_obeys_the_decoders_side_limit() {
+	use r_object_image::Origin;
+	let accepted = |origin: Origin, width: u32, height: u32| {
+		let mut header = [0u8; 45];
+		header[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+		header[8..12].copy_from_slice(&13u32.to_be_bytes());
+		header[12..16].copy_from_slice(b"IHDR");
+		header[16..20].copy_from_slice(&width.to_be_bytes());
+		header[20..24].copy_from_slice(&height.to_be_bytes());
+		header[24] = 8;
+		header[25] = 2;
+		header[37..41].copy_from_slice(b"IDAT");
+		parse_png_opaque_header(origin, &header).is_some()
+	};
+	for origin in [Origin::Download, Origin::File] {
+		let side = origin.largest_side();
+		assert!(accepted(origin, side, side));
+		assert!(!accepted(origin, side + 1, 1));
+		assert!(!accepted(origin, 1, side + 1));
+		assert!(!accepted(origin, u32::MAX, u32::MAX));
+	}
+}
+
 /// Fast header-only reader for opaque RGB/grayscale PNGs (no alpha channel and no `tRNS` chunk),
 /// avoiding full zlib pixel decompression when dimensions and opacity are known from headers alone.
-fn parse_png_opaque_header(bytes: &[u8]) -> Option<(u32, u32, u32, u32, PixelFormat, bool)> {
+fn parse_png_opaque_header(origin: r_object_image::Origin, bytes: &[u8]) -> Option<(u32, u32, u32, u32, PixelFormat, bool)> {
 	if bytes.len() < 33 || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || &bytes[12..16] != b"IHDR" {
 		return None;
 	}
 	let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
 	let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
 	let color_type = bytes[25];
-	if width == 0 || height == 0 || !matches!(color_type, 0 | 2) {
+	if width == 0 || height == 0 || width.max(height) > origin.largest_side() || !matches!(color_type, 0 | 2) {
 		return None;
 	}
 	let mut offset = 33usize;
@@ -1659,7 +1683,8 @@ fn inspect(uri: &str, assets: &Assets) -> Option<TextureInfo> {
 		Ok(ContentId::File(_)) => TextureSource::Local,
 		_ => TextureSource::Upload,
 	};
-	if let Some((width, height, layers, depth, format, has_alpha)) = parse_png_opaque_header(&fetched.bytes) {
+	let origin = r_object_image::Origin::of(fetched.downloaded());
+	if let Some((width, height, layers, depth, format, has_alpha)) = parse_png_opaque_header(origin, &fetched.bytes) {
 		return Some(TextureInfo {
 			source,
 			width,
@@ -1672,7 +1697,6 @@ fn inspect(uri: &str, assets: &Assets) -> Option<TextureInfo> {
 		});
 	}
 	let ext = uri.rsplit('.').next().filter(|ext| ext.len() <= 8).unwrap_or("");
-	let origin = r_object_image::Origin::of(fetched.downloaded());
 	if !crate::scene::load::whole_files()
 		&& !ext.eq_ignore_ascii_case("tga")
 		&& let Some((width, height, has_alpha)) = png_size(origin, &fetched.bytes)

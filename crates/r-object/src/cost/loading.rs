@@ -161,6 +161,10 @@ impl LoadingReport {
 impl Moments {
 	/// `shown` in rising order, each once; `came`: the parts that weren't in the world the moment before.
 	pub fn add(&mut self, time: f64, shown: Vec<usize>, came: usize) {
+		// The merge in report must be able to consume the earlier timestamp.
+		if !time.is_finite() {
+			return;
+		}
 		if self.at.last().is_none_or(|(_, last, _)| *last != shown) {
 			self.at.push((time, shown, came));
 		}
@@ -171,6 +175,9 @@ impl Moments {
 	pub fn size(&mut self, time: f64, texture: usize, pixels: f32) {
 		/// What it has to grow by to count as larger.
 		const GROWS: f32 = 1.02;
+		if !time.is_finite() || pixels.is_nan() {
+			return;
+		}
 		if self.largest.len() <= texture {
 			self.largest.resize(texture + 1, -1.0);
 		}
@@ -342,7 +349,7 @@ pub fn report(moments: &Moments, textures: &[Loaded]) -> LoadingReport {
 			}
 			drop_over(&mut kept, &mut held, textures, &pixels);
 			last = shown;
-			if hardly * 2 > total(&again) {
+			if hardly > total(&again) / 2 {
 				new.append(&mut again);
 			}
 			let (back, fresh) = (total(&again) >= LEAST_BYTES, at > 0 && total(&new) >= LEAST_BYTES);
@@ -356,7 +363,7 @@ pub fn report(moments: &Moments, textures: &[Loaded]) -> LoadingReport {
 			}
 		}
 		let bytes = last.iter().map(|&texture| wanted[texture]).chain(kept.iter().map(|&texture| held[texture])).sum::<u64>();
-		if out.held.last().is_none_or(|last| bytes.abs_diff(last.bytes) * 100 > last.bytes) {
+		if out.held.last().is_none_or(|last| bytes.abs_diff(last.bytes) > last.bytes / 100) {
 			out.held.push(Holding { time, bytes });
 		}
 	}
@@ -391,7 +398,7 @@ pub fn lines(loading: &LoadingReport) -> Vec<String> {
 		})
 		.collect();
 	if !loading.first_loads.is_empty() {
-		let bytes: u64 = loading.first_loads.iter().map(|load| load.bytes).sum();
+		let bytes: u128 = loading.first_loads.iter().map(|load| u128::from(load.bytes)).sum();
 		out.push(format!(
 			"shown for the first time after the start: {:.1} MB of textures at {} moments (not priced: they may have been loaded before)",
 			bytes as f64 / MB,
@@ -426,6 +433,22 @@ mod tests {
 		out
 	}
 
+	#[test]
+	fn invalid_samples_do_not_block_the_next_moment() {
+		let mut seen = Moments::default();
+		for time in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+			seen.size(time, 0, f32::INFINITY);
+			seen.add(time, vec![0], 1);
+		}
+		seen.size(0.0, 0, f32::NAN);
+		assert!(seen.at.is_empty() && seen.sizes.is_empty() && seen.largest.is_empty());
+		seen.size(1.0, 0, 50.0);
+		seen.add(1.0, vec![0], 1);
+		seen.size(2.0, 0, f32::INFINITY);
+		let image = Loaded { name: "image".into(), steps: vec![(0.0, vec![8]), (100.0, vec![64])] };
+		assert_eq!(report(&seen, &[image]).held, [Holding { time: 1.0, bytes: 8 }, Holding { time: 2.0, bytes: 64 }]);
+	}
+
 	/// A battle map's 36 looks of 2.67 MB out of client 0.751's world ten times, for 1 to 8 s: 32 MB loaded again each time.
 	#[test]
 	fn a_map_loads_again_what_is_over_the_64_mb_a_client_keeps() {
@@ -447,6 +470,22 @@ mod tests {
 		let loading = report(&moments(&[(0.0, 0..36), (5.0, 0..0), (6.0, 0..36)]), &map);
 		assert!(lines(&loading)[0].contains("12 textures, 32.0 MB, away 1.0 s"));
 		assert_eq!((loading.returns[0].first, loading.frame_ms(6.1)), (false, LIGHT_FRAME_MS));
+	}
+
+	#[test]
+	fn large_byte_comparisons_keep_their_strict_thresholds() {
+		let bytes = 1u64 << 63;
+		let map = [whole("large", vec![bytes])];
+		let steps = [(0.0, 0..0), (1.0, 0..1), (1.0, 0..0), (2.0, 0..1)];
+		let loading = report(&moments(&steps), &map);
+		assert_eq!(loading.held.iter().map(|h| h.bytes).collect::<Vec<_>>(), [0, bytes, 0, bytes]);
+		assert!(loading.returns.is_empty());
+		assert_eq!(loading.first_loads.iter().map(|load| load.time).collect::<Vec<_>>(), [1.0, 2.0]);
+		assert!(lines(&loading)[0].contains("17592186044416.0 MB"));
+
+		let small = [whole("base", vec![100]), whole("one", vec![1]), whole("two", vec![1])];
+		let loading = report(&moments(&[(0.0, 0..1), (1.0, 0..2), (2.0, 0..3)]), &small);
+		assert_eq!(loading.held, [Holding { time: 0.0, bytes: 100 }, Holding { time: 2.0, bytes: 102 }]);
 	}
 
 	/// The recordings of an ultimate begin without the battle's map. On a PC with nothing else to do its first showing took .4 to 1.0 ms a frame
