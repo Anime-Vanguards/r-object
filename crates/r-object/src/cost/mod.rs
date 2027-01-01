@@ -4669,6 +4669,12 @@ mod tests {
 		assert_eq!(drawn(vec![text(60.0).with_property("TextStrokeTransparency", 0.0f32)]), (1, 20), "with a TextStrokeTransparency");
 		let rich = |size: f32| text(size).with_property("RichText", true).with_property("Text", "<stroke color=\"#FF0000\" thickness=\"2\">Hx</stroke>");
 		assert_eq!([20.0, 60.0].map(|size| drawn(vec![rich(size)])), [(1, 8), (2, 8)], "with a RichText stroke");
+		let sized_word = |size: f32, value: &str| outlined(size).with_property("RichText", true).with_property("Text", value);
+		let small = || sized_word(40.0, r#"<font size="20">Hx</font>"#);
+		let large = || sized_word(20.0, r#"<font size="40">Hx</font>"#);
+		assert_eq!(drawn(vec![small()]), (1, 8), "a small word in a large billboard label");
+		assert_eq!(drawn(vec![large()]), (2, 8), "a large word in a small billboard label");
+		assert_eq!(drawn_in("SurfaceGui", vec![large()]), (1, 8), "a surface has no large glyph page");
 		let held = |size: f32, limit: &str, to: i32| outlined(size).with_child(InstanceBuilder::new("UITextSizeConstraint").with_property(limit, to));
 		assert_eq!([drawn(vec![held(60.0, "MaxTextSize", 20)]), drawn(vec![held(20.0, "MinTextSize", 40)])], [(1, 8), (2, 8)], "held by a UITextSizeConstraint");
 		let fitted = |high: i32, limit: i32| {

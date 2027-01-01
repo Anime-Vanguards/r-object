@@ -201,6 +201,22 @@ impl<'a> Area<'a> {
 		if props::bool(object, "TextScaled", false) {
 			return fitted_text(object, self.lengths).is_some_and(|size| size >= LARGE_FITTED);
 		}
+		// glyph_fit: a single explicit size covering the whole word selects its glyph page.
+		// Mixed runs need separate pages. Leave those, scaled fonts and constraints alone.
+		if props::bool(object, "RichText", false)
+			&& self.scale == 1.0
+			&& matches!(props::get(object, "FontFace"), Some(Variant::Font(font)) if !font.family.ends_with("/LegacyArial.json"))
+			&& child(document, object, "UITextSizeConstraint").is_none()
+			&& let Some(text) = props::string(object, "Text")
+			&& let Some(rest) = text.strip_prefix(r#"<font size=""#)
+			&& let Some((digits, body)) = rest.split_once(r#"">"#)
+			&& let Some(word) = body.strip_suffix("</font>")
+			&& !word.is_empty() && !word.contains('<')
+			&& digits.bytes().all(|b| b.is_ascii_digit())
+			&& let Ok(size @ 1..=100) = digits.parse::<u8>()
+		{
+			return f32::from(size) >= LARGE;
+		}
 		self.text_size(document, object) >= LARGE
 	}
 
