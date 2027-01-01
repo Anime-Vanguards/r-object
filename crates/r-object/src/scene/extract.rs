@@ -1565,17 +1565,20 @@ pub struct Undrawn {
 	pub highlights: Vec<Ref>,
 	/// What each is over ([`adornee`]), and of several over one the last given its parent or its Adornee ([`Document::attached`]),
 	/// else the file's last.
-	over: std::collections::HashMap<Ref, Ref>,
+	over: std::collections::HashMap<Ref, (Ref, Over)>,
 }
 
 impl Undrawn {
-	/// The one Highlight that shows on a part: the one over the nearest of the part and what holds it, the last attached of several
+	/// The one Highlight that shows on a part: its own or the nearest enclosing Model's, the last attached of several
 	/// over one, and so none while that one is not enabled (client 0.751).
 	pub fn highlight_on(&self, document: &Document, part: Ref) -> Option<Ref> {
 		if self.over.is_empty() {
 			return None;
 		}
-		std::iter::successors(Some(part), |&at| document.dom.get_by_ref(at).map(|instance| instance.parent())).find_map(|at| self.over.get(&at).copied())
+		std::iter::successors(Some(part), |&at| document.dom.get_by_ref(at).map(|instance| instance.parent())).find_map(|at| {
+			let &(highlight, kind) = self.over.get(&at)?;
+			(at == part || kind == Over::Model).then_some(highlight)
+		})
 	}
 }
 
@@ -1618,7 +1621,10 @@ pub fn undrawn(document: &Document, drawn: &std::collections::HashSet<Ref>) -> U
 		attached.sort_by(|a, b| when(a).total_cmp(&when(b)));
 	}
 	let highlighted: std::collections::HashSet<Ref> = highlighted(document, attached.iter().copied()).into_iter().map(|(referent, _)| referent).collect();
-	let over: std::collections::HashMap<Ref, Ref> = attached.iter().filter_map(|&highlight| Some((adornee(document, highlight)?.0, highlight))).collect();
+	let over = attached.iter().filter_map(|&highlight| {
+		let (target, kind) = adornee(document, highlight)?;
+		Some((target, (highlight, kind)))
+	}).collect();
 	let mut parts = Vec::new();
 	for (referent, instance) in left_out {
 		let Some(cframe) = props::cframe(instance, "CFrame") else { continue };
@@ -2832,6 +2838,33 @@ mod tests {
 			let taken = steps(&mut || kept.update_seen(&document, &changes, None));
 			assert!(taken <= once, "{name}: {taken} steps");
 			assert_eq!(kept.scene(), &super::extract(&document), "{name}");
+		}
+	}
+
+	#[test]
+	fn a_parts_highlight_does_not_cover_its_child_parts() {
+		use super::super::load::Document;
+		use rbx_dom_weak::WeakDom;
+
+		for explicit in [false, true] {
+			for with_model in [false, true] {
+				let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+				let root = dom.root_ref();
+				let model = dom.insert(root, InstanceBuilder::new("Model"));
+				let parent = dom.insert(model, cube().with_name("Parent"));
+				let child = dom.insert(parent, cube().with_name("Child"));
+				let outer = with_model.then(|| dom.insert(model, InstanceBuilder::new("Highlight")));
+				let own = if explicit {
+					dom.insert(model, InstanceBuilder::new("Highlight").with_property("Adornee", parent))
+				} else {
+					dom.insert(parent, InstanceBuilder::new("Highlight"))
+				};
+				let document = Document::new(dom);
+				let coverage = super::undrawn(&document, &Default::default());
+				assert_eq!(coverage.highlight_on(&document, parent), Some(own));
+				assert_eq!(coverage.highlight_on(&document, child), outer);
+				assert_eq!(coverage.highlighted.contains(&child), with_model);
+			}
 		}
 	}
 
