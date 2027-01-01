@@ -6437,6 +6437,28 @@ mod tests {
 	}
 
 	#[test]
+	fn a_phones_rate_cap_leaves_burst_pixels_whole() {
+		let mut model = ModelBuilder::new("Dust");
+		let holder = model.part(&PartSpec { size: Vec3::ONE, ..Default::default() });
+		particle_emitter(&mut model, holder, 400.0, 0.0);
+		let (mut analysis, scene) = analyze(model);
+		let (&index, item) = analysis.emitters.iter_mut().next().unwrap();
+		let mut p = item.particles[0];
+		p.position = Vec3::ZERO;
+		p.size = 40.0;
+		p.opacity = 1.0;
+		p.rate = true;
+		item.particles = vec![p, crate::render::particles::Particle { rate: false, ..p }];
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 0.0, 10.0], target: [0.0; 3], fov: 70.0 }.place(None, 12, 12);
+		let mut layers = crate::render::Layers { width: 12, height: 12, opaque: vec![0; 144], blended: vec![0; 144], depth: vec![0.0; 144], ..Default::default() };
+		layers.depth[..72].fill(camera.near / 5.0);
+		for (level, phone, expected) in [(5, true, 90), (21, true, 90), (21, false, 144)] {
+			let result = pixels::view(&scene, &analysis, &[index], &camera, &layers, &prices::Quality::of_scale(level, None, phone), false, true);
+			assert_eq!((result.effect_blended[&index], result.effect_hidden[&index]), (expected, expected));
+		}
+	}
+
+	#[test]
 	fn small_streams_in_a_still_view_keep_their_minimum_rate() {
 		for (rate, expected) in [(1.0, 2), (2.0, 4), (5.0, 4), (15.0, 6)] {
 			let mut model = ModelBuilder::new("Dust");

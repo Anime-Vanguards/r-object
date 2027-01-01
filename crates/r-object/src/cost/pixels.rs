@@ -650,20 +650,27 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 		let item = &analysis.items[index];
 		let mut triangles: Vec<[Vec3; 3]> = Vec::new();
 		let mut share = 1.0f32;
+		let mut full_triangles = 0;
 		match item.kind {
 			Kind::Emitter => {
 				let Some(emitter) = analysis.emitters.get(&index) else { continue };
 				let offset = emitter.follow.map(|follow| follow.offset(camera.stand(), look)).unwrap_or(Vec3::ZERO);
 				let mut source = emitter.emitter.clone();
 				source.cframe.translation += glam::Vec3A::from(offset);
-				let particles: Vec<_> = emitter.particles.iter().map(|particle| crate::render::particles::Particle { position: particle.position + offset, ..*particle }).collect();
+				let mut particles: Vec<_> = emitter.particles.iter().map(|particle| crate::render::particles::Particle { position: particle.position + offset, ..*particle }).collect();
 				let mut vertices = Vec::new();
-				crate::render::particles::quads(&source, &particles, camera, 1.0, Some(&view_projection), &mut vertices);
-				triangles.extend(vertices.as_chunks::<3>().0.iter().map(|t| [Vec3::from(t[0].position), Vec3::from(t[1].position), Vec3::from(t[2].position)]));
-				// a phone makes at most quality.max_rate particles a second: fewer live ones
-				if emitter.emitter.rate > quality.max_rate {
-					share = quality.max_rate / emitter.emitter.rate;
+				// The rate cap applies to streams alone. Count burst triangles before the scaled ones.
+				if source.rate > quality.max_rate {
+					share = quality.max_rate / source.rate;
+					particles.sort_unstable_by_key(|p| p.rate);
+					let bursts = particles.partition_point(|p| !p.rate);
+					crate::render::particles::quads(&source, &particles[..bursts], camera, 1.0, Some(&view_projection), &mut vertices);
+					full_triangles = vertices.len() / 3;
+					crate::render::particles::quads(&source, &particles[bursts..], camera, 1.0, Some(&view_projection), &mut vertices);
+				} else {
+					crate::render::particles::quads(&source, &particles, camera, 1.0, Some(&view_projection), &mut vertices);
 				}
+				triangles.extend(vertices.as_chunks::<3>().0.iter().map(|t| [Vec3::from(t[0].position), Vec3::from(t[1].position), Vec3::from(t[2].position)]));
 			}
 			Kind::Beam => {
 				let Some(beam) = analysis.beams.get(&index) else { continue };
@@ -679,24 +686,29 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 			}
 			_ => continue,
 		}
-		let (mut fragments, mut hidden) = (0u64, 0u64);
+		let (mut fragments, mut hidden) = ([0u64; 2], [0u64; 2]);
 		let w = if item.kind == Kind::Emitter { weight::PARTICLE } else { weight::BLENDED };
-		for triangle in triangles {
-			hidden += raster(&view_projection, triangle, width, height, &layers.depth, &mut |first, bits| {
-				fragments += u64::from(bits.count_ones());
+		for (at, triangle) in triangles.into_iter().enumerate() {
+			let group = usize::from(at >= full_triangles);
+			let factor = if group == 0 { 1.0 } else { f64::from(share) };
+			let rejected = raster(&view_projection, triangle, width, height, &layers.depth, &mut |first, bits| {
+				fragments[group] += u64::from(bits.count_ones());
 				if maps {
 					for pixel in (0..LANES).filter(|lane| bits >> lane & 1 != 0).map(|lane| first + lane) {
 						out.layers[pixel] += 1;
-						out.cost[pixel] += (w * share as f64) as f32;
+						out.cost[pixel] += (w * factor) as f32;
 					}
 				}
 			});
+			hidden[group] += rejected;
 		}
-		if hidden > 0 {
-			out.effect_hidden.insert(index, (hidden as f64 * share as f64).round() as u64);
+		let weighted = |[whole, capped]: [u64; 2]| whole as f64 + capped as f64 * f64::from(share);
+		let (fragments, hidden) = (weighted(fragments), weighted(hidden));
+		if hidden > 0.0 {
+			out.effect_hidden.insert(index, hidden.round() as u64);
 		}
-		if fragments > 0 {
-			let fragments = (fragments as f64 * share as f64).round() as u64;
+		if fragments > 0.0 {
+			let fragments = fragments.round() as u64;
 			out.effect_blended.insert(index, fragments);
 			out.effect_units.insert(index, w * fragments as f64 * per_pixel);
 		}
