@@ -645,6 +645,32 @@
 	}
 
 	#[test]
+	fn scene_bounds_skip_damaged_parts_whole() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use glam::{Affine3A, Vec3};
+		use std::sync::Arc;
+
+		let mut model = ModelBuilder::new("Boxes");
+		model.part(&PartSpec { size: Vec3::new(4.0, 0.0, 2.0), ..Default::default() });
+		let mut scene = crate::scene::extract::extract(&model.into_document());
+		let flat = scene.parts.pop().unwrap();
+		let expected = Some((Vec3::new(-2.0, 0.0, -1.0), Vec3::new(2.0, 0.0, 1.0)));
+		assert_eq!(scene.bounds(), None);
+		for (y, z) in [(-1.0, 0.0), (1.0, f32::NAN), (1.0, f32::INFINITY)] {
+			let mut bad = flat.clone();
+			let part = Arc::make_mut(&mut bad);
+			part.size = Vec3::new(2.0, y, 2.0);
+			part.cframe = Affine3A::from_translation(Vec3::new(100.0, 0.0, z));
+			scene.parts = vec![bad];
+			assert_eq!(scene.bounds(), None);
+			scene.parts.push(flat.clone());
+			assert_eq!(scene.bounds(), expected);
+			scene.parts.reverse();
+			assert_eq!(scene.bounds(), expected);
+		}
+	}
+
+	#[test]
 	fn paths() {
 		assert_eq!(split_path("Workspace.Map.House").unwrap(), ["Workspace", "Map", "House"]);
 		assert_eq!(split_path("game.Workspace[\"A.B\"].C").unwrap(), ["Workspace", "A.B", "C"]);

@@ -336,18 +336,9 @@ impl Scene {
 		})
 	}
 
-	/// World-space bounds of every part (each part's oriented box), `None` for an empty scene.
+	/// World-space part boxes for the job summary. Skip damaged sizes and nonfinite boxes.
 	pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
-		let mut min = Vec3::splat(f32::INFINITY);
-		let mut max = Vec3::splat(f32::NEG_INFINITY);
-		for part in &self.parts {
-			let half = part.size * 0.5;
-			let extent = part.cframe.matrix3.abs() * glam::Vec3A::from(half);
-			let center = Vec3::from(part.cframe.translation);
-			min = min.min(center - Vec3::from(extent));
-			max = max.max(center + Vec3::from(extent));
-		}
-		(min.x <= max.x).then_some((min, max))
+		self.parts.iter().filter(|part| part.size.cmpge(Vec3::ZERO).all()).map(|part| world_box(part, None)).fold(None, joined_finite)
 	}
 
 	/// The box of what is at or under an instance (`--focus`): `path` dotted from the file's root, or
