@@ -637,6 +637,7 @@ impl Document {
 		let mut material_service = None;
 		let mut starter_gui = None;
 		let mut loads_characters = true;
+		let mut recorded_gui = false;
 		for &child in root.children() {
 			let Some(instance) = dom.get_by_ref(child) else {
 				continue;
@@ -648,7 +649,7 @@ impl Document {
 				"StarterGui" => starter_gui = Some(child),
 				"Players" => loads_characters = super::props::bool(instance, "CharacterAutoLoads", true),
 				// a recording's own PlayerGui holds what the player saw
-				"PlayerGui" => loads_characters = false,
+				"PlayerGui" => recorded_gui = true,
 				_ => {}
 			}
 		}
@@ -657,7 +658,7 @@ impl Document {
 		// whatever ShowDevelopmentGui says, a disabled one not; with CharacterAutoLoads off nothing is
 		// copied until a script loads a character)
 		let starter_guis = match starter_gui.and_then(|service| dom.get_by_ref(service)) {
-			Some(service) if workspace.is_some() && loads_characters => {
+			Some(service) if workspace.is_some() && loads_characters && !recorded_gui => {
 				service.children().iter().copied().filter(|&child| dom.get_by_ref(child).is_some_and(|child| super::props::class_is_a(child.class.as_str(), "LayerCollector"))).collect()
 			}
 			_ => Vec::new(),
@@ -692,6 +693,36 @@ impl Document {
 	/// copies of them), drawn over the view as a PlayerGui's are (notes/render.md "ScreenGuis").
 	pub fn starter_guis(&self) -> &[Ref] {
 		&self.starter_guis
+	}
+
+	/// Screens in a recording's top-level PlayerGui outside the Workspace walk. Follow only
+	/// the containers screen_host accepts, at the current moment, without walking parts as scenery.
+	#[doc(hidden)]
+	pub fn recorded_screens(&self) -> Vec<Ref> {
+		let mut screens = Vec::new();
+		if self.workspace.is_none() {
+			return screens;
+		}
+		let mut pending = Vec::new();
+		for &child in self.dom.root().children() {
+			let Some(host) = self.dom.get_by_ref(child) else { continue };
+			if host.class != "PlayerGui" || self.roots.contains(&child) {
+				continue;
+			}
+			pending.extend(host.children().iter().rev().copied());
+			while let Some(id) = pending.pop() {
+				let Some(instance) = self.dom.get_by_ref(id) else { continue };
+				if self.roots.contains(&id) && self.holds_root(id) {
+					continue;
+				}
+				match instance.class.as_str() {
+					"Folder" | "Model" => pending.extend(instance.children().iter().rev().copied()),
+					"ScreenGui" => screens.push(id),
+					_ => {}
+				}
+			}
+		}
+		screens
 	}
 
 	/// Reads its content's relative local paths from `folder` (a job's caller's working directory: a

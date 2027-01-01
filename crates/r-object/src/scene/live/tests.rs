@@ -5193,6 +5193,33 @@
 		}
 	}
 
+	#[test]
+	fn typed_parts_keep_the_velocity_their_particles_inherit() {
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let arm = dom.insert(dom.root_ref(), InstanceBuilder::new("Part").with_name("Arm")
+			.with_property("CFrame", CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity()))
+			.with_property("Size", Vector3::new(1.0, 1.0, 1.0))
+			.with_property("Velocity", Vector3::new(2.0, 0.0, 0.0))
+			.with_property("RotVelocity", Vector3::new(0.0, 0.0, 0.5)));
+		dom.insert(arm, InstanceBuilder::new("ParticleEmitter").with_name("Jet")
+			.with_property("Rate", 0.0f32)
+			.with_property("Lifetime", rbx_dom_weak::types::NumberRange::new(4.0, 4.0))
+			.with_property("VelocityInheritance", 1.0f32));
+		let part = dom.get_by_ref_mut(arm).unwrap();
+		load::normalize_typed_instance(part);
+		super::super::typed_delta::strip_default_properties(part);
+		let mut document = load::Document::new(dom);
+		let playback: Playback = serde_json::from_value(serde_json::json!({
+			"time": 1.0, "actions": [{"at": 0.5, "target": "Arm.Jet", "emit": 1}]
+		})).unwrap();
+		let resolved = playback.resolve(&document).unwrap();
+		let scene = crate::scene::playback::drawn_scene(&resolved, &mut document);
+		let births = scene.particles[0].births.as_ref().unwrap();
+		assert_eq!(births.len(), 1);
+		assert_eq!(births[0].velocity.to_array(), [2.0, 0.0, 0.0]);
+		assert_eq!(births[0].spin.to_array(), [0.0, 0.0, 0.5]);
+	}
+
 	/// Stripping reflection-default properties from non-GUI visual instances (`strip_default_properties`)
 	/// must produce an identical extracted `Scene` while dropping redundant default `Variant`s.
 	#[test]

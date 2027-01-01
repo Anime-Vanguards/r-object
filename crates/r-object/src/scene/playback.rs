@@ -5289,6 +5289,18 @@ impl Resolved<'_> {
 			self.check_parents(document, self.parents.iter().map(|&(child, _)| child))?;
 		}
 		let mut undo = Undo::default();
+		if let Err(error) = self.write_state(document, &mut undo) {
+			// A conversion can fail after earlier writes, before the attachment times were saved.
+			undo.replace_attached(document, Default::default());
+			undo.restore(document);
+			return Err(error);
+		}
+		let attached = self.attached(document);
+		undo.replace_attached(document, attached);
+		Ok(undo)
+	}
+
+	fn write_state(&self, document: &mut Document, undo: &mut Undo) -> Result<()> {
 		let time = self.time;
 		// motion: parts follow their nearest moving target, moving attachments are placed, and models'
 		// pivots go along as PivotTo carries them (an attachment under a model is relative to its pivot:
@@ -5439,9 +5451,7 @@ impl Resolved<'_> {
 				undo.set(document, *referent, "Enabled", Variant::Bool(switches[pos - 1].1));
 			}
 		}
-		let attached = self.attached(document);
-		undo.replace_attached(document, attached);
-		Ok(undo)
+		Ok(())
 	}
 
 	/// Has its moving parts' keys be those of `first`, the keys of another playback resolved from the same recording against a

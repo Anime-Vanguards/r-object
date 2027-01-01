@@ -3552,6 +3552,38 @@
 	}
 
 	#[test]
+	fn a_rejected_frame_leaves_no_motion_or_property_writes_behind() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+
+		let mut model = ModelBuilder::new("Fx");
+		let block = model.part(&PartSpec { name: "Block".into(), ..Default::default() });
+		let mut document = model.into_document();
+		document.attached.insert(block, 0.25);
+		let before = document.dom.get_by_ref(block).unwrap().properties.clone();
+		let playback: Playback = serde_json::from_value(serde_json::json!({
+			"frames": [0.0, 1.0],
+			"motion": [{"target": "Fx.Block", "keys": [{"at": 0.0, "cframe": [5, 6, 7]}]}],
+			"actions": [
+				{"target": "Fx.Block", "set": {"Transparency": 0.5}},
+				{"target": "Fx.Block", "at": 1.0, "set": {"Size": "big"}}
+			]
+		})).unwrap();
+		let mut resolved = playback.resolve_at(&document, 1.0).unwrap();
+		for _ in 0..2 {
+			let error = resolved.apply_state(&mut document).err().expect("bad Size");
+			assert!(error.to_string().contains("Fx.Block.Size"));
+			assert_eq!(document.dom.get_by_ref(block).unwrap().properties, before);
+			assert_eq!(document.attached.get(&block), Some(&0.25));
+		}
+		assert!(resolved.at(0.0));
+		let undo = resolved.apply_state(&mut document).unwrap();
+		assert_ne!(document.dom.get_by_ref(block).unwrap().properties, before);
+		undo.restore(&mut document);
+		assert_eq!(document.dom.get_by_ref(block).unwrap().properties, before);
+		assert_eq!(document.attached.get(&block), Some(&0.25));
+	}
+
+	#[test]
 	fn cyclic_mount_parents_are_rejected_before_application() {
 		use crate::scene::build::ModelBuilder;
 		use rbx_dom_weak::InstanceBuilder;

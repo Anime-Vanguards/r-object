@@ -109,7 +109,7 @@ fn can_strip_defaults(class: &str) -> bool {
 /// (non-default values like `Anchored = true` or `UniqueId` can be dropped unconditionally on
 /// non-GUI live instances). Note: `CanCollide`, `CanQuery`, `CanTouch`, `CollisionFidelity`,
 /// `PhysicalConfigData`, and `PhysicsData` are kept because name-tag occlusion and the light
-/// grid read them.
+/// grid read them. Velocity and RotVelocity feed particle births with VelocityInheritance.
 fn non_visual_property(name: &str) -> bool {
 	matches!(
 		name,
@@ -130,8 +130,6 @@ fn non_visual_property(name: &str) -> bool {
 			| "SmoothNoOutlines"
 			| "AssemblyLinearVelocity"
 			| "AssemblyAngularVelocity"
-			| "Velocity"
-			| "RotVelocity"
 			| "BackParamA"
 			| "BackParamB"
 			| "BottomParamA"

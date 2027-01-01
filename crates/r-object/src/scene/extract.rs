@@ -87,9 +87,9 @@ fn unfitted_warning(first: &str, count: usize) -> String {
 	format!("{what} not fitted to the body as Roblox fits it: r-object draws {them} as made, so {they} may hide inside the body or stand off it")
 }
 
-/// Adds the StarterGui's ScreenGuis to `scene`'s GUIs.
+/// Adds a place's screens outside the Workspace walk.
 fn add_starter_guis(document: &Document, scene: &mut Scene) {
-	for &referent in document.starter_guis() {
+	for referent in document.starter_guis().iter().copied().chain(document.recorded_screens()) {
 		if let Some(instance) = document.dom.get_by_ref(referent)
 			&& instance.class == "ScreenGui"
 			&& let Some(gui) = super::guis::read(document, referent, instance, &mut scene.warnings, &mut scene.skipped_guis)
@@ -2198,6 +2198,50 @@ mod tests {
 		let undo = resolved.apply_state(&mut document).expect("its state");
 		assert_eq!(names(&extract_reusing(&document, &mut reuse, &undo)), after);
 		undo.restore(&mut document);
+	}
+
+	#[test]
+	fn a_place_follows_screens_in_its_recorded_player_gui_in_either_service_order() {
+		use super::{RootReuse, extract_reusing};
+
+		for gui_first in [true, false] {
+			let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+			let root = dom.root_ref();
+			let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+			dom.insert(workspace, InstanceBuilder::new("Folder").with_name("Stage"));
+			let starter = dom.insert(root, InstanceBuilder::new("StarterGui"));
+			dom.insert(starter, InstanceBuilder::new("ScreenGui").with_name("Template"));
+			let services = if gui_first { ["PlayerGui", "Players"] } else { ["Players", "PlayerGui"] };
+			for class in services {
+				let service = dom.insert(root, InstanceBuilder::new(class));
+				if class == "PlayerGui" {
+					let folder = dom.insert(service, InstanceBuilder::new("Folder").with_name("Layer"));
+					dom.insert(folder, InstanceBuilder::new("Part").with_name("Hidden"));
+					dom.insert(service, InstanceBuilder::new("ScreenGui").with_name("Hud"));
+				}
+			}
+			let storage = dom.insert(root, InstanceBuilder::new("ReplicatedStorage"));
+			dom.insert(storage, InstanceBuilder::new("ScreenGui").with_name("Fade"));
+			let mut document = super::super::load::Document::new(dom);
+			assert!(document.starter_guis().is_empty());
+			let playback: super::super::playback::Playback = serde_json::from_value(serde_json::json!({"actions": [
+				{"at": 0.5, "target": "ReplicatedStorage.Fade", "parent": "PlayerGui.Layer"},
+				{"at": 1.0, "target": "ReplicatedStorage.Fade", "parent": ""}
+			]})).unwrap();
+			let mut reuse = RootReuse::new(&document, &playback.resolve_at(&document, 2.0).unwrap().touched());
+			for (time, shown) in [(0.0, false), (0.6, true), (1.1, false), (0.6, true)] {
+				let undo = playback.resolve_at(&document, time).unwrap().apply_state(&mut document).unwrap();
+				for scene in [super::extract(&document), extract_reusing(&document, &mut reuse, &undo)] {
+					assert!(scene.parts.is_empty());
+					assert_eq!(scene.guis.len(), if shown { 2 } else { 1 });
+					assert!(scene.guis.iter().any(|gui| gui.path == "PlayerGui.Hud"));
+					assert_eq!(scene.guis.iter().any(|gui| gui.path == "PlayerGui.Layer.Fade"), shown);
+				}
+				undo.restore(&mut document);
+			}
+			document.select("Workspace.Stage").unwrap();
+			assert!(super::extract(&document).guis.is_empty());
+		}
 	}
 
 	#[test]
