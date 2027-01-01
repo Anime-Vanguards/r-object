@@ -94,7 +94,8 @@ pub fn attachment(document: &Document, referent: Ref, instance: &Instance) -> Op
 /// The adornee's frame and box: a part's own; a model's as `Model:GetBoundingBox` gives it, turned as the model's pivot
 /// (a Roblox client, the scene board's highlight/adorn-selbox-model: a model with neither a PrimaryPart nor a pivot of its own, its
 /// box turned as the wider of its two parts).
-fn adornee(document: &Document, adornee: Ref) -> Option<(Affine3A, Vec3)> {
+#[doc(hidden)]
+pub fn adornee(document: &Document, adornee: Ref) -> Option<(Affine3A, Vec3)> {
 	let instance = document.dom.get_by_ref(adornee)?;
 	if props::is_a(instance, "BasePart") {
 		return Some((props::cframe(instance, "CFrame")?, props::vec3(instance, "Size", Vec3::new(4.0, 1.0, 2.0))));
@@ -158,7 +159,8 @@ fn shown(instance: &Instance) -> (Adorned, f32) {
 }
 
 /// GuiBase3d.Visible hides an adornment and those below it.
-fn visible(document: &Document, instance: &Instance) -> bool {
+#[doc(hidden)]
+pub fn visible(document: &Document, instance: &Instance) -> bool {
 	let mut current = Some(instance);
 	while let Some(adornment) = current.filter(|instance| props::is_a(instance, "GuiBase3d")) {
 		if !props::bool(adornment, "Visible", true) {

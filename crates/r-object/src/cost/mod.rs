@@ -1620,6 +1620,10 @@ fn scroll_bars(object: &rbx_dom_weak::Instance, place: &Area) -> u32 {
 	let window = props::udim2(object, "Size").unwrap_or_default();
 	let outgrows = |axis: usize| {
 		let (scale, offset) = (canvas[axis * 2], canvas[axis * 2 + 1]);
+		// An offset canvas can be compared with the laid-out window even when Size uses a scale.
+		if scale == 0.0 && offset > 0.0 && window[axis * 2] != 0.0 && let Some(length) = place.lengths()[axis] {
+			return (offset * place.scale()).trunc() > length + 0.01;
+		}
 		let length = (window[axis * 2] == 0.0).then_some(window[axis * 2 + 1]);
 		automatic & (1 << axis) == 0 && (scale > 1.0 || (scale == 1.0 && offset > 0.0) || length.is_some_and(|length| scale * length + offset > length))
 	};
@@ -2457,13 +2461,17 @@ impl Analysis {
 				"ImageHandleAdornment" => (1, 2),
 				_ => (0, 0),
 			};
-			if draws > 0 && props::bool(instance, "Visible", true) {
-				let target = props::reference(instance, "Adornee").filter(|target| target.is_some()).unwrap_or_else(|| instance.parent());
-				let part = document.dom.get_by_ref(target).filter(|part| props::is_a(part, "BasePart"));
-				if let Some(part) = part
-					&& let Some(cframe) = props::cframe(part, "CFrame")
+			if draws > 0 && crate::scene::adornments::visible(document, instance) {
+				let explicit = props::reference(instance, "Adornee").filter(|target| target.is_some());
+				let target = explicit.unwrap_or_else(|| instance.parent());
+				let model_box = class == "SelectionBox" && explicit.is_some()
+					&& props::f32(instance, "LineThickness", 0.15) > 0.0 && props::f32(instance, "Transparency", 0.0) < 1.0
+					&& props::f32(instance, "SurfaceTransparency", 1.0) >= 1.0;
+				if let Some(object) = document.dom.get_by_ref(target)
+					&& (props::is_a(object, "BasePart") || (model_box && object.class == "Model"))
+					&& let Some((cframe, size)) = crate::scene::adornments::adornee(document, target)
 				{
-					let bounds = world_box(&cframe, props::vec3(part, "Size", Vec3::new(4.0, 1.0, 2.0)));
+					let bounds = world_box(&cframe, size);
 					let base = ItemBase { bounds, center: (bounds.0 + bounds.1) * 0.5, path: document.path_of(referent) };
 					items.push(effect(Kind::Adornment, Pass::Ui, draws, triangles, base, false, f32::INFINITY, props::bool(instance, "AlwaysOnTop", false)));
 				}
@@ -4602,6 +4610,19 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn a_hidden_adornment_suppresses_its_childs_draw() {
+		for visible in [false, true] {
+			let mut model = ModelBuilder::new("Handles");
+			let target = model.part(&PartSpec { transparency: 1.0, ..Default::default() });
+			let parent = model.child(model.model, InstanceBuilder::new("BoxHandleAdornment").with_property("Visible", visible));
+			let child = model.child(parent, InstanceBuilder::new("BoxHandleAdornment"));
+			model.set(child, "Adornee", target);
+			let count = view(&analyze(model).0).passes.get(&Pass::Ui).copied().unwrap_or_default();
+			assert_eq!(count, if visible { Count { draws: 1, triangles: 12 } } else { Count::default() });
+		}
+	}
+
 	/// The UI pass of the BillboardGuis, SurfaceGuis and adornments under one part before the test camera.
 	#[test]
 	fn guis_draw_their_texture_runs() {
@@ -4638,6 +4659,24 @@ mod tests {
 		let view = view(&analyze(model).0);
 		assert_eq!(view.passes.get(&Pass::Ui).copied().unwrap_or_default(), Count { draws: 1 + 2 + 2 + 1 + 1 + 1, triangles: 20 + 22 + 8 + 2 + 12 + 324 });
 		assert_eq!(view.visible.billboards, 3);
+	}
+
+	#[test]
+	fn a_selection_box_uses_its_explicit_models_bounds() {
+		for (filled, explicit, width) in [(true, true, 0.15f32), (false, true, 0.15), (true, false, 0.15), (true, true, 0.0)] {
+			let mut model = ModelBuilder::new("Bounds");
+			let group = model.child(model.model, InstanceBuilder::new("Model"));
+			if filled {
+				let part = model.part(&PartSpec { size: Vec3::splat(4.0), transparency: 1.0, ..Default::default() });
+				model.dom.transfer_within(part, group);
+			}
+			let selection = model.child(group, InstanceBuilder::new("SelectionBox").with_property("LineThickness", width));
+			if explicit {
+				model.set(selection, "Adornee", group);
+			}
+			let count = view(&analyze(model).0).passes.get(&Pass::Ui).copied().unwrap_or_default();
+			assert_eq!(count, if filled && explicit && width > 0.0 { Count { draws: 12, triangles: 144 } } else { Count::default() });
+		}
 	}
 
 	/// An adornment in a ViewportFrame draws in the place's world, not in the frame (a client's, parity-inbox-154 "frames"), so it counts;

@@ -1052,6 +1052,16 @@ mod tests {
 	}
 
 	#[test]
+	fn an_offset_canvas_outgrows_a_scaled_window() {
+		let size = UDim2::new(UDim::new(0.5, 0), UDim::new(0.5, 0));
+		for (height, draws) in [(59, 0), (60, 0), (61, 3)] {
+			let host = scroll(0, 0, 0, 8).with_property("Size", size).with_property("CanvasSize", offset(0, height))
+				.with_property("ScrollingDirection", Enum::from_u32(2));
+			check_screen(clear(200, 120).with_child(host), &[], (draws, 2 * draws as u32, 0.0));
+		}
+	}
+
+	#[test]
 	fn automatic_canvas_down() {
 		canvas_edges(false, 8);
 	}
