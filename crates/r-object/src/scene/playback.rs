@@ -5114,7 +5114,26 @@ impl Resolved<'_> {
 	pub fn changed_since(&self, from: f32) -> std::collections::HashSet<Ref> {
 		// (a recorded frame's own time may be the rounded one: what it set was there at `from`)
 		let from = self.moment(from);
-		self.channels.iter().filter(|channel| channel.differs(from, self.time)).map(|channel| channel.referent).collect()
+		let mut changed: std::collections::HashSet<_> = self.channels.iter().filter(|channel| channel.differs(from, self.time)).map(|channel| channel.referent).collect();
+		for ((referent, _, events), &initial) in self.refs.iter().zip(&self.named) {
+			let value = |t: f32| match events.partition_point(|(at, _)| *at <= t + 1e-6) {
+				0 => initial,
+				i => events[i - 1].1,
+			};
+			if value(from) != value(self.time) {
+				changed.insert(*referent);
+			}
+		}
+		// Dedicated timeScale actions have no property channel. spawn_scale is keyed at the write,
+		// unlike the ageing clock which starts one step earlier.
+		for (&referent, timeline) in &self.timelines {
+			let raw = self.out_of_world.get(&referent).map_or(timeline, |(raw, _)| raw);
+			let scales = &raw.spawn_scale;
+			if scales.len() > 1 && step_value(scales, from) != step_value(scales, self.time) {
+				changed.insert(referent);
+			}
+		}
+		changed
 	}
 
 	/// A tracked attachment can itself frame another track, even through Folders. The file's

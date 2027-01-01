@@ -444,7 +444,7 @@ impl Moment {
 				// (changing just the mesh can take a caster out of both sets of maps or bring it back)
 				let shadow_state = hashed(&(state, mesh, dress(document, instance), excluded(&referent)));
 				let part = groups::Part { referent, rig, cell, bounds, state: shadow_state, shown, look, casters };
-				let appearance = instance.children().iter().copied().find(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "SurfaceAppearance"));
+				let appearance = instance.children().iter().rev().copied().find(|&child| document.dom.get_by_ref(child).is_some_and(|child| child.class == "SurfaceAppearance"));
 				let color = props::color(instance, "Color", Vec3::ZERO);
 				let pictures = instance.children().iter().filter(|&&child| document.dom.get_by_ref(child).is_some_and(|child| matches!(child.class.as_str(), "Decal" | "Texture"))).count() as u32;
 				let is_mesh = class == "MeshPart";
@@ -599,7 +599,7 @@ fn mesh(document: &Document, instance: &Instance) -> u64 {
 
 /// What a part looks like, seen or not: its SurfaceAppearance's maps, else its Material and its texture, and the mesh too of one that stands `loose`.
 fn worn(document: &Document, instance: &Instance, loose: bool) -> u64 {
-	let appearance = instance.children().iter().filter_map(|&child| document.dom.get_by_ref(child)).find(|child| child.class == "SurfaceAppearance");
+	let appearance = instance.children().iter().rev().filter_map(|&child| document.dom.get_by_ref(child)).find(|child| child.class == "SurfaceAppearance");
 	let look = match appearance {
 		Some(appearance) => {
 			let maps = [["ColorMapContent", "ColorMap"], ["NormalMapContent", "NormalMap"], ["MetalnessMapContent", "MetalnessMap"], ["RoughnessMapContent", "RoughnessMap"]];
@@ -1085,6 +1085,108 @@ mod tests {
 		document.dom.destroy(emitter);
 		let alone = moment(&document);
 		assert_eq!((alone.changes(&bare, &HashSet::new()), bare.changes(&alone, &HashSet::new())), (vec![(Ref::none(), Change::Came)], vec![(emitter, Change::Came)]));
+	}
+
+	#[test]
+	fn recorded_changes_charge_the_emitter_and_gui_once_but_not_the_beam() {
+		use crate::scene::playback::{Action, Playback};
+		use serde_json::json;
+
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let dust = model.child(arm, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("TimeScale", 1.0f32));
+		let a = model.child(arm, InstanceBuilder::new("Attachment").with_name("A"));
+		model.child(arm, InstanceBuilder::new("Attachment").with_name("B"));
+		let beam = model.child(arm, InstanceBuilder::new("Beam").with_name("Beam").with_property("Attachment1", a));
+		let gui = model.child(arm, InstanceBuilder::new("BillboardGui").with_name("Label").with_property("Adornee", arm));
+		let mut document = model.into_document();
+		let moment = |doc: &Document| Moment::of(doc, &crate::scene::extract::extract(doc), None, None, 1.0);
+		let frames = [0.0, 0.01667, 0.03333, 0.05, 0.06667, 0.08333];
+		for dedicated in [true, false] {
+			let mut playback = Playback { frames: Some(frames.to_vec()), ..Default::default() };
+			for (at, value, adornee) in [(frames[1], 0.5, json!(null)), (frames[2], 0.5, json!(null)), (frames[3], 1.0, json!("Fx.Arm")), (frames[5], 0.25, json!("Fx.Arm"))] {
+				let mut scale = Action { at, target: "Fx.Arm.Dust".into(), ..Default::default() };
+				if dedicated {
+					scale.time_scale = Some(value);
+				} else {
+					scale.set.insert("TimeScale".into(), json!(value));
+				}
+				if at == frames[5] {
+					scale.set.insert("Rate".into(), json!(17.0));
+				}
+				playback.actions.push(scale);
+				playback.actions.push(Action { at, target: "Fx.Arm.Label".into(), set: [("Adornee".into(), adornee)].into(), ..Default::default() });
+			}
+			playback.actions.push(Action { at: frames[4], target: "Fx.Arm.Beam".into(), set: [("Attachment1".into(), json!("Fx.Arm.B"))].into(), ..Default::default() });
+			let mut before = moment(&document);
+			for frame in 1..frames.len() {
+				let resolved = playback.resolve_at(&document, frame as f32 / 60.0).unwrap();
+				let timeline = &resolved.timelines[&dust];
+				assert_eq!(timeline.spawn_scale, [(0.0, 1.0), (frames[1], 0.5), (frames[2], 0.5), (frames[3], 1.0), (frames[5], 0.25)]);
+				assert_eq!(timeline.time_scale, [(0.0, 1.0), (frames[0], 0.5), (frames[1], 0.5), (frames[2], 1.0), (frames[4], 0.25)]);
+				let undo = resolved.apply_state(&mut document).unwrap();
+				let now = moment(&document);
+				let set = resolved.changed_since((frame - 1) as f32 / 60.0);
+				let guis = guis_changed(&document, &set, |_| None);
+				undo.restore(&mut document);
+				if frame == 4 {
+					assert_eq!(set, [beam].into());
+				}
+				let expected = |change, yes| if yes { vec![change] } else { vec![] };
+				assert_eq!(now.changes(&before, &set), expected((dust, Change::Emitter), matches!(frame, 1 | 3 | 5)), "frame {frame}");
+				assert_eq!(guis.changes, expected((gui, Change::Gui), matches!(frame, 1 | 3)), "frame {frame}");
+				before = now;
+			}
+		}
+	}
+
+	#[test]
+	fn recorded_changes_follow_the_last_surface_appearance_just_as_extraction_does() {
+		use crate::scene::extract::{RootReuse, extract, extract_reusing};
+		use crate::scene::playback::{Action, Playback};
+
+		let mut model = ModelBuilder::new("World");
+		let part = |name| InstanceBuilder::new("MeshPart").with_name(name).with_property("CFrame", crate::scene::build::cframe(Affine3A::IDENTITY));
+		let mesh = model.child(model.model, part("Mesh"));
+		let control = model.child(model.model, part("Control"));
+		let surface = |name, map: &str| InstanceBuilder::new("SurfaceAppearance").with_name(name).with_property("ColorMapContent", map.to_string());
+		let a = model.child(mesh, surface("A", "rbxassetid://1"));
+		let b = model.child(mesh, surface("B", "rbxassetid://2"));
+		model.child(control, surface("B", "rbxassetid://2"));
+		let mut document = model.into_document();
+		let parent = |at, target: &str, path: &str| Action { at, target: target.into(), parent: Some(path.into()), ..Default::default() };
+		let playback = Playback {
+			frames: Some(vec![0.0, 0.01667, 0.03333, 0.05, 0.06667]),
+			actions: vec![
+				parent(0.01667, "World.Mesh.B", ""),
+				parent(0.03333, "World.Mesh.B", "World.Mesh"),
+				parent(0.05, "World.Mesh.A", ""),
+				Action { at: 0.06667, target: "World.Mesh.B".into(), set: [("Color".into(), serde_json::json!([1, 0, 0]))].into(), ..Default::default() },
+			],
+			..Default::default()
+		};
+		let mut reuse = RootReuse::new(&document, &playback.resolve_at(&document, 0.0).unwrap().touched());
+		let mut before = None;
+		for frame in 0..=4 {
+			let resolved = playback.resolve_at(&document, frame as f32 / 60.0).unwrap();
+			let undo = resolved.apply_state(&mut document).unwrap();
+			let scene = extract(&document);
+			assert!(extract_reusing(&document, &mut reuse, &undo) == scene, "frame {frame}");
+			let look = scene.parts.iter().find(|part| part.referent == Some(mesh)).unwrap().surface_appearance.as_ref().unwrap();
+			assert_eq!(look.color_map.as_deref(), Some(if frame == 1 { "rbxassetid://1" } else { "rbxassetid://2" }));
+			assert_eq!(look.color, if frame == 4 { Vec3::X } else { Vec3::ONE });
+			let now = Moment::of(&document, &scene, None, None, 1.0);
+			let hash = |part| worn(&document, document.dom.get_by_ref(part).unwrap(), false);
+			let same_maps = hash(mesh) == hash(control);
+			undo.restore(&mut document);
+			assert_eq!(document.dom.get_by_ref(mesh).unwrap().children(), &[a, b]);
+			assert_eq!((now.bodies[&mesh].appearance, same_maps), if frame == 1 { (Some(a), false) } else { (Some(b), true) });
+			if let Some(was) = before {
+				let changes = now.changes(&was, &resolved.changed_since((frame - 1) as f32 / 60.0));
+				assert_eq!(changes, if matches!(frame, 1 | 2) { vec![(mesh, Change::Look)] } else { vec![] }, "frame {frame}");
+			}
+			before = Some(now);
+		}
 	}
 
 	#[test]

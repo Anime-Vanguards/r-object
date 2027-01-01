@@ -5806,6 +5806,86 @@
 	}
 
 	#[test]
+	fn recorded_changes_compare_final_references_and_scale_at_the_drawn_frames() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		use serde_json::json;
+
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let dust = model.child(arm, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("TimeScale", 1.0f32));
+		let a = model.child(arm, InstanceBuilder::new("Attachment").with_name("A"));
+		let b = model.child(arm, InstanceBuilder::new("Attachment").with_name("B"));
+		let beam = model.child(arm, InstanceBuilder::new("Beam").with_name("Beam").with_property("Attachment1", a));
+		let gui = model.child(arm, InstanceBuilder::new("BillboardGui").with_name("Label").with_property("Adornee", arm));
+		let mut document = model.into_document();
+		let frames = [0.0, 0.01667, 0.03333, 0.05, 0.06667];
+		let scale = |at, value| Action { at, target: "Fx.Arm.Dust".into(), time_scale: Some(value), ..Default::default() };
+		let mut playback = Playback { frames: Some(frames.to_vec()), ..Default::default() };
+		for (at, value, tip, adornee) in [
+			(frames[1], 0.5, "Fx.Arm.B", json!(null)),
+			(frames[2], 0.5, "Fx.Arm.B", json!(null)),
+			(frames[3], 1.0, "Fx.Arm.A", json!("Fx.Arm")),
+		] {
+			playback.actions.extend([
+				scale(at, value),
+				Action { at, target: "Fx.Arm.Beam".into(), set: [("Attachment1".into(), json!(tip))].into(), ..Default::default() },
+				Action { at, target: "Fx.Arm.Label".into(), set: [("Adornee".into(), adornee)].into(), ..Default::default() },
+			]);
+		}
+		playback.actions.extend([scale(frames[4], 0.25), scale(frames[4], 1.0)]);
+		let refs = |doc: &Document| (props::reference(doc.dom.get_by_ref(beam).unwrap(), "Attachment1"), props::reference(doc.dom.get_by_ref(gui).unwrap(), "Adornee"));
+		let mut resolved = playback.resolve_at(&document, 0.0).unwrap();
+		for frame in [1, 2, 3, 4, 1] {
+			let time = frame as f32 / 60.0;
+			assert!(resolved.at(time));
+			let undo = resolved.apply_state(&mut document).unwrap();
+			assert_eq!(refs(&document), if frame <= 2 { (Some(b), None) } else { (Some(a), Some(arm)) });
+			undo.restore(&mut document);
+			assert_eq!(refs(&document), (Some(a), Some(arm)));
+			let expected = if matches!(frame, 1 | 3) { [dust, beam, gui].into() } else { Default::default() };
+			assert_eq!(resolved.changed_since((frame - 1) as f32 / 60.0), expected, "frame {frame}");
+			if frame == 3 {
+				assert!(resolved.changed_since(0.0).is_empty());
+			}
+		}
+	}
+
+	#[test]
+	fn recorded_changes_use_the_write_clock_even_while_an_emitter_is_detached() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+
+		let mut model = ModelBuilder::new("Fx");
+		let arm = model.part(&PartSpec { name: "Arm".into(), ..Default::default() });
+		let dust = model.child(arm, InstanceBuilder::new("ParticleEmitter").with_name("Dust").with_property("TimeScale", 1.0f32));
+		let mut document = model.into_document();
+		let action = |at| Action { at, target: "Fx.Arm.Dust".into(), ..Default::default() };
+		let mut playback = Playback { frames: Some(vec![0.0]), actions: vec![Action { parent: Some(String::new()), ..action(0.0) }], ..Default::default() };
+		let (mut live, mut overlay) = LiveState::new_in_place(&playback, &mut document, 0.0, true, true).unwrap();
+		for (from, next, changed) in [
+			(0.0, Action { time_scale: Some(0.5), ..action(0.01667) }, true),
+			(0.01667, Action { parent: Some("Fx.Arm".into()), ..action(0.03333) }, false),
+			(0.03333, Action { time_scale: Some(1.0), ..action(0.05) }, true),
+		] {
+			let at = next.at;
+			playback.frames.as_mut().unwrap().push(at);
+			playback.actions.push(next);
+			overlay.switch_to_file(&mut document);
+			let fresh = playback.resolve_at(&document, at).unwrap();
+			let grown = live.grow(&playback, &document, &[], &[], &[]).unwrap();
+			assert_eq!(grown.anew, None);
+			overlay.switch_to_applied(&mut document);
+			live.apply_single(&mut document, &mut overlay, &grown, &mut Changes::default()).unwrap();
+			for resolved in [&fresh, live.resolved()] {
+				assert_eq!(resolved.changed_since(from), if changed { [dust].into() } else { Default::default() }, "at {at}");
+			}
+		}
+		overlay.switch_to_file(&mut document);
+		assert_eq!(document.dom.get_by_ref(dust).unwrap().parent(), arm);
+	}
+
+	#[test]
 	fn a_window_of_drawn_frames_keeps_the_past_and_defers_to_a_recording() {
 		let mut playback = Playback { prewarm: 0.1, ..Default::default() };
 		playback.supply_frames(&[0.03333, 0.03333, 0.2]);
