@@ -1,6 +1,6 @@
 //! Reading Roblox model and place files (binary and XML, alone or inside a Roblox archive) into a DOM.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -22,6 +22,8 @@ pub struct Document {
 	/// Where each root not at the file's root stood when read or selected (a place's Workspace children and
 	/// adornments, a selection), for [`Document::holds_root`].
 	homes: Arc<HashMap<Ref, Ref>>,
+	/// The Workspace whose direct children join the walk as they arrive. None for a model or a selection.
+	workspace: Option<Ref>,
 	/// A place's StarterGui LayerCollectors, which a client copies into its player's PlayerGui once its
 	/// character spawns and draws as its ScreenGuis ([`Document::starter_guis`]); none for a model, a
 	/// `select`ed instance, or a place whose Players do not load characters.
@@ -102,6 +104,11 @@ fn drawn_from_gui(dom: &WeakDom, instance: &rbx_dom_weak::Instance) -> bool {
 }
 
 pub const CLOUDS_PATH: [&str; 3] = ["Workspace", "Terrain", "Clouds"];
+
+/// Terrain and the camera are read separately from the world walk.
+fn workspace_root(dom: &WeakDom, child: Ref) -> bool {
+	dom.get_by_ref(child).is_some_and(|instance| !matches!(instance.class.as_str(), "Terrain" | "Camera"))
+}
 
 /// The first child of `parent` of class `class`.
 fn child_of_class(dom: &WeakDom, parent: Ref, class: &str) -> Option<Ref> {
@@ -659,14 +666,7 @@ impl Document {
 		let roots = match workspace {
 			Some(workspace) => dom
 				.get_by_ref(workspace)
-				.map(|workspace| {
-					workspace
-						.children()
-						.iter()
-						.copied()
-						.filter(|&child| dom.get_by_ref(child).is_some_and(|instance| !matches!(instance.class.as_str(), "Terrain" | "Camera")))
-						.collect()
-				})
+				.map(|workspace| workspace.children().iter().copied().filter(|&child| workspace_root(&dom, child)).collect())
 				.unwrap_or_default(),
 			None => root.children().to_vec(),
 		};
@@ -685,7 +685,7 @@ impl Document {
 				}
 			}
 		}
-		Self { dom, salt: String::new(), is_place, roots, homes: Arc::new(homes), starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), attached: HashMap::new(), play: false, limbs_written: false, limbs_former: None, relative_to: None, keep_invisible: false, notes: Vec::new() }
+		Self { dom, salt: String::new(), is_place, roots, homes: Arc::new(homes), workspace, starter_guis, lighting, material_service, setting: None, setting_variants: None, seeds: HashMap::new(), attached: HashMap::new(), play: false, limbs_written: false, limbs_former: None, relative_to: None, keep_invisible: false, notes: Vec::new() }
 	}
 
 	/// The place's StarterGui ScreenGuis a client shows once its character spawns (its PlayerGui's
@@ -827,7 +827,7 @@ impl Document {
 	/// from; a file read again gets new referents). The two share every instance neither has changed
 	/// where r-object is built with vendor/rbx_dom_weak ([`Copier`]).
 	pub fn copy(&self) -> Document {
-		Document { dom: Copier(&self.dom).copied(), salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), attached: self.attached.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
+		Document { dom: Copier(&self.dom).copied(), salt: self.salt.clone(), is_place: self.is_place, roots: self.roots.clone(), homes: self.homes.clone(), workspace: self.workspace, starter_guis: self.starter_guis.clone(), lighting: self.lighting, material_service: self.material_service, setting: self.setting.clone(), setting_variants: self.setting_variants, seeds: self.seeds.clone(), attached: self.attached.clone(), play: self.play, limbs_written: self.limbs_written, limbs_former: self.limbs_former.clone(), relative_to: self.relative_to.clone(), keep_invisible: self.keep_invisible, notes: self.notes.clone() }
 	}
 
 	/// Whether a file it was read from holds a BodyColors.
@@ -1009,18 +1009,39 @@ impl Document {
 			if current == self.dom.root_ref() {
 				return !workspace_child;
 			}
-			if self.roots.contains(&current) || super::extract::walk_stops(self, current, holder.class.as_str()) {
+			let parent = parent_of(current);
+			if self.arriving_root(current, parent) || self.roots.contains(&current) || super::extract::walk_stops(self, current, holder.class.as_str()) {
 				return false;
 			}
-			current = parent_of(current);
+			current = parent;
 		}
 		false
 	}
 
-	/// The roots walked now ([`Document::holds_root`]).
+	/// A direct child that was outside the walk when the place was read.
+	#[doc(hidden)]
+	pub fn arriving_root(&self, referent: Ref, parent: Ref) -> bool {
+		self.workspace == Some(parent) && !self.homes.contains_key(&referent) && workspace_root(&self.dom, referent)
+	}
+
+	/// The roots walked now, including what playback moved directly into the Workspace.
 	#[doc(hidden)]
 	pub fn held_roots(&self) -> Vec<Ref> {
-		self.roots.iter().copied().filter(|&root| self.holds_root(root)).collect()
+		let mut roots: Vec<_> = self.roots.iter().copied().filter(|&root| self.holds_root(root)).collect();
+		if let Some(workspace) = self.workspace.and_then(|id| self.dom.get_by_ref(id)) {
+			// A graft at the file root can register a root without a home. Index just those
+			// roots, and only if a new Workspace child might duplicate one.
+			let mut added = None;
+			for &child in workspace.children() {
+				if self.arriving_root(child, workspace.referent()) {
+					let added = added.get_or_insert_with(|| self.roots.iter().copied().filter(|root| !self.homes.contains_key(root)).collect::<HashSet<_>>());
+					if !added.contains(&child) {
+						roots.push(child);
+					}
+				}
+			}
+		}
+		roots
 	}
 
 	/// Restricts drawing to one instance, found by a dotted path of names from the file's root
@@ -1041,6 +1062,7 @@ impl Document {
 			}
 		}
 		self.roots = vec![current];
+		self.workspace = None;
 		let parent = self.dom.get_by_ref(current).map_or_else(Ref::none, |instance| instance.parent());
 		self.homes = Arc::new(HashMap::from([(current, parent)]));
 		self.starter_guis.clear();

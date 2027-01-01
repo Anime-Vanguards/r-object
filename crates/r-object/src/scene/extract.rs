@@ -2195,6 +2195,70 @@ mod tests {
 	}
 
 	#[test]
+	fn a_parked_map_can_become_a_workspace_root() {
+		use super::{RootReuse, extract_reusing};
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+		dom.insert(workspace, InstanceBuilder::new("Folder").with_name("Stage"));
+		let storage = dom.insert(root, InstanceBuilder::new("ReplicatedStorage"));
+		let map = dom.insert(storage, InstanceBuilder::new("Model").with_name("Map"));
+		dom.insert(map, InstanceBuilder::new("Part").with_name("Floor"));
+		let mut document = super::super::load::Document::new(dom);
+		let playback: super::super::playback::Playback = serde_json::from_value(serde_json::json!({"actions": [
+			{"at": 0.5, "target": "ReplicatedStorage.Map", "parent": "Workspace"},
+			{"at": 1.0, "target": "ReplicatedStorage.Map", "parent": "Workspace.Stage"},
+			{"at": 1.5, "target": "ReplicatedStorage.Map", "parent": ""}
+		]})).unwrap();
+		let mut reuse = RootReuse::new(&document, &playback.resolve_at(&document, 2.0).unwrap().touched());
+		for (time, path) in [(0.0, None), (0.6, Some("Workspace.Map.Floor")), (1.1, Some("Workspace.Stage.Map.Floor")), (1.6, None), (0.6, Some("Workspace.Map.Floor"))] {
+			let undo = playback.resolve_at(&document, time).unwrap().apply_state(&mut document).unwrap();
+			for scene in [super::extract(&document), extract_reusing(&document, &mut reuse, &undo)] {
+				assert_eq!(scene.parts.iter().map(|part| part.path.as_str()).collect::<Vec<_>>(), path.into_iter().collect::<Vec<_>>());
+			}
+			undo.restore(&mut document);
+			assert!(super::extract(&document).parts.is_empty());
+		}
+		document.select("Workspace.Stage").unwrap();
+		let undo = playback.resolve_at(&document, 0.6).unwrap().apply_state(&mut document).unwrap();
+		assert!(super::extract(&document).parts.is_empty());
+		undo.restore(&mut document);
+	}
+
+	#[test]
+	fn a_detached_grandchild_can_join_workspace_beside_terrain_and_camera() {
+		let mut dom = rbx_dom_weak::WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+		dom.insert(workspace, InstanceBuilder::new("Terrain"));
+		dom.insert(workspace, InstanceBuilder::new("Camera"));
+		let stage = dom.insert(workspace, InstanceBuilder::new("Folder").with_name("Stage"));
+		let model = dom.insert(stage, InstanceBuilder::new("Model").with_name("Lift"));
+		dom.insert(model, InstanceBuilder::new("Part").with_name("Floor"));
+		let rider = dom.insert(workspace, InstanceBuilder::new("Part").with_name("Rider"));
+		let mut document = super::super::load::Document::new(dom).copy();
+		let playback: super::super::playback::Playback = serde_json::from_value(serde_json::json!({"actions": [
+			{"at": 0.5, "target": "Workspace.Stage.Lift", "parent": ""},
+			{"at": 1.0, "target": "Workspace.Stage.Lift", "parent": "Workspace"},
+			{"at": 1.0, "target": "Workspace.Rider", "parent": "Workspace.Stage.Lift"}
+		]})).unwrap();
+		let undo = playback.resolve_at(&document, 0.6).unwrap().apply_state(&mut document).unwrap();
+		assert_eq!(document.held_roots(), [stage, rider]);
+		assert_eq!(super::extract(&document).parts.len(), 1);
+		undo.restore(&mut document);
+		let undo = playback.resolve_at(&document, 1.1).unwrap().apply_state(&mut document).unwrap();
+		assert_eq!(document.held_roots(), [stage, model]);
+		assert_eq!(super::extract(&document).parts.len(), 2);
+		undo.restore(&mut document);
+		assert_eq!(document.held_roots(), [stage, rider]);
+		// If the same model was registered after loading, it already has a walk.
+		document.roots.push(model);
+		let undo = playback.resolve_at(&document, 1.1).unwrap().apply_state(&mut document).unwrap();
+		assert_eq!(document.held_roots(), [stage, model]);
+		undo.restore(&mut document);
+	}
+
+	#[test]
 	fn a_late_material_service_displaces_cached_loose_variants() {
 		use crate::scene::typed_delta::TypedDeltaFrame;
 		let variant = InstanceBuilder::new("MaterialVariant").with_name("Loose").with_property("BaseMaterial", rbx_dom_weak::types::Enum::from_u32(256));

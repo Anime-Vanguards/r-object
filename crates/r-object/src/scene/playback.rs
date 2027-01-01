@@ -479,10 +479,15 @@ fn keep_emitter_seeds(file: &Document, parents: &std::collections::HashMap<Ref, 
 fn stands_in_world(document: &Document, referent: Ref, parent_of: impl Fn(Ref) -> Ref) -> bool {
 	let mut current = referent;
 	for _ in 0..4096 {
-		if document.roots.contains(&current) && document.root_stands(current, &parent_of) {
+		let registered = document.roots.contains(&current);
+		if registered && document.root_stands(current, &parent_of) {
 			return true;
 		}
-		current = parent_of(current);
+		let parent = parent_of(current);
+		if !registered && document.arriving_root(current, parent) {
+			return true;
+		}
+		current = parent;
 		// (nil, or a GUI above: nothing in the world)
 		let Some(holder) = document.dom.get_by_ref(current) else {
 			return false;
@@ -7506,6 +7511,21 @@ mod switch_tests {
 	use super::*;
 	use rbx_dom_weak::{InstanceBuilder, WeakDom};
 	use serde_json::json;
+
+	#[test]
+	fn an_emitter_enters_with_its_parked_model() {
+		let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+		let root = dom.root_ref();
+		let workspace = dom.insert(root, InstanceBuilder::new("Workspace"));
+		let storage = dom.insert(root, InstanceBuilder::new("ReplicatedStorage"));
+		let model = dom.insert(storage, InstanceBuilder::new("Model"));
+		let part = dom.insert(model, InstanceBuilder::new("Part"));
+		let emitter = dom.insert(part, InstanceBuilder::new("ParticleEmitter"));
+		let document = Document::new(dom);
+		let moves = [(model, vec![(0.5, workspace), (1.0, storage)])];
+		let spans = world_spans(&document, &moves, 0.0, std::iter::once(emitter));
+		assert_eq!(spans, vec![(emitter, vec![(0.0, false), (0.5, true), (1.0, false)])]);
+	}
 
 	fn one_at_a_time(actions: &[Action], document: &Document, grid: &[f32]) -> Result<StateEvents> {
 		let paths = Paths::new(document);
