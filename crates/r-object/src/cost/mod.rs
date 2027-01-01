@@ -3048,15 +3048,16 @@ fn facing(billboard: &crate::scene::guis::BillboardGui, reach: Option<BillboardR
 fn sky(camera: &Camera, aspect: f32, sun: Vec3, moon: Vec3, (sun_size, moon_size): (f32, f32)) -> Count {
 	// (an orthographic view's near plane is as far off as its eye: here the eye is where the camera stands)
 	let culler = Culler::new(&Camera { eye: Vec3::ZERO, world: glam::Affine3A { translation: glam::Vec3A::ZERO, ..camera.world }, near: camera.near - camera.pull, pull: 0.0, ..*camera }, aspect);
-	let mut count = Count::default();
+	let mut faces = 0;
 	const DISTANCE: f32 = 1000.0;
 	for axis in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_X, Vec3::NEG_Y, Vec3::NEG_Z] {
 		let center = axis * DISTANCE;
 		let half = (Vec3::ONE - axis.abs()) * DISTANCE;
 		if culler.in_frustum((center - half - axis.abs(), center + half + axis.abs())) {
-			count.add(1, 9);
+			faces += 1;
 		}
 	}
+	let mut bodies = 0;
 	for (direction, size) in [(sun, sun_size), (moon, moon_size)] {
 		if size <= 0.0 {
 			continue;
@@ -3064,10 +3065,12 @@ fn sky(camera: &Camera, aspect: f32, sun: Vec3, moon: Vec3, (sun_size, moon_size
 		let point = direction.normalize_or_zero() * DISTANCE;
 		let half = (size.to_radians() * 0.5).tan() * DISTANCE;
 		if culler.in_frustum((point - Vec3::splat(half), point + Vec3::splat(half))) {
-			count.add(1, 2);
+			bodies += 1;
 		}
 	}
-	count
+	// Studio 0.751 reports whole triangles for the pass: 9, 18, 28, 37, 46 for one to five
+	// faces, 10, 29, 38, 48 with a body over one, three, four or five faces.
+	Count { draws: faces + bodies, triangles: (28 * faces + 4 * bodies) / 3 }
 }
 
 impl Analysis {
@@ -5940,6 +5943,14 @@ mod tests {
 			let camera = crate::render::camera::CameraSpec::LookAt { eye: eye.to_array(), target: target.to_array(), fov: 70.0 }.place(None, 1920, 1080);
 			let bounds = specks.way().bounds(&Affine3A { translation: at.into(), ..lean(leans) }, specks.size);
 			assert_eq!(Culler::new(&camera, 1920.0 / 1080.0).in_frustum(bounds), counted, "at {at} from {eye} looking {way}");
+		}
+	}
+
+	#[test]
+	fn sky_triangles_are_counted_across_the_pass() {
+		for (fov, sun, draws, triangles) in [(20.0, 0.0, 1, 9), (20.0, 21.0, 2, 10), (70.0, 0.0, 3, 28), (70.0, 21.0, 4, 29)] {
+			let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0; 3], target: [0.0, 0.0, -1.0], fov }.place(None, 1920, 1080);
+			assert_eq!(sky(&camera, 16.0 / 9.0, Vec3::NEG_Z, Vec3::Z, (sun, 0.0)), Count { draws, triangles }, "fov {fov}, sun {sun}");
 		}
 	}
 
