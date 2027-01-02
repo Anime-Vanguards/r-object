@@ -969,6 +969,44 @@
 		}
 	}
 
+	/// A live view at a graphics quality, which uploads the draws that changed since its last frame alone, shows what one drawn from
+	/// nothing does, as parts move, change places in the order, fade, grow, come and go, the levels of detail change with the camera and
+	/// nothing changes at all.
+	#[test]
+	fn what_a_live_view_uploads_shows_as_one_drawn_anew() {
+		use super::super::{CameraSpec, ClipKept, ViewRequest};
+
+		let state = FixtureState::new("kept-view-uploads");
+		let (renderer, mut scene) = crowd(&state);
+		let kept = ClipKept::live();
+		let mut shown = std::collections::HashSet::new();
+		let told_by = |kept: &ClipKept| kept.indirect.inner.lock().followed;
+		let mut still = 0;
+		for frame in 0..40usize {
+			if frame < 34 {
+				stir(&mut scene, frame);
+			}
+			if frame == 35 {
+				still = told_by(&kept);
+			}
+			// (still at times, as a player's camera is, and never moved in a frame that lays everything out anew: [`stir`])
+			let along = frame.min(34).div_ceil(3) as f32 * 40.0;
+			let camera = CameraSpec::LookAt { eye: [along, 60.0, 80.0 - along], target: [along * 0.5, 0.0, -400.0], fov: 60.0 };
+			let view = ViewRequest { camera, width: 960, height: 540, quality: Some(if frame < 20 { 10 } else { 4 }), ..Default::default() };
+			let (live, _) = renderer.render_kept(&scene, std::slice::from_ref(&view), &kept).unwrap();
+			let (anew, _) = renderer.render_kept(&scene, std::slice::from_ref(&view), &ClipKept::new()).unwrap();
+			// (a live view's light grid may lie elsewhere than a new one, which is worth up to 5 levels in a few pixels)
+			let other = live[0].rgba.iter().zip(&anew[0].rgba).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+			assert_eq!(other, 0, "frame {frame}: channels that differ");
+			shown.insert(live[0].rgba.clone());
+		}
+		assert!(shown.len() > 30, "{} pictures of 40", shown.len());
+		// (all but those laid out anew)
+		let told = told_by(&kept);
+		assert!(told > 25, "{told} frames of 40 were told what changed");
+		assert_eq!(told - still, 5, "each of the last ones, in which nothing did");
+	}
+
 	/// Multi-frame live GPU parity: `ClipKept::live()` (`LiveGpuCache` + `GpuScene` + fast effect
 	/// bindings + conservative particle frustum filter) must match fresh `ClipKept::new()` pixel-for-pixel
 	/// (0 differing bytes) across transform-only motion, material/transparency swaps, highlight changes,
