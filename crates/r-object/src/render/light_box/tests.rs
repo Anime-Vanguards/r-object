@@ -121,7 +121,10 @@
 		assert_eq!(live(-300.0, 1, 0.0), 0.0, "the same state is not looked at again");
 		assert_eq!(live(-300.0, 2, 0.0), live(-300.0, 2, 0.0));
 		assert_ne!(live(-300.0, 2, 0.0), 0.0, "its next state is");
-		assert_eq!(live(-300.0, 2, -300.0), live(-300.0, 3, -300.0), "so is another camera's");
+		// (past the block, where its box is another one)
+		let past = live(-300.0, 2, -600.0);
+		assert_ne!(past, live(-300.0, 2, 0.0), "so is another camera's");
+		assert_eq!([past, live(-300.0, 3, -600.0)], [-640.0; 2]);
 	}
 
 	/// Two roofed floors 2,304 studs apart, each seen from under its roof: both dark, as a Roblox client draws them, drawn in
