@@ -371,6 +371,7 @@ pub const DESKTOP_CARD: Card = Card {
 	neon_ms: 0.0091,
 	glass_ms: 0.0058,
 	cut_ms: 0.0291,
+	cut_excess_ms: 0.278_152 / 22.544_384,
 	particle_ms: 0.0095,
 	quad_ms: 0.0246,
 	pass_only_ms: 0.0175,
@@ -438,6 +439,8 @@ pub struct Card {
 	pub neon_ms: f64,
 	pub glass_ms: f64,
 	pub cut_ms: f64,
+	/// A million cutout fragments beyond the shaded layers, counted before texture alpha.
+	pub cut_excess_ms: f64,
 	/// A million fragments of particles, a thousand particles, and a million fragments of beams and trails.
 	pub particle_ms: f64,
 	pub quad_ms: f64,
@@ -515,6 +518,7 @@ impl Card {
 			+ card.neon * self.neon_ms
 			+ card.glass * self.glass_ms
 			+ card.cut * self.cut_ms
+			+ (card.cut_raw - card.cut).max(0.0) * self.cut_excess_ms
 			+ card.particles * self.particle_ms
 			+ card.ribbons * self.ribbon_ms
 			+ (card.field - card.field_half) * self.field_ms
@@ -1000,6 +1004,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuNeon", value: Some(DESKTOP_CARD.neon_ms), unit: "GPU ms per million fragments of see-through Neon", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuGlass", value: Some(DESKTOP_CARD.glass_ms), unit: "GPU ms per million fragments of see-through Glass", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuCut", value: Some(DESKTOP_CARD.cut_ms), unit: "GPU ms per million fragments of parts that a SurfaceAppearance's alpha cuts out, no more than ten a pixel", basis: Basis::Fitted, source: "the same counter over 16 views of a map with 270 trees" },
+		Price { key: "gpuCutExcess", value: Some(DESKTOP_CARD.cut_excess_ms), unit: "GPU ms per million cutout fragments beyond ten per pixel", basis: Basis::Measured, source: "client 0.751 at full clock, 10 to 96 aligned 512 by 512 layers across two sparse and two dense mask sessions plus 10 to 32 check" },
 		Price { key: "gpuParticle", value: Some(DESKTOP_CARD.particle_ms), unit: "GPU ms per million fragments of particles", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuQuad", value: Some(DESKTOP_CARD.quad_ms), unit: "GPU ms per thousand particles drawn, whatever their size", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuPassOnly", value: Some(DESKTOP_CARD.pass_only_ms), unit: "GPU ms per thousand particles in the shared pass alone", basis: Basis::Measured, source: "Stats.RenderGPUFrameTime in client 0.751 at quality 21, 4096 particles behind a wall at 720p and 1080p" },
@@ -1298,6 +1303,23 @@ mod tests {
 	}
 
 	#[test]
+	fn cutouts_beyond_ten_layers_still_cost_time() {
+		use crate::cost::attribute::{CardWork, Work};
+		let area = 512.0 * 512.0;
+		let ms = |layers: f64, raw: f64| {
+			let card = CardWork { cut: layers.min(10.0) * area, cut_raw: raw * area, ..Default::default() };
+			DESKTOP_CARD.ms(&Work { card, ..Default::default() })
+		};
+		assert_eq!(ms(0.0, 0.0), 0.0);
+		let ten = ms(10.0, 10.0);
+		assert!((ten - 2.621_44 * DESKTOP_CARD.cut_ms).abs() < 1e-12);
+		assert_eq!(ms(10.0, 0.0), ten);
+		// Median of four paired differences on the same mesh at full clock in client 0.751.
+		assert!((ms(96.0, 96.0) - ten - 0.278_152).abs() < 1e-12);
+		assert!((ms(32.0, 32.0) - ten - 0.278_152 * 22.0 / 86.0).abs() < 1e-12);
+	}
+
+	#[test]
 	fn particles_behind_a_wall_still_cost_the_card_time() {
 		use crate::cost::attribute::{CardWork, Work};
 		let work = Work { card: CardWork { pass_only: 4096.0, ..Default::default() }, ..Default::default() };
@@ -1365,6 +1387,7 @@ mod tests {
 				lamps,
 				clear: million(clear),
 				cut: million(cut),
+				cut_raw: million(cut),
 				particles: million(particles),
 				quads: quads * 1e3,
 				ribbons: million(ribbons),

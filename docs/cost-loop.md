@@ -443,7 +443,7 @@ Every unit of work in each view is billed back to the instance responsible (`att
 | Blended pixels | Transparent part/decal fragments in front of opaque depth (GPU-counted), plus rasterized particle, beam, and trail fragments | The part or effect |
 | Local light pixels | Opaque pixels inside a light's range and cone (`lightPixels`) | The light (surfaces report `litPixels` for reference without double-billing) |
 | Shadow triangles | When sun shadows are active, full-detail triangles of casters as far as the quality level's shadows reach (587.5 studs at 21) | The caster |
-| A desktop card's own counts | What one graphics card is charged for beside those (`work.card`): one solid pass (`solidPasses`) and the count of active clear, cutout, particle, ribbon and light passes (`shadingPasses`), copies and vertices of meshes, see-through fragments by kind, leaves up to ten layers a pixel, particles, lights in view, the window under a blur, and once a frame anything that moves | The part, effect, light or post effect; setup, shadow maps drawn again and what moves to `(shared passes)` |
+| A desktop card's own counts | What one graphics card is charged for beside those (`work.card`): one solid pass (`solidPasses`) and the count of active clear, cutout, particle, ribbon and light passes (`shadingPasses`), copies and vertices of meshes, see-through fragments by kind, cutouts at two rates by layer count, particles, lights in view, the window under a blur, and once a frame anything that moves | The part, effect, light or post effect; setup, shadow maps drawn again and what moves to `(shared passes)` |
 | Environment & post FX | Sky pixels and full-screen effects (`Sky`, `Clouds`, `Atmosphere`, post effects) | The instance under `Lighting`, `Terrain` or the current camera (or `(shared passes)` if lent via `--lighting-from`) |
 | Legacy effects | Particle draws and fill from `Fire`, `Smoke`, `Sparkles`, and `Explosion` | The effect instance |
 
@@ -500,7 +500,9 @@ scroll bars, strokes round frames, UIShadows and any layer whose size is unknown
 they draw; the fragments in `blended` by kind, `clear` (see-through parts and pictures on parts), `neon`, `glass`, `cut` (parts that a SurfaceAppearance's alpha
 cuts out, as leaves, no more than ten layers a pixel), `particles` and `ribbons`; `quads` (particles drawn, whatever their size); `lit` (the lights over `clear`);
 `lamps` (lights whose reach is in the view), `field`, `nearField` and `rays` (the window's pixels under a DepthOfFieldEffect with a FarIntensity, under one with a NearIntensity and under a SunRaysEffect).
-Each pixel counts cutouts separately. The ten-layer limit applies to cutouts alone. Only the remaining
+Each pixel counts cutouts separately. The first ten layers cost `gpuCut` per million fragments.
+`cutRaw` includes every cutout layer in front of opaque depth, before testing texture alpha.
+The excess over `cut` costs `gpuCutExcess` per million fragments. Only non-cutout
 layers count toward the light work. Each part gets a share of its group's total in proportion to its fragments.
 For see-through parts the depth of the solid surface behind them stands in for their own.
 If one plain plastic block accounts for all the clear fragments, its front face gives
