@@ -2026,7 +2026,7 @@ impl GuiWorlds {
 }
 
 /// What a frame's camera may show, wider than any view of it: its eye, the way it looks and the half angle of a cone round
-/// that holding the whole view at any window shape up to 3:1, and a margin. A GUI wholly outside it draws nothing.
+/// that holding the whole view at any window shape up to 3:1, and a margin.
 #[derive(Clone, Copy, Debug)]
 #[doc(hidden)]
 pub struct ViewCone {
@@ -2061,20 +2061,26 @@ impl ViewCone {
 		angle <= self.cos.acos()
 	}
 
-	/// Whether `gui` may show in this frame: a SurfaceGui by its face, a BillboardGui by its adornee and a box as large as it
-	/// may be drawn; anything else (a ScreenGui) always.
+	/// Whether a sphere at `center` of `radius` reaches before the camera (one that is no number: it may).
+	fn faces(&self, center: Vec3, radius: f32) -> bool {
+		let depth = (center - self.eye).dot(self.forward) + radius;
+		depth > 0.0 || depth.is_nan()
+	}
+
+	/// Whether `gui` may show in this frame: a SurfaceGui that clips what it holds by its face, one that does not and a BillboardGui
+	/// by being before the camera at all; anything else (a ScreenGui) always. (How far what reaches past a face goes, and how large
+	/// a billboard is drawn and how far from its adornee, goes by pixels and by what they hold: no cone holds it.)
 	pub(crate) fn shows(&self, gui: &Gui) -> bool {
 		match &gui.kind {
 			GuiKind::Surface(surface) => {
 				let center = surface.point(0.5, 0.5);
-				self.sees(center, surface.point(0.0, 0.0).distance(center) + 1.0)
+				let radius = surface.point(0.0, 0.0).distance(center) + 1.0;
+				if gui.clips { self.sees(center, radius) } else { self.faces(center, radius) }
 			}
 			GuiKind::Billboard(billboard) => {
 				let adornee: f32 = billboard.half_axes.iter().map(|axis| axis.length()).sum();
-				let [x_studs, _, y_studs, _] = billboard.size;
-				// (pixel sizes and offsets grow as the camera nears: the cone's margin and the near side, where it shows anyway)
-				let radius = adornee + (x_studs.abs() + y_studs.abs()) + billboard.camera_offset.length() + billboard.extents_offset.length() * adornee.max(1.0) + billboard.world_offset.length() + 8.0;
-				self.sees(billboard.anchor, radius)
+				// (drawn facing the camera, as deep as its anchor where the offsets put it)
+				self.faces(billboard.anchor, billboard.camera_offset.length() + billboard.extents_offset.length() * adornee + billboard.world_offset.length() + 1.0)
 			}
 			_ => true,
 		}
