@@ -367,6 +367,11 @@ pub const DESKTOP_CARD: Card = Card {
 	light_ms: 0.021,
 	pane_light_ms: 0.007,
 	lamp_ms: 0.00048,
+	// Studio 0.751.0.7511587, 22 full-clock sessions. Joint least squares on 12 paired
+	// contrasts varying light spacing, overlap, visibility and shadow coverage at fixed lamp count.
+	cluster_cell_ms: 0.000_026_209_605_499_639_23,
+	cluster_extra_ms: 0.000_029_809_374_752_594_053,
+	shadow_excess_ms: 0.005_986_370_141_147_598,
 	clear_ms: 0.029,
 	neon_ms: 0.0091,
 	glass_ms: 0.0058,
@@ -434,6 +439,11 @@ pub struct Card {
 	pub light_ms: f64,
 	pub pane_light_ms: f64,
 	pub lamp_ms: f64,
+	/// An eight-stud cell with over eight lights and each entry beyond eight.
+	pub cluster_cell_ms: f64,
+	pub cluster_extra_ms: f64,
+	/// A million shadowed light hits beyond the first per opaque pixel.
+	pub shadow_excess_ms: f64,
 	/// A million fragments of see-through parts and pictures, however transparent; of Neon and Glass; of leaves ([`super::attribute::CardWork::cut`]).
 	pub clear_ms: f64,
 	pub neon_ms: f64,
@@ -514,6 +524,7 @@ impl Card {
 			+ card.vertices * self.vertex_ms
 			+ (work.light_pixels + card.lit - card.pane_lit) * self.light_ms
 			+ card.pane_lit * self.pane_light_ms
+			+ card.shadow_excess_hits * self.shadow_excess_ms
 			+ card.clear * self.clear_ms
 			+ card.neon * self.neon_ms
 			+ card.glass * self.glass_ms
@@ -540,6 +551,8 @@ impl Card {
 			+ (card.copies * self.copy_ms + work.groups * self.group_ms + card.quads * self.quad_ms + card.pass_only * self.pass_only_ms) / 1e3
 			+ work.frames * self.frame_ms
 			+ card.lamps * self.lamp_ms
+			+ card.cluster_overflow_cells * self.cluster_cell_ms
+			+ card.cluster_overflow_excess * self.cluster_extra_ms
 			+ card.lamp_maps * self.lamp_map_ms
 			+ card.lamp_copies * self.lamp_copy_ms
 			+ card.sun_maps * self.sun_map_ms
@@ -903,6 +916,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 	let hud_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over 19 grids of 1 to 2,000 of a kind and 59 stacks of six or twelve copies of a game's screens: 4.9 % and 4.5 % off at the median";
 	let remake_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over grids of 200 to 1,000 of a kind, one frame beside them moved every frame";
 	let whole_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over 21 such grids and 59 stacks of six or twelve copies of a game's screens: 2.8 % and 5.4 % off at the median";
+	let gpu_overlap = "Studio 0.751.0.7511587 at full clock, 12 paired light overlap and shadow contrasts across 22 sessions";
 	let gpu_source = "Stats.RenderGPUFrameTime in client 0.751 on one fast desktop card at full clock, quality 21, with so many of its kind put in and out of a view of nothing; other cards are faster or slower";
 	let gpu_views = "the same counter over 80 views of five maps, each kind of thing hidden in turn";
 	let gpu_surfaces = "Stats.RenderGPUFrameTime in client 0.751 at quality 21, empty views, solid walls and single and mixed layers at multiple window sizes";
@@ -1000,6 +1014,9 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuPaneLight", value: Some(DESKTOP_CARD.pane_light_ms), unit: "GPU ms per million lit fragments on the face of one clear pane", basis: Basis::Fitted, source: "Stats.RenderGPUFrameTime in client 0.751 at quality 21, adding up to eight point lights to a plain see-through block against the sky at two window sizes" },
 		Price { key: "gpuGroup", value: Some(DESKTOP_CARD.group_ms), unit: "GPU ms per thousand groups in the view, the parts of one batch in one cell of the world, seen or hidden", basis: Basis::Fitted, source: gpu_views },
 		Price { key: "gpuLamp", value: Some(DESKTOP_CARD.lamp_ms), unit: "GPU ms per local light whose reach is in the view", basis: Basis::Fitted, source: gpu_views },
+		Price { key: "gpuClusterCell", value: Some(DESKTOP_CARD.cluster_cell_ms), unit: "GPU ms per eight-stud cell with more than eight lights", basis: Basis::Fitted, source: gpu_overlap },
+		Price { key: "gpuClusterExtra", value: Some(DESKTOP_CARD.cluster_extra_ms), unit: "GPU ms per light beyond eight in a cell", basis: Basis::Fitted, source: gpu_overlap },
+		Price { key: "gpuShadowExcess", value: Some(DESKTOP_CARD.shadow_excess_ms), unit: "GPU ms per million shadowed light hits beyond one per opaque pixel", basis: Basis::Fitted, source: gpu_overlap },
 		Price { key: "gpuClear", value: Some(DESKTOP_CARD.clear_ms), unit: "GPU ms per million fragments of see-through parts and of pictures on parts", basis: Basis::Measured, source: gpu_surfaces },
 		Price { key: "gpuNeon", value: Some(DESKTOP_CARD.neon_ms), unit: "GPU ms per million fragments of see-through Neon", basis: Basis::Measured, source: gpu_source },
 		Price { key: "gpuGlass", value: Some(DESKTOP_CARD.glass_ms), unit: "GPU ms per million fragments of see-through Glass", basis: Basis::Measured, source: gpu_source },
@@ -1300,6 +1317,18 @@ mod tests {
 		assert!((batched / 8.3 - 1.0).abs() < 0.05);
 		work.screen_draws.draws = 16.0;
 		assert!((card.ms(&work) - batched - 15.0 * card.interface_draw_ms / 1e3).abs() < 1e-12);
+	}
+
+	#[test]
+	fn light_overlap_adds_to_the_existing_setup() {
+		use crate::cost::attribute::{CardWork, Work};
+		let us = |card| DESKTOP_CARD.ms(&Work { card, ..Default::default() }) * 1e3;
+		let setup = CardWork { lamps: 32.0, ..Default::default() };
+		assert!((us(setup) - 15.36).abs() < 1e-10);
+		let full = CardWork { cluster_overflow_cells: 27.0, cluster_overflow_excess: 648.0, ..setup };
+		assert!((us(full) - us(setup) - 19.664).abs() < 0.4);
+		let shadow = CardWork { shadow_excess_hits: 325_312.0, ..setup };
+		assert!((us(shadow) - us(setup) - 2.048).abs() < 0.11);
 	}
 
 	#[test]

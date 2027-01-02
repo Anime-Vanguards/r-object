@@ -318,7 +318,7 @@ impl Work {
 		if profile.card.is_none() || quality.per_pixel_lights {
 			return self.priced(units, profile);
 		}
-		let card = CardWork { lit: 0.0, pane_lit: 0.0, ..self.card };
+		let card = CardWork { lit: 0.0, pane_lit: 0.0, cluster_overflow_cells: 0.0, cluster_overflow_excess: 0.0, shadow_excess_hits: 0.0, ..self.card };
 		let billable = Work { light_pixels: 0.0, card, ..self };
 		Work { light_pixels: self.light_pixels, card: self.card, ..billable.priced(units, profile) }
 	}
@@ -527,6 +527,15 @@ pub struct CardWork {
 	/// The lights whose reach is in the view, whatever they light.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub lamps: f64,
+	/// Camera-space cells reached by more than eight lights.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub cluster_overflow_cells: f64,
+	/// Entries beyond eight across those cells.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub cluster_overflow_excess: f64,
+	/// Shadow-casting light evaluations beyond the first per opaque pixel.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub shadow_excess_hits: f64,
 	/// The window's pixels under a DepthOfFieldEffect with a FarIntensity, under one with a NearIntensity (wherever its focus lies: client 0.751 takes as long
 	/// for one that has nothing near to blur), and under a SunRaysEffect.
 	#[serde(skip_serializing_if = "is_zero")]
@@ -637,6 +646,9 @@ impl CardWork {
 			lit: of(self.lit, other.lit),
 			pane_lit: of(self.pane_lit, other.pane_lit),
 			lamps: of(self.lamps, other.lamps),
+			cluster_overflow_cells: of(self.cluster_overflow_cells, other.cluster_overflow_cells),
+			cluster_overflow_excess: of(self.cluster_overflow_excess, other.cluster_overflow_excess),
+			shadow_excess_hits: of(self.shadow_excess_hits, other.shadow_excess_hits),
 			field: of(self.field, other.field),
 			near_field: of(self.near_field, other.near_field),
 			field_half: of(self.field_half, other.field_half),
@@ -780,6 +792,9 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 			shading_passes,
 			cut_pixels: pixels.cut_pixels as f64 * scale,
 			cut_over_limit: pixels.cut_over_limit as f64 * scale,
+			cluster_overflow_cells: pixels.cluster_overflow_cells as f64,
+			cluster_overflow_excess: pixels.cluster_overflow_excess as f64,
+			shadow_excess_hits: pixels.shadow_excess_hits as f64 * scale,
 			..Default::default()
 		});
 	}
@@ -1663,6 +1678,25 @@ mod tests {
 			(field.card.copies, field.card.vertices)
 		});
 		assert_eq!(counts, [(2.0, 48.0), (2.0, 48.0), (4.0, 96.0)]);
+	}
+
+	#[test]
+	fn only_shadow_hits_scale_with_the_pixel_sample() {
+		let mut pixels = ViewPixels { width: 960, height: 540, ..Default::default() };
+		pixels.part_pixels.insert(0, 100);
+		pixels.cluster_overflow_cells = 3;
+		pixels.cluster_overflow_excess = 7;
+		pixels.shadow_excess_hits = 20;
+		let part = InstanceBuilder::new("Part").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(Vec3::NEG_Z * 20.0)));
+		let work = attributed_counts(InstanceBuilder::new("Workspace").with_child(part), InstanceBuilder::new("Lighting"), Some(&pixels));
+		let shared = work.by_instance[&Ref::none()].card;
+		assert_eq!((shared.cluster_overflow_cells, shared.cluster_overflow_excess, shared.shadow_excess_hits), (3.0, 7.0, 80.0));
+		let profile = prices::Profile::for_preset(&Preset::named("desktop").unwrap());
+		let card = CardWork { cluster_overflow_cells: 3.0, cluster_overflow_excess: 7.0, shadow_excess_hits: 80.0, ..Default::default() };
+		let raw = Work { card, ..Default::default() };
+		let low = raw.priced_in_view(0.0, &profile, &Quality::of_scale(15, None, false));
+		assert_eq!((low.gpu_ms, low.card), (Some(0.0), card));
+		assert!(raw.priced_in_view(0.0, &profile, &Quality::of_scale(16, None, false)).gpu_ms.unwrap() > 0.0);
 	}
 
 	#[test]

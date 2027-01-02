@@ -48,6 +48,11 @@ pub struct ViewPixels {
 	pub cut_over_limit: u64,
 	/// The lights (indices in `Scene::lights`) in the view that need direct lighting setup.
 	pub lamps: Vec<usize>,
+	/// Camera-space cells with more than eight lights reaching receivers, and their entries beyond eight.
+	pub cluster_overflow_cells: u64,
+	pub cluster_overflow_excess: u64,
+	/// Shadow-casting light evaluations beyond the first on each opaque pixel.
+	pub shadow_excess_hits: u64,
 	/// Per item (index in `Analysis::items`) of an emitter, beam or trail: its blended fragments.
 	pub effect_blended: HashMap<usize, u64>,
 	/// Effect fragments behind opaque depth, including fully hidden triangles.
@@ -93,6 +98,7 @@ fn blended_weight(part: &Part) -> f64 {
 /// A light's volume: where it shades.
 struct LightVolume {
 	index: usize,
+	shadows: bool,
 	position: Vec3,
 	range: f32,
 	/// A spot or surface light's direction and cos(Angle / 2) (None: all round).
@@ -120,7 +126,7 @@ fn light_volumes(scene: &Scene) -> Vec<LightVolume> {
 			};
 			// a surface light's face reaches its half extent past its centre
 			let range = light.range + if light.kind == LightKind::Surface { light.part_size.length() * 0.5 } else { 0.0 };
-			LightVolume { index, position, range, cone }
+			LightVolume { index, position, range, cone, shadows: light.shadows }
 		})
 		.collect()
 }
@@ -381,14 +387,46 @@ impl Rays {
 		self.eye + self.right * (self.across[x] * distance) + self.up * (rise * distance) + self.look * distance
 	}
 
+	/// Count the cells touched by each receiver-reaching sphere, including tangencies.
+	/// Eight-stud cells are centered on the sight line, with a depth boundary at the eye.
+	fn cluster_overflow(&self, lamps: &[(Vec3, f32)]) -> (u64, u64) {
+		if lamps.len() <= 8 {
+			return (0, 0);
+		}
+		let mut cells = HashMap::new();
+		let (mut full, mut excess) = (0, 0);
+		for &(position, range) in lamps {
+			let to = position - self.eye;
+			let center = Vec3::new(to.dot(self.right), to.dot(self.up), to.dot(self.look)) / 8.0 + Vec3::new(0.5, 0.5, 0.0);
+			let radius = range / 8.0;
+			let lo = ((center - radius).ceil() - 1.0).as_ivec3();
+			let hi = (center + radius).floor().as_ivec3();
+			for z in lo.z..=hi.z {
+				for y in lo.y..=hi.y {
+					for x in lo.x..=hi.x {
+						let corner = Vec3::new(x as f32, y as f32, z as f32);
+						if center.distance_squared(center.clamp(corner, corner + 1.0)) > radius * radius {
+							continue;
+						}
+						let count = cells.entry((x, y, z)).or_insert(0usize);
+						*count += 1;
+						full += u64::from(*count == 9);
+						excess += u64::from(*count > 8);
+					}
+				}
+			}
+		}
+		(full, excess)
+	}
+
 	/// For each pixel of a row that an opaque part is at (`shown` not 0), how many of the lights hold it, and for each
 	/// light the pixels it holds.
-	fn lights(&self, rise: f32, depth: &[f32], shown: &[u32], lights: &[(usize, &LightVolume)], reached: &mut [u32], held: &mut [u64]) {
+	fn lights(&self, rise: f32, depth: &[f32], shown: &[u32], lights: &[(usize, &LightVolume)], reached: &mut [u32], out: &mut Opaque) {
 		reached.fill(0);
 		#[cfg(target_arch = "x86_64")]
 		let from = if std::arch::is_x86_feature_detected!("avx2") {
 			// SAFETY: the processor has AVX2
-			unsafe { self.lights_avx2(rise, depth, shown, lights, reached, held) }
+			unsafe { self.lights_avx2(rise, depth, shown, lights, reached, out) }
 		} else {
 			0
 		};
@@ -399,19 +437,22 @@ impl Rays {
 				continue;
 			}
 			let point = self.point(x, rise, depth[x]);
+			let mut shadows = 0u64;
 			for (slot, light) in lights {
 				if light.holds(point) {
 					reached[x] += 1;
-					held[*slot] += 1;
+					out.lights[*slot] += 1;
+					shadows += u64::from(light.shadows);
 				}
 			}
+			out.shadow_excess_hits += shadows.saturating_sub(1);
 		}
 	}
 
 	/// [`Self::lights`] eight pixels at a time, the same operations in the same order: the pixels done.
 	#[cfg(target_arch = "x86_64")]
 	#[target_feature(enable = "avx2")]
-	fn lights_avx2(&self, rise: f32, depth: &[f32], shown: &[u32], lights: &[(usize, &LightVolume)], reached: &mut [u32], held: &mut [u64]) -> usize {
+	fn lights_avx2(&self, rise: f32, depth: &[f32], shown: &[u32], lights: &[(usize, &LightVolume)], reached: &mut [u32], out: &mut Opaque) -> usize {
 		use std::arch::x86_64::*;
 		let whole = depth.len() / 8;
 		let (depths, showns, acrosses, reacheds) = (depth.as_chunks::<8>().0, shown.as_chunks::<8>().0, self.across.as_chunks::<8>().0, reached.as_chunks_mut::<8>().0);
@@ -433,13 +474,14 @@ impl Rays {
 			let y = axis(self.eye.y, self.right.y, self.up.y, self.look.y);
 			let z = axis(self.eye.z, self.right.z, self.up.z, self.look.z);
 			let mut count = _mm256_setzero_si256();
+			let mut shadowed = 0;
 			for (slot, light) in lights {
 				let to = [_mm256_sub_ps(x, _mm256_set1_ps(light.position.x)), _mm256_sub_ps(y, _mm256_set1_ps(light.position.y)), _mm256_sub_ps(z, _mm256_set1_ps(light.position.z))];
 				let dot = |by: [__m256; 3]| _mm256_add_ps(_mm256_add_ps(_mm256_mul_ps(to[0], by[0]), _mm256_mul_ps(to[1], by[1])), _mm256_mul_ps(to[2], by[2]));
 				let distance = dot(to);
 				// (out of range as `holds` has it: a distance that is no number is not greater)
-				let out = _mm256_or_ps(hidden, _mm256_cmp_ps::<_CMP_GT_OQ>(distance, _mm256_set1_ps(light.range * light.range)));
-				if _mm256_movemask_ps(out) == 0xff {
+				let outside = _mm256_or_ps(hidden, _mm256_cmp_ps::<_CMP_GT_OQ>(distance, _mm256_set1_ps(light.range * light.range)));
+				if _mm256_movemask_ps(outside) == 0xff {
 					continue;
 				}
 				let inside = match light.cone {
@@ -450,8 +492,14 @@ impl Rays {
 						_mm256_or_ps(at_it, _mm256_cmp_ps::<_CMP_GE_OQ>(along, _mm256_mul_ps(_mm256_set1_ps(cos), _mm256_sqrt_ps(distance))))
 					}
 				};
-				let holds = _mm256_andnot_ps(out, inside);
-				held[*slot] += u64::from(_mm256_movemask_ps(holds).count_ones());
+				let holds = _mm256_andnot_ps(outside, inside);
+				let mask = _mm256_movemask_ps(holds);
+				out.lights[*slot] += u64::from(mask.count_ones());
+				if light.shadows {
+					// Each lane contributes once per shadow after its first.
+					out.shadow_excess_hits += u64::from((mask & shadowed).count_ones());
+					shadowed |= mask;
+				}
 				count = _mm256_sub_epi32(count, _mm256_castps_si256(holds));
 			}
 			// SAFETY: eight numbers
@@ -468,6 +516,7 @@ struct Opaque {
 	sky: u64,
 	parts: Vec<(u64, u64)>,
 	lights: Vec<u64>,
+	shadow_excess_hits: u64,
 }
 
 /// Counts a view's opaque pixels, telling `row` each row's parts (index + 1, 0: the sky) and light counts.
@@ -500,7 +549,7 @@ fn opaque_pixels(
 		if any == 0 || near.is_empty() {
 			reached.fill(0);
 		} else {
-			rays.lights(rise, depth, shown, &near, reached, &mut out.lights);
+			rays.lights(rise, depth, shown, &near, reached, &mut out);
 		}
 		// runs of one part
 		let mut start = 0;
@@ -575,6 +624,7 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 	debug_assert!(cuts == 0 || cut_layers.is_some());
 	let (mut shaded, mut lit) = (0.0, 0.0);
 	let pane = if lights.is_empty() { None } else { Pane::single(scene, layers, all - cuts, camera.eye) };
+	let mut pane_reached = vec![false; lights.len()];
 	let opaque = opaque_pixels(layers, &lights, &rays, rise_of, pane.is_some(), |y, shown, reached, near| {
 		let from = y * width as usize;
 		for (x, (&total, &reached)) in layers.blended.get(from..).unwrap_or_default().iter().zip(reached).enumerate() {
@@ -590,7 +640,12 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 				let ray = look + right * rays.across[x] + up * rise_of(y);
 				if let Some(distance) = pane.front(ray, camera.near) {
 					let point = camera.eye + ray * distance;
-					out.pane_light += near.iter().filter(|(_, light)| light.holds(point)).count() as f64;
+					for &(slot, light) in near {
+						if light.holds(point) {
+							pane_reached[slot] = true;
+							out.pane_light += 1.0;
+						}
+					}
 					continue;
 				}
 			}
@@ -609,6 +664,21 @@ pub fn view(scene: &Scene, analysis: &Analysis, drawn_items: &[usize], camera: &
 		}
 	});
 	lit += out.pane_light;
+	if scene.environment.global_shadows {
+		out.shadow_excess_hits = opaque.shadow_excess_hits;
+	}
+	if out.lamps.len() > 8 {
+		// Other blended layers use the opaque depth behind them, already counted here.
+		let mut receivers = Vec::new();
+		for ((light, &pixels), pane) in lights.iter().zip(&opaque.lights).zip(pane_reached) {
+			let reached_visible_receiver = pane || pixels > 0;
+			if reached_visible_receiver && light.direct(camera.eye) {
+				// Use the lamp's own range. A surface light's enlarged culling sphere includes the whole part.
+				receivers.push((light.position, scene.lights[light.index].range));
+			}
+		}
+		(out.cluster_overflow_cells, out.cluster_overflow_excess) = rays.cluster_overflow(&receivers);
+	}
 	// (each sum is its pixels' units added one by one)
 	out.sky_units = added(weight::SKY * per_pixel, opaque.sky);
 	for (part, &(pixels, lit)) in opaque.parts.iter().enumerate().filter(|(_, sums)| sums.0 > 0) {
@@ -873,12 +943,15 @@ mod tests {
 			}
 			out.parts[slot].0 += 1;
 			let point = rays.point(index % layers.width as usize, rise_of(index / layers.width as usize), depth);
+			let mut shadows = 0u64;
 			for (light, held) in lights.iter().zip(&mut out.lights) {
 				if light.holds(point) {
 					*held += 1;
+					shadows += u64::from(light.shadows);
 					out.parts[slot].1 += 1;
 				}
 			}
+			out.shadow_excess_hits += shadows.saturating_sub(1);
 		}
 		out
 	}
@@ -921,7 +994,7 @@ mod tests {
 					let away = rays.look * (next() * 60.0) + Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5) * 50.0;
 					let direction = Vec3::new(next() - 0.5, next() - 0.5, next() - 0.5).normalize_or_zero();
 					let range = next() * 40.0;
-					LightVolume { index, position: eye + away, range, cone: (next() < 0.5).then(|| (direction, next() * 1.5 - 0.5)) }
+					LightVolume { index, shadows: index % 2 == 0, position: eye + away, range, cone: (next() < 0.5).then(|| (direction, next() * 1.5 - 0.5)) }
 				})
 				.collect();
 			let mut seen = 0;
@@ -1091,17 +1164,57 @@ mod tests {
 	}
 
 	#[test]
+	fn only_lights_reaching_a_receiver_fill_the_camera_cells() {
+		use crate::scene::build::{ModelBuilder, PartSpec};
+		use rbx_dom_weak::InstanceBuilder;
+		let mut model = ModelBuilder::new("Lights");
+		let part = model.part(&PartSpec { transparency: 0.5, ..Default::default() });
+		for i in 0..9 {
+			model.child(part, InstanceBuilder::new("PointLight").with_property("Range", 2.0f32).with_property("Shadows", i < 3));
+		}
+		let document = model.into_document();
+		let scene = crate::scene::extract::extract(&document);
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(std::env::temp_dir().join("r-object-light-test")) });
+		let analysis = Analysis::new(&scene, &document, &assets, &Default::default());
+		let camera = crate::render::camera::CameraSpec::LookAt { eye: [0.0, 0.0, 12.0], target: [0.0; 3], fov: 60.0 }.place(None, 1, 1);
+		let count = |layers: &Layers| view(&scene, &analysis, &[], &camera, layers, &Quality::of_scale(21, None, false), true, false);
+		let mut layers = Layers { width: 1, height: 1, opaque: vec![1], depth: vec![camera.near / 4.0], blended: vec![0], cut: None, part_blended: vec![0] };
+		let wall = count(&layers);
+		assert_eq!((wall.lamps.len(), wall.cluster_overflow_cells, wall.cluster_overflow_excess, wall.shadow_excess_hits), (9, 0, 0, 0));
+		layers.depth[0] = camera.near / 12.0;
+		let lit = count(&layers);
+		assert_eq!((lit.cluster_overflow_cells, lit.cluster_overflow_excess, lit.shadow_excess_hits), (1, 1, 2));
+		layers.opaque[0] = 0;
+		layers.depth[0] = 0.0;
+		layers.blended[0] = 1;
+		layers.part_blended[0] = 1;
+		let pane = count(&layers);
+		assert_eq!((pane.cluster_overflow_cells, pane.cluster_overflow_excess, pane.shadow_excess_hits), (1, 1, 0));
+	}
+
+	#[test]
+	fn light_cells_move_with_the_camera() {
+		for eye in [Vec3::ZERO, Vec3::new(4.0, 4.0, 0.0)] {
+			let rays = Rays { eye, right: Vec3::X, up: Vec3::Y, look: Vec3::NEG_Z, near: 0.1, across: Vec::new() };
+			let lamps = [(eye + rays.look * 28.0, 8.0); 32];
+			assert_eq!(rays.cluster_overflow(&lamps[..8]), (0, 0));
+			assert_eq!(rays.cluster_overflow(&lamps[..9]), (27, 27));
+			assert_eq!(rays.cluster_overflow(&lamps), (27, 648));
+		}
+	}
+
+	#[test]
 	fn direct_setup_includes_a_sphere_touching_the_voxel_handoff() {
-		let light = LightVolume { index: 0, position: Vec3::new(372.0, 0.0, 496.0), range: 20.0, cone: None };
+		let light = LightVolume { index: 0, shadows: false, position: Vec3::new(372.0, 0.0, 496.0), range: 20.0, cone: None };
 		assert!(light.direct(Vec3::ZERO));
 		assert!(!light.direct(Vec3::NEG_X));
 	}
 
 	#[test]
 	fn lights_hold_what_their_range_and_cone_hold() {
-		let point = LightVolume { index: 0, position: Vec3::ZERO, range: 10.0, cone: None };
+		let point = LightVolume { index: 0, shadows: false, position: Vec3::ZERO, range: 10.0, cone: None };
 		assert!(point.holds(Vec3::new(0.0, 9.0, 0.0)) && !point.holds(Vec3::new(0.0, 11.0, 0.0)));
-		let spot = LightVolume { index: 0, position: Vec3::ZERO, range: 10.0, cone: Some((Vec3::NEG_Y, 45f32.to_radians().cos())) };
+		let spot = LightVolume { index: 0, shadows: false, position: Vec3::ZERO, range: 10.0, cone: Some((Vec3::NEG_Y, 45f32.to_radians().cos())) };
 		assert!(spot.holds(Vec3::new(1.0, -5.0, 0.0)) && !spot.holds(Vec3::new(6.0, -5.0, 0.0)) && !spot.holds(Vec3::new(0.0, 5.0, 0.0)));
 	}
 }
