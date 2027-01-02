@@ -1817,6 +1817,56 @@ pub(crate) use in_test_kit::block;
 		assert_eq!(wedge(12.0, Vec3::new(6.0, -2.0, 6.0), 0.0), None);
 	}
 
+	/// Fillers brought up to date with parts that moved a little, far, out of the grid and back, grew and faded find what ones made anew
+	/// find, in the same order; a part that comes to hold light back or ceases to has them made anew.
+	#[test]
+	fn fillers_brought_up_to_date_find_what_new_ones_do() {
+		let mut rand = random_shares(0x51_7cc1);
+		let mut scene = Scene::default();
+		for _ in 0..900 {
+			let at = Vec3::new((rand() - 0.5) * 900.0, rand() * 40.0, (rand() - 0.5) * 900.0);
+			scene.parts.push(Arc::new(block(at, at + Vec3::new(1.0 + rand() * 30.0, 1.0 + rand() * 8.0, 1.0 + rand() * 30.0))));
+		}
+		// (one that never holds any back, and one too wide for the cells)
+		Arc::make_mut(&mut scene.parts[10]).cast_shadow = false;
+		Arc::make_mut(&mut scene.parts[20]).size = Vec3::new(600.0, 1.0, 600.0);
+		let mut kept = LocalFillers::new(&scene);
+		let found = |fillers: &LocalFillers, rand: &mut dyn FnMut() -> f32| {
+			(0..12)
+				.map(|_| {
+					let min = (Vec3::new(rand() - 0.5, rand() * 0.05, rand() - 0.5) * 1_100.0 * 0.25).floor() * VOXEL;
+					let dims = [1 + (rand() * 30.0) as usize, 1 + (rand() * 10.0) as usize, 1 + (rand() * 30.0) as usize];
+					let candidates = fillers.query(min, dims);
+					let key = fillers.light_key(&candidates, min, 30.0);
+					(candidates, key)
+				})
+				.collect::<Vec<_>>()
+		};
+		for round in 0..60 {
+			let moved: Vec<usize> = (0..40).map(|_| (rand() * 899.0) as usize).collect();
+			for &place in &moved {
+				let part = Arc::make_mut(&mut scene.parts[place]);
+				let far = match place % 4 {
+					0 => 0.2,
+					1 => 40.0,
+					2 => 700.0,
+					_ => 5_000.0,
+				};
+				part.cframe.translation += Vec3A::new((rand() - 0.5) * far, 0.0, (rand() - 0.5) * far);
+				part.transparency = rand() * 0.9;
+			}
+			assert!(kept.update(&scene, moved.into_iter()), "round {round}: no part came or went");
+			let anew = LocalFillers::new(&scene);
+			let seed = 77 + round;
+			assert_eq!(found(&kept, &mut random_shares(seed)), found(&anew, &mut random_shares(seed)), "round {round}");
+		}
+		Arc::make_mut(&mut scene.parts[30]).transparency = 1.0;
+		assert!(!kept.update(&scene, std::iter::once(30)), "a part that holds nothing back any more");
+		let mut kept = LocalFillers::new(&scene);
+		Arc::make_mut(&mut scene.parts[10]).cast_shadow = true;
+		assert!(!kept.update(&scene, std::iter::once(10)), "a part that comes to hold light back");
+	}
+
 	/// [`LocalFillers::cover`] takes the same from the parts its grid of them finds as from every part, and what a box covers of a
 	/// voxel is what points along its columns count: straight boxes and sheets, overlapping transparent parts, and far from the origin.
 	/// A turned one covers by its faces ([`LocalFiller::turned_share`]).

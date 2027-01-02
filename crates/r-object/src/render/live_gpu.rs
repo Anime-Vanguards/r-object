@@ -474,7 +474,7 @@ impl Renderer {
 		let grid_for = prev_geom.grid_for;
 		let mut grid_place = prev_geom.grid_place;
 		let prev_families = prev_geom.families;
-		let prev_local_fillers = prev_geom.local_fillers;
+		let mut prev_local_fillers = prev_geom.local_fillers;
 		let mut prev_listed = prev_geom.listed;
 		let prev_frame_views = prev_geom.frame_views;
 		let mut dirty_inst_indices: Vec<usize> = Vec::with_capacity(fast_patches.len() * 2 + full_reprepare.len() * 2);
@@ -1247,6 +1247,17 @@ impl Renderer {
 				Arc::new(std::sync::OnceLock::new())
 			}
 		};
+		// (made when a view asks for them: what moved since is brought up to date in them)
+		let local_fillers = if !local_filler_touched {
+			prev_local_fillers
+		} else if same_len
+			&& let Some(fillers) = Arc::get_mut(&mut prev_local_fillers).and_then(std::sync::OnceLock::get_mut)
+			&& fillers.update(scene, dirty_parts.iter().map(|&(pos, ..)| pos))
+		{
+			prev_local_fillers
+		} else {
+			Arc::new(std::sync::OnceLock::new())
+		};
 		let prepared_geom = Arc::new(prepared::PreparedGeometry {
 			draws,
 			instances: instance_buffer,
@@ -1267,7 +1278,7 @@ impl Renderer {
 			held: 0,
 			missing: Vec::new(),
 			families: if full_reprepare.is_empty() && !layout_changed { prev_families } else { std::sync::OnceLock::new() },
-			local_fillers: if local_filler_touched { Arc::new(std::sync::OnceLock::new()) } else { prev_local_fillers },
+			local_fillers,
 			listed,
 			clip_geom_id: 0,
 			frame_views: if organic_changed { Arc::new(std::sync::OnceLock::new()) } else { prev_frame_views },
