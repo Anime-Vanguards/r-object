@@ -1519,6 +1519,68 @@
 		});
 	}
 
+	/// What a script sets inside a sign (its text, a picture's colour, a stroke under it) waits while the sign is out of view, and is all
+	/// there in the first frame it shows again; what it sets on the sign itself doesn't wait, and can bring it into view.
+	#[test]
+	fn what_changes_inside_a_sign_out_of_view_waits_until_it_shows() {
+		use rbx_dom_weak::types::{Color3, Content, UDim, UDim2};
+		use serde_json::json;
+		let sign = |name: &str, picture: bool| {
+			let pixels = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+			let mut gui = InstanceBuilder::new("BillboardGui").with_name("Sign").with_property("Size", UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0))).with_child(
+				InstanceBuilder::new("Frame").with_name("Board").with_property("Size", pixels(80, 40)).with_child(
+					InstanceBuilder::new("TextLabel").with_name("Words").with_property("Text", "0").with_property("Size", pixels(80, 20)).with_child(InstanceBuilder::new("UIStroke").with_name("Edge")),
+				),
+			);
+			if picture {
+				gui = gui.with_child(InstanceBuilder::new("ImageLabel").with_name("Mark").with_property("ImageContent", Content::from_uri("rbxassetid://7")).with_property("ImageColor3", Color3::new(1.0, 1.0, 1.0)).with_property("Size", pixels(10, 10)));
+			}
+			InstanceBuilder::new("Part").with_name(name).with_property("Anchored", true).with_property("CFrame", CFrame::new(Vector3::new(0.0, 5.0, 0.0), Matrix3::identity())).with_child(gui)
+		};
+		let first = model(vec![sign("Plain", false), sign("Pictured", true)]);
+		// (past the sign, looking on; then at it)
+		let away = |frame: u32| (4..14).contains(&frame) || (18..26).contains(&frame);
+		let camera = |frame: u32| json!([{"at": at(frame), "cframe": [0, 5, if away(frame) { -40 } else { 30 }, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": 70}]);
+		let run = |mode: super::Mode| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_single_doc(true);
+			let mut drawn = Vec::new();
+			for frame in 0..30u32 {
+				let mut actions = Vec::new();
+				for name in ["Plain", "Pictured"].into_iter().filter(|_| frame > 0) {
+					actions.push(json!({"at": at(frame), "target": format!("{name}.Sign.Board.Words"), "set": {"Text": frame.to_string()}}));
+					actions.push(json!({"at": at(frame), "target": format!("{name}.Sign.Board.Words.Edge"), "set": {"Thickness": 1 + frame % 3}}));
+					// (so large while out of view that it reaches into it)
+					if frame == 22 {
+						actions.push(json!({"at": at(frame), "target": format!("{name}.Sign"), "set": {"Size": [90, 0, 90, 0]}}));
+					}
+				}
+				if frame > 0 {
+					actions.push(json!({"at": at(frame), "target": "Pictured.Sign.Mark", "set": {"ImageColor3": [1.0, f64::from(frame % 5) / 5.0, 0.0]}}));
+				}
+				let playback = serde_json::to_vec(&json!({"frames": [at(frame)], "actions": actions})).unwrap();
+				let camera = serde_json::to_vec(&camera(frame)).unwrap();
+				let scene = (frame == 0).then_some(&first[..]);
+				let parents = vec![String::new(); if frame == 0 { 2 } else { 0 }];
+				live.push(LiveFrame { scene, parents: &parents, refs: &[], playback: &playback, camera: &camera }).unwrap();
+				let mut scene = live.frame().unwrap().clone();
+				// (the one resolved anew has Roblox's own GUI too)
+				scene.guis.retain(|gui| !matches!(gui.kind, crate::scene::guis::GuiKind::Screen(_) | crate::scene::guis::GuiKind::Chrome(_)));
+				drawn.push((scene.guis.iter().map(|gui| gui.content_hash).collect::<Vec<_>>(), without_referents(&super::compared(&scene))));
+			}
+			drawn
+		};
+		let (kept, anew) = (run(super::Mode::Kept), run(super::Mode::Anew));
+		for frame in 0..30u32 {
+			let (now, before) = (&kept[frame as usize], &kept[(frame as usize).saturating_sub(1)]);
+			if !away(frame) || frame >= 22 {
+				assert_eq!(now.1, anew[frame as usize].1, "frame {frame}: in view");
+				assert!(frame == 0 || now.0.iter().zip(&before.0).all(|(a, b)| a != b), "frame {frame}: its words changed");
+			} else if away(frame - 1) {
+				assert_eq!(now.0, before.0, "frame {frame}: out of view");
+			}
+		}
+	}
+
 	/// A long session of moving emitters ([`fast_live_history_draws_what_the_forms_before_draw_across_moving_emitters_bursts_and_long_sessions`]): a
 	/// part's and an attachment's on a rig that walks round and turns (and holds still a while), a still one's, a burst-only
 	/// one's; bursts, Rate switched off and on, Clears, lifetimes short enough that births die all along, and a camera that
