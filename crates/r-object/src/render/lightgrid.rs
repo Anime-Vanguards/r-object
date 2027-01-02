@@ -567,8 +567,11 @@ pub struct LocalGrid {
 	inv_cell: f32,
 	starts: Vec<u32>,
 	indices: Vec<u32>,
-	/// Fillers spanning too many cells or lying outside the clamped grid (and all fillers for small scenes)
+	/// Fillers spanning too many cells or lying outside the clamped grid (and all fillers for small scenes), and those that
+	/// moved to other cells since it was made
 	overflow: Vec<u32>,
+	/// Whether each filler is in `overflow` (empty until one moves)
+	loose: Vec<bool>,
 }
 
 const LOCAL_GRID_CELL: f32 = 32.0;
@@ -599,6 +602,7 @@ impl LocalGrid {
 				starts: Vec::new(),
 				indices: Vec::new(),
 				overflow: (0..fillers.len() as u32).collect(),
+				loose: Vec::new(),
 			};
 		}
 		let span_x = (hi_x - lo_x).max(LOCAL_GRID_CELL);
@@ -609,22 +613,11 @@ impl LocalGrid {
 		let oz = (lo_z * inv_cell).floor() * cell;
 		let nx = (((hi_x - ox) * inv_cell).floor() as usize + 1).clamp(1, LOCAL_GRID_MAX_SIDE);
 		let nz = (((hi_z - oz) * inv_cell).floor() as usize + 1).clamp(1, LOCAL_GRID_MAX_SIDE);
-		let cell_range = |lf: &LocalFiller| -> Option<(usize, usize, usize, usize)> {
-			let x0f = ((lf.lo.x - ox) * inv_cell).floor();
-			let x1f = ((lf.hi.x - ox) * inv_cell).floor();
-			let z0f = ((lf.lo.z - oz) * inv_cell).floor();
-			let z1f = ((lf.hi.z - oz) * inv_cell).floor();
-			if x0f < 0.0 || z0f < 0.0 || x1f >= nx as f32 || z1f >= nz as f32 {
-				return None;
-			}
-			let (x0, x1, z0, z1) = (x0f as usize, x1f as usize, z0f as usize, z1f as usize);
-			let count = (x1 - x0 + 1).saturating_mul(z1 - z0 + 1);
-			(count <= LOCAL_GRID_MAX_CELLS_PER_FILLER).then_some((x0, x1, z0, z1))
-		};
+		let mut grid = Self { origin: [ox, oz], dims: [nx, nz], inv_cell, starts: Vec::new(), indices: Vec::new(), overflow: Vec::new(), loose: Vec::new() };
 		let mut starts = vec![0u32; nx * nz + 1];
 		let mut overflow = Vec::new();
 		for (idx, lf) in fillers.iter().enumerate() {
-			if let Some((x0, x1, z0, z1)) = cell_range(lf) {
+			if let Some((x0, x1, z0, z1)) = grid.cells(lf) {
 				for cz in z0..=z1 {
 					let base = cz * nx;
 					for cx in x0..=x1 {
@@ -641,7 +634,7 @@ impl LocalGrid {
 		let mut next = starts.clone();
 		let mut indices = vec![0u32; *starts.last().unwrap() as usize];
 		for (idx, lf) in fillers.iter().enumerate() {
-			if let Some((x0, x1, z0, z1)) = cell_range(lf) {
+			if let Some((x0, x1, z0, z1)) = grid.cells(lf) {
 				for cz in z0..=z1 {
 					let base = cz * nx;
 					for cx in x0..=x1 {
@@ -652,8 +645,76 @@ impl LocalGrid {
 				}
 			}
 		}
-		Self { origin: [ox, oz], dims: [nx, nz], inv_cell, starts, indices, overflow }
+		(grid.starts, grid.indices, grid.overflow) = (starts, indices, overflow);
+		grid
 	}
+
+	/// The cells a filler is listed in, first and last along X and Z; None for one that goes in `overflow`.
+	fn cells(&self, lf: &LocalFiller) -> Option<(usize, usize, usize, usize)> {
+		let ([ox, oz], [nx, nz], inv_cell) = (self.origin, self.dims, self.inv_cell);
+		let x0f = ((lf.lo.x - ox) * inv_cell).floor();
+		let x1f = ((lf.hi.x - ox) * inv_cell).floor();
+		let z0f = ((lf.lo.z - oz) * inv_cell).floor();
+		let z1f = ((lf.hi.z - oz) * inv_cell).floor();
+		if x0f < 0.0 || z0f < 0.0 || x1f >= nx as f32 || z1f >= nz as f32 {
+			return None;
+		}
+		let (x0, x1, z0, z1) = (x0f as usize, x1f as usize, z0f as usize, z1f as usize);
+		let count = (x1 - x0 + 1).saturating_mul(z1 - z0 + 1);
+		(count <= LOCAL_GRID_MAX_CELLS_PER_FILLER).then_some((x0, x1, z0, z1))
+	}
+
+	/// Filler `index` (of `count`) is another box now. One that stays in its cells is found there; one that leaves them is looked at
+	/// by every query from then on (the cells still name it, which finds nothing wrong: a query tests each filler's own box).
+	fn moved(&mut self, index: usize, count: usize, was: &LocalFiller, now: &LocalFiller) {
+		if self.dims == [0, 0] || self.cells(was) == self.cells(now) {
+			return;
+		}
+		if self.loose.len() != count {
+			self.loose = vec![false; count];
+			for &index in &self.overflow {
+				self.loose[index as usize] = true;
+			}
+		}
+		if !std::mem::replace(&mut self.loose[index], true) {
+			self.overflow.push(index as u32);
+		}
+	}
+}
+
+/// What a part holds back of a local light ([`LocalFiller`]), if anything.
+fn local_filler(part: &Part) -> Option<LocalFiller> {
+	use std::hash::{Hash, Hasher};
+	// (a MeshPart that collides as its box, CollisionFidelity Box, holds nothing back)
+	if !is_local_filler(part) {
+		return None;
+	}
+	let ground = match &part.geometry {
+		Geometry::Collision { mesh, .. } if part.class == "Terrain" => Some(mesh.filled.as_ref()?),
+		_ => None,
+	};
+	let filled = ground.map_or_else(
+		|| filled_box(part),
+		|(low, cells)| {
+			let size = cells.count.as_vec3() * VOXEL;
+			(size, part.cframe.transform_point3(*low + size * 0.5).into())
+		},
+	);
+	let shape = match part.geometry {
+		Geometry::Ball => Some(Shape::Ball),
+		Geometry::Cylinder => Some(Shape::Cylinder),
+		Geometry::Wedge => Some(Shape::Wedge),
+		Geometry::CornerWedge => Some(Shape::CornerWedge),
+		_ => None,
+	};
+	let filler = Filler::filling(part, shape.map_or(Fill::Box, Fill::Shape), filled);
+	let mut hasher = std::collections::hash_map::DefaultHasher::new();
+	for value in [filler.center.to_array(), filler.half.to_array(), filler.inverse.x_axis.to_array(), filler.inverse.y_axis.to_array(), filler.inverse.z_axis.to_array()].iter().flatten().chain([&filler.opacity]) {
+		value.to_bits().hash(&mut hasher);
+	}
+	shape.map(|shape| shape as u8).hash(&mut hasher);
+	ground.map(|(_, cells)| cells.hash).hash(&mut hasher);
+	Some(LocalFiller { cells: ground.map(|(_, cells)| cells.clone()), ..LocalFiller::new(filler, hasher.finish()) })
 }
 
 #[doc(hidden)]
@@ -662,54 +723,64 @@ pub struct LocalFillers {
 	pub fillers: Vec<LocalFiller>,
 	#[doc(hidden)]
 	pub grid: LocalGrid,
+	/// Each filler's part in the scene, in its order
+	parts: Vec<u32>,
+	/// The grid's `overflow` when it was made
+	overflow: usize,
 }
+
+/// How many fillers may leave their cells before the grid is made again ([`LocalFillers::update`]).
+const LOCAL_GRID_MAX_LOOSE: usize = 512;
 
 impl LocalFillers {
 	#[doc(hidden)]
 	pub fn new(scene: &Scene) -> Self {
-		use std::hash::{Hash, Hasher};
-		// (a MeshPart that collides as its box, CollisionFidelity Box, holds nothing back)
-		let fillers: Vec<LocalFiller> = scene
-			.parts
-			.iter()
-			.map(|part| &**part)
-			.filter(|part| is_local_filler(part))
-			.filter_map(|part| {
-				let ground = match &part.geometry {
-					Geometry::Collision { mesh, .. } if part.class == "Terrain" => Some(mesh.filled.as_ref()?),
-					_ => None,
-				};
-				let filled = ground.map_or_else(
-					|| filled_box(part),
-					|(low, cells)| {
-						let size = cells.count.as_vec3() * VOXEL;
-						(size, part.cframe.transform_point3(*low + size * 0.5).into())
-					},
-				);
-				let shape = match part.geometry {
-					Geometry::Ball => Some(Shape::Ball),
-					Geometry::Cylinder => Some(Shape::Cylinder),
-					Geometry::Wedge => Some(Shape::Wedge),
-					Geometry::CornerWedge => Some(Shape::CornerWedge),
-					_ => None,
-				};
-				let filler = Filler::filling(part, shape.map_or(Fill::Box, Fill::Shape), filled);
-				let mut hasher = std::collections::hash_map::DefaultHasher::new();
-				for value in [filler.center.to_array(), filler.half.to_array(), filler.inverse.x_axis.to_array(), filler.inverse.y_axis.to_array(), filler.inverse.z_axis.to_array()].iter().flatten().chain([&filler.opacity]) {
-					value.to_bits().hash(&mut hasher);
-				}
-				shape.map(|shape| shape as u8).hash(&mut hasher);
-				ground.map(|(_, cells)| cells.hash).hash(&mut hasher);
-				Some(LocalFiller { cells: ground.map(|(_, cells)| cells.clone()), ..LocalFiller::new(filler, hasher.finish()) })
-			})
-			.collect();
+		let (parts, fillers): (Vec<u32>, Vec<LocalFiller>) = scene.parts.iter().enumerate().filter_map(|(index, part)| Some((index as u32, local_filler(part)?))).unzip();
 		let grid = LocalGrid::build(&fillers);
-		LocalFillers { fillers, grid }
+		let overflow = grid.overflow.len();
+		LocalFillers { fillers, grid, parts, overflow }
+	}
+
+	/// Brings it to `scene`, which has the parts it was made of but for those at `changed` (places in `scene.parts`), each in its
+	/// place. False where a part came to fill or ceased to: it is to be made anew. Queries then give what a new one's would.
+	#[doc(hidden)]
+	pub fn update(&mut self, scene: &Scene, changed: impl Iterator<Item = usize>) -> bool {
+		for place in changed {
+			let Some(part) = scene.parts.get(place) else { return false };
+			match (self.parts.binary_search(&(place as u32)), local_filler(part)) {
+				(Ok(index), Some(filler)) => {
+					self.grid.moved(index, self.fillers.len(), &self.fillers[index], &filler);
+					self.fillers[index] = filler;
+				}
+				(Err(_), None) => {}
+				_ => return false,
+			}
+		}
+		if self.grid.overflow.len() > self.overflow + LOCAL_GRID_MAX_LOOSE {
+			self.grid = LocalGrid::build(&self.fillers);
+			self.overflow = self.grid.overflow.len();
+		}
+		true
 	}
 
 	#[doc(hidden)]
 	pub fn is_empty(&self) -> bool {
 		self.fillers.is_empty()
+	}
+
+	/// Goes with its parts to the places they have in the scene now, none of them another than before (`places`, by the place before;
+	/// `u32::MAX`: in the scene no more). False where they stand in another order, or one is gone: it is to be made anew.
+	#[doc(hidden)]
+	pub fn follow(&mut self, places: &[u32]) -> bool {
+		let mut last = None;
+		for part in &mut self.parts {
+			let place = places[*part as usize];
+			if place == u32::MAX || last >= Some(place) {
+				return false;
+			}
+			(*part, last) = (place, Some(place));
+		}
+		true
 	}
 
 	/// Indices of fillers whose world AABB can overlap the voxel box `[min, min + dims * VOXEL]`,

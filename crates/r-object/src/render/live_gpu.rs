@@ -272,18 +272,23 @@ impl Renderer {
 				for pos in 0..scene.parts.len() {
 					let old_part = &cache.prev_parts[pos];
 					let new_part = &scene.parts[pos];
+					// (drawn alike, but with another collision shape, which what blocks light goes by: looked at below)
+					let mut other_collision = false;
 					let diff = if Arc::ptr_eq(old_part, new_part) {
 						PartDiff::Same
 					} else {
 						let d = classify_part_diff(old_part, new_part);
 						if d == PartDiff::Same {
-							cache.prev_parts[pos] = new_part.clone();
+							other_collision = old_part.collision != new_part.collision;
+							if !other_collision {
+								cache.prev_parts[pos] = new_part.clone();
+							}
 						}
 						d
 					};
 					let flag_changed = check_flags && flag_at(&cache.prev_flags, pos) != cache.prev_flags[pos];
 					let must_retry = !cache.reusable[pos] || (!failures_hold && cache.had_failures[pos]);
-					if diff != PartDiff::Same || flag_changed || must_retry {
+					if diff != PartDiff::Same || flag_changed || must_retry || other_collision {
 						dirty_parts.push((pos, diff, None));
 						if surface_groups(new_part) != 0 {
 							any_new_surface = true;
@@ -350,7 +355,11 @@ impl Renderer {
 					}
 				};
 				match diff {
-					PartDiff::Same if can_reuse => {}
+					PartDiff::Same if can_reuse => {
+						if live_edits.is_none() {
+							cache.prev_parts[pos] = new_part.clone();
+						}
+					}
 					PartDiff::Fast { cframe, tiling: false, transparency: false }
 						if can_reuse && prev_part.transform_only_ok =>
 					{
@@ -474,7 +483,7 @@ impl Renderer {
 		let grid_for = prev_geom.grid_for;
 		let mut grid_place = prev_geom.grid_place;
 		let prev_families = prev_geom.families;
-		let prev_local_fillers = prev_geom.local_fillers;
+		let mut prev_local_fillers = prev_geom.local_fillers;
 		let mut prev_listed = prev_geom.listed;
 		let prev_frame_views = prev_geom.frame_views;
 		let mut dirty_inst_indices: Vec<usize> = Vec::with_capacity(fast_patches.len() * 2 + full_reprepare.len() * 2);
@@ -482,7 +491,13 @@ impl Renderer {
 		// When part count changed (spawn/despawn), match unchanged parts by stable UID (or Arc pointer)
 		// in O(N) so only truly new/changed parts run `prepare_part` instead of rebuilding all parts.
 		let mut resized_parts: Option<Vec<Option<Arc<prepared::PreparedPart>>>> = None;
+		// (where each part of the frame before is now; none: where it was)
+		let mut places: Option<Vec<u32>> = None;
 		if !same_len {
+			let places = places.insert(vec![u32::MAX; prev_len]);
+			// Notes where a part went, and says whether it is a blocker that went to another place already: one the scene now has twice is
+			// one more, so the list of them is made anew.
+			let mut goes_twice = |old_i: usize, new_pos: usize| std::mem::replace(&mut places[old_i], new_pos as u32) != u32::MAX && lightgrid::is_local_filler(&scene.parts[new_pos]);
 			let mut new_prepared: Vec<Option<Arc<prepared::PreparedPart>>> = vec![None; scene.parts.len()];
 			let mut new_reusable = vec![false; scene.parts.len()];
 			let mut new_had_failures = vec![false; scene.parts.len()];
@@ -510,6 +525,7 @@ impl Renderer {
 						&& (failures_hold || !cache.had_failures[old_i])
 						&& (!check_flags || flag == cache.prev_flags[old_i])
 					{
+						local_filler_touched |= goes_twice(old_i, new_pos);
 						new_prepared[new_pos] = Some(parts[old_i].clone());
 						new_reusable[new_pos] = true;
 						new_had_failures[new_pos] = cache.had_failures[old_i];
@@ -550,6 +566,7 @@ impl Renderer {
 						&& (!check_flags || flag == cache.prev_flags[old_i])
 					{
 						old_used[old_i] = true;
+						local_filler_touched |= goes_twice(old_i, new_pos);
 						new_prepared[new_pos] = Some(parts[old_i].clone());
 						new_reusable[new_pos] = true;
 						new_had_failures[new_pos] = cache.had_failures[old_i];
@@ -1260,6 +1277,15 @@ impl Renderer {
 				Arc::new(std::sync::OnceLock::new())
 			}
 		};
+		// (made when a view asks for them: what moved since is brought up to date in them, and they follow their parts to other places)
+		let mut made = Arc::get_mut(&mut prev_local_fillers).and_then(std::sync::OnceLock::get_mut);
+		let holds = match (&places, local_filler_touched) {
+			(None, false) => true,
+			(None, true) => made.as_mut().is_some_and(|fillers| fillers.update(scene, dirty_parts.iter().map(|&(pos, ..)| pos))),
+			(Some(places), false) => made.as_mut().is_some_and(|fillers| fillers.follow(places)),
+			(Some(_), true) => false,
+		};
+		let local_fillers = if holds { prev_local_fillers } else { Arc::new(std::sync::OnceLock::new()) };
 		let prepared_geom = Arc::new(prepared::PreparedGeometry {
 			draws,
 			instances: instance_buffer,
@@ -1280,7 +1306,7 @@ impl Renderer {
 			held: 0,
 			missing: Vec::new(),
 			families: if full_reprepare.is_empty() && !layout_changed { prev_families } else { std::sync::OnceLock::new() },
-			local_fillers: if local_filler_touched { Arc::new(std::sync::OnceLock::new()) } else { prev_local_fillers },
+			local_fillers,
 			listed,
 			clip_geom_id: 0,
 			frame_views: if organic_changed { Arc::new(std::sync::OnceLock::new()) } else { prev_frame_views },
