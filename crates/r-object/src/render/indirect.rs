@@ -1081,12 +1081,14 @@ impl IndirectScene {
 
 		// A fresh layout sorts by X. Even with the same counts, a moving part can
 		// trade slots with a stationary one. Only patch the old ranges if every
-		// draw still belongs to the part that owned its slot last frame.
+		// draw still belongs to the part that owned its slot last frame, and draws
+		// the instance it did: a layout numbers them anew where parts had changed
+		// places without one (prepared::reorder).
 		let same_layout = st.draw_meta.len() == draw_count
 			&& st.part_draw_ranges.len() == prepared.parts.len()
-			&& prepared.draw_parts.iter().enumerate().all(|(slot, &part)| {
+			&& prepared.draw_parts.iter().zip(draws).enumerate().all(|(slot, (&part, draw))| {
 				let (start, end) = st.part_draw_ranges[part as usize];
-				(start..end).contains(&(slot as u32))
+				(start..end).contains(&(slot as u32)) && st.draw_meta[slot].mesh_args[3] == draw.instance
 			});
 
 		// Also compare ranges on the first frame back at full detail.

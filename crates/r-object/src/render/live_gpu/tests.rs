@@ -540,9 +540,7 @@
 				assert_eq!(*fixed_id.get_or_insert(id), id, "the fixed panel must stay prepared");
 				assert!(cache.geometry.parts[1].transform_only_ok);
 				let fresh = prepared::Layout::of(&cache.geometry.parts);
-				assert_eq!(cache.offsets, fresh.offsets);
-				assert_eq!(cache.geometry.draw_parts, fresh.draw_parts);
-				assert_eq!(cache.geometry.part_draws, fresh.part_draws);
+				laid_out_as(&cache.geometry, &cache.offsets, &cache.instances, &fresh);
 				let rgb = &images[0].rgba[(32 * 64 + 32) * 4..][..3];
 				let delta = i16::from(rgb[0]) - i16::from(rgb[2]);
 				assert!(if x >= 128.0 { delta > 40 } else { delta < -40 }, "recorded {recorded}, x {x}: {rgb:?}");
@@ -551,6 +549,119 @@
 			for (frame, read, expected) in pending.into_iter().rev() {
 				let captured = read().unwrap();
 				assert!(captured.rgba == expected, "recorded {recorded}, frame {frame}: delayed capture differs");
+			}
+		}
+	}
+
+	/// The draws are in the order a layout made anew has them in, each of the same instance's look: a part that came to another place
+	/// takes its draws there and leaves its instances where they were.
+	fn laid_out_as(geometry: &prepared::PreparedGeometry, offsets: &[(u32, u32)], instances: &[crate::render::in_draw::InstanceData], fresh: &prepared::Layout) {
+		assert_eq!(geometry.draw_parts, fresh.draw_parts);
+		assert_eq!(offsets.iter().map(|at| at.1).collect::<Vec<_>>(), fresh.offsets.iter().map(|at| at.1).collect::<Vec<_>>());
+		for (index, (part, &(instance, draw))) in geometry.parts.iter().zip(offsets).enumerate() {
+			assert_eq!(geometry.part_draws[index], part.main.map(|(main, at)| (instance + main, draw as usize + at)), "part {index}");
+		}
+		for (index, (draw, laid)) in geometry.draws.iter().zip(&fresh.draws).enumerate() {
+			assert_eq!(draw.decal_order, laid.decal_order, "draw {index}");
+			assert_eq!(instances[draw.instance as usize].model, fresh.instances[laid.instance as usize].model, "draw {index}");
+		}
+		for (part, &(first, _)) in geometry.parts.iter().zip(offsets) {
+			for (at, instance) in part.instances.iter().enumerate() {
+				assert_eq!(instances[first as usize + at].model, instance.model);
+			}
+		}
+	}
+
+	/// Parts that fade, grow, come, go and move to another cell of the draw order, a few in each frame, near and far and back: the draws
+	/// are in a new layout's order all along, and mostly get there without one.
+	#[test]
+	fn a_live_views_draws_go_to_their_places_in_the_order() {
+		use super::super::{CameraSpec, ClipKept, Renderer, ViewRequest};
+
+		let state = FixtureState::new("draws-in-place");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let uri = "rbxassetid://990044";
+		let mut picture = r_object_image::Image::from_rgba8(8, 8, [200u8, 40, 40, 255].repeat(64));
+		r_object_image::generate_mips_with(&mut picture, r_object_image::MipFilter::Triangle, true);
+		let (path, key) = (state.path().join("sticker.tex"), crate::render::texels::image_key(uri));
+		assert!(super::super::texture_files::write(&path, &picture, TextureUse::Color));
+		renderer.textures.get_or_load(&(super::super::content_key(&key), TextureUse::Color), || super::super::texture_files::open(&path, &key).ok_or_else(|| anyhow!("a picture"))).unwrap();
+		// (none, one or two decals each, whose order goes by their draws' places)
+		let made = |index: usize| {
+			let at = Vec3::new((index * 37 % 900) as f32 - 450.0, (index % 7) as f32, -((index * 53 % 1_400) as f32));
+			let sticker = |z_index| crate::scene::Decal { surface: Default::default(), face: 1, texture: uri.into(), color: Vec3::ONE, transparency: 0.0, z_index, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
+			let decals = (0..index % 3).map(|at| sticker(at as i32)).collect();
+			Arc::new(Part { path: format!("Workspace.P{index}"), cframe: Affine3A::from_translation(at), size: Vec3::splat(0.3 + (index % 11) as f32), material: if index.is_multiple_of(4) { 1568 } else { 256 }, seed: 7, decals, ..block(Vec3::ZERO, Vec3::ONE) })
+		};
+		let mut scene = Scene { live: true, play: true, ..Default::default() };
+		scene.parts = (0..400).map(made).collect();
+		let kept = ClipKept::live();
+		let mut in_place = 0;
+		for frame in 0..24usize {
+			for step in 0..12 {
+				let place = (frame * 31 + step * 17) % scene.parts.len();
+				let part = Arc::make_mut(&mut scene.parts[place]);
+				// (a part that fades or grows has them all laid out again at times: every third frame has some)
+				match if frame.is_multiple_of(3) { step % 4 } else { step % 2 } {
+					0 => part.cframe.translation.x += 0.5,
+					1 => part.cframe.translation.x += [130.0, -400.0, 60.0, 300.0][frame % 4],
+					2 => part.transparency = if part.transparency > 0.0 { 0.0 } else { 0.4 },
+					_ => part.size *= if part.size.x > 3.0 { 0.2 } else { 3.0 },
+				}
+			}
+			match frame {
+				9 => scene.parts.extend((400..420).map(made)),
+				15 => drop(scene.parts.drain(40..90)),
+				_ => {}
+			}
+			let view = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, 12.0, 40.0], target: [0.0, 0.0, -400.0], fov: 60.0 }, width: 64, height: 36, ..Default::default() };
+			renderer.render_kept(&scene, std::slice::from_ref(&view), &kept).unwrap();
+			let cache = kept.live_cache.lock();
+			let cache = cache.as_ref().expect("a live cache");
+			let fresh = prepared::Layout::of(&cache.geometry.parts);
+			laid_out_as(&cache.geometry, &cache.offsets, &cache.instances, &fresh);
+			// (a new layout numbers the instances in the order of the draws)
+			in_place += usize::from(cache.offsets != fresh.offsets);
+		}
+		assert!(in_place > 12, "{in_place} of 24 frames");
+	}
+
+	/// Parts that changed places in the draw order show as in a frame drawn from nothing, whatever lays all the draws out again after it and
+	/// numbers their instances anew: another material, a part that goes, one that comes. So does the Highlight of one that changed places.
+	#[test]
+	fn parts_that_changed_places_show_as_drawn_anew() {
+		use super::super::CameraSpec;
+
+		let state = FixtureState::new("changed-places");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let views = [ViewRequest { width: 96, height: 64, camera: CameraSpec::LookAt { eye: [2.0, 4.0, 40.0], target: [2.0, 0.0, 0.0], fov: 45.0 }, bloom: false, ..Default::default() }];
+		let colors = [Vec3::new(0.9, 0.1, 0.1), Vec3::new(0.1, 0.2, 0.9), Vec3::new(0.2, 0.8, 0.2)];
+		const NEON: u32 = 288;
+		// (each of its own size, so that one drawn with another's instance shows. The last is Neon, which goes down after the plastic ones: with the
+		// first Neon too everything is laid out again, in the same order)
+		let made = |index: usize, x: f32| Arc::new(Part { path: format!("P{index}"), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), size: Vec3::new(2.0 + index as f32, 7.0 - 2.0 * index as f32, 3.0), color: colors[index], material: if index == 2 { NEON } else { 256 }, ..block(Vec3::ZERO, Vec3::ONE) });
+		for then in ["another material", "one goes", "one comes", "nothing"] {
+			for lit in [None, Some(0), Some(1)] {
+				let mut scene = Scene { live: true, parts: vec![made(0, 4.0), made(1, 12.0), made(2, 18.0)], ..Default::default() };
+				scene.highlights.extend(lit.map(|part| Highlight { parts: vec![part], fill_color: Vec3::new(1.0, 1.0, 0.0), fill_transparency: 0.5, outline_color: Vec3::ONE, outline_transparency: 0.0, depth_mode: 0 }));
+				let kept = ClipKept::live();
+				for frame in 0..6usize {
+					match (frame, then) {
+						// (to the cell before: first in the order now, its instance still the second; and back again at the end)
+						(1, _) => Arc::make_mut(&mut scene.parts[1]).cframe.translation.x = -6.0,
+						(2, "another material") => Arc::make_mut(&mut scene.parts[0]).material = NEON,
+						(2, "one goes") => drop(scene.parts.pop()),
+						(2, "one comes") => scene.parts.push(made(2, -14.0)),
+						(4, _) => Arc::make_mut(&mut scene.parts[1]).cframe.translation.x = 10.0,
+						_ => {}
+					}
+					let (live, _) = renderer.render_kept(&scene, &views, &kept).unwrap();
+					let (anew, _) = renderer.render_kept(&scene, &views, &ClipKept::new()).unwrap();
+					let other = live[0].rgba.iter().zip(&anew[0].rgba).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+					assert_eq!(other, 0, "{then}, highlighted {lit:?}, frame {frame}: channels that differ");
+				}
 			}
 		}
 	}
