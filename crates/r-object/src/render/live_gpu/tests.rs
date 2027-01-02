@@ -572,8 +572,10 @@
 		}
 	}
 
-	/// A renderer that has the picture of [`crowd_part`]'s decals, and 400 of those parts.
+	/// A renderer that has the picture of [`crowd_part`]'s decals, and 400 of those parts, every ninth a MeshPart of three levels of detail.
 	fn crowd(state: &FixtureState) -> (crate::render::Renderer, Scene) {
+		use super::super::docs_meshes_tests::{WHITE, mesh_file, square};
+		use crate::render::fixture_state::file_uri;
 		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
 		let renderer = crate::render::Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
 		let mut picture = r_object_image::Image::from_rgba8(8, 8, [200u8, 40, 40, 255].repeat(64));
@@ -581,7 +583,15 @@
 		let (path, key) = (state.path().join("sticker.tex"), crate::render::texels::image_key(STICKER));
 		assert!(super::super::texture_files::write(&path, &picture, TextureUse::Color));
 		renderer.textures.get_or_load(&(super::super::content_key(&key), TextureUse::Color), || super::super::texture_files::open(&path, &key).ok_or_else(|| anyhow!("a picture"))).unwrap();
-		(renderer, Scene { live: true, play: true, parts: (0..400).map(crowd_part).collect(), ..Default::default() })
+		let mesh = state.path().join("steps.mesh");
+		std::fs::write(&mesh, mesh_file(&[vec![square(WHITE); 4], vec![square(WHITE); 2], vec![square(WHITE)]], false)).unwrap();
+		let mut parts: Vec<Arc<Part>> = (0..400).map(crowd_part).collect();
+		for part in parts.iter_mut().step_by(9) {
+			let part = Arc::make_mut(part);
+			part.class = "MeshPart".into();
+			part.geometry = Geometry::MeshPart { mesh: file_uri(&mesh), initial_size: Vec3::splat(4.0), fidelity: crate::lod::AUTOMATIC };
+		}
+		(renderer, Scene { live: true, play: true, parts, ..Default::default() })
 	}
 
 	const STICKER: &str = "rbxassetid://990044";
@@ -678,8 +688,17 @@
 		}
 	}
 
+	/// Whether two views draw alike at their levels of detail: each draw's triangles, instance, place in the blending, boxes, mesh and material.
+	fn drawn_alike(a: &Option<prepared::PreparedGeometry>, b: &Option<prepared::PreparedGeometry>) -> bool {
+		let of = |draw: &crate::render::in_draw::DrawItem| ((draw.indices.clone(), draw.instance, draw.transparent, draw.center, draw.bound), draw.drawn_bounds, [Arc::as_ptr(&draw.mesh) as usize, Arc::as_ptr(&draw.material) as usize]);
+		match (a, b) {
+			(Some(a), Some(b)) => a.draws.len() == b.draws.len() && a.draws.iter().zip(&b.draws).all(|(a, b)| of(a) == of(b)),
+			(a, b) => a.is_none() && b.is_none(),
+		}
+	}
+
 	/// The draws a live view keeps from frame to frame are the ones a view made anew has, as parts move, fade, grow, come and go and
-	/// the camera and its graphics quality change: what is left out, the order, the instances and the boxes.
+	/// the camera and its graphics quality change: what is left out, the levels, the order, the instances and the boxes.
 	#[test]
 	fn a_live_views_kept_draws_are_a_new_views() {
 		use super::super::levels::{self, KeptView};
@@ -690,11 +709,11 @@
 		let (renderer, mut scene) = crowd(&state);
 		let kept = ClipKept::live();
 		let mut own = KeptView::default();
-		let (mut out, mut others, mut moved) = (Vec::new(), 0, 0);
+		let (mut out, mut moved, mut went_on, mut stepped, mut last) = (Vec::new(), 0, 0, 0, [0; 5]);
 		for frame in 0..24usize {
 			stir(&mut scene, frame);
-			// (still at times, as a player's camera is)
-			let along = (frame / 3) as f32 * 25.0;
+			// (still at times, as a player's camera is, and never moved in a frame that lays everything out anew: [`stir`])
+			let along = (frame.div_ceil(3)) as f32 * 40.0;
 			let camera = CameraSpec::LookAt { eye: [along, 12.0, 40.0 - along], target: [along * 0.5, 0.0, -400.0], fov: 60.0 };
 			let quality = if frame < 18 { 10 } else { 4 };
 			let view = ViewRequest { camera: camera.clone(), width: 64, height: 36, quality: Some(quality), ..Default::default() };
@@ -713,14 +732,18 @@
 			let (goes_on, kept_report) = own.view(&scene, &geometry, &camera, lod, true, mirrors);
 			assert_eq!((report.culled, report.levels, report.unchained), (kept_report.culled, kept_report.levels, kept_report.unchained), "frame {frame}");
 			out.push(report.culled);
-			let told = |geometry: &Option<prepared::PreparedGeometry>| geometry.as_ref().map(|geometry| geometry.draws.iter().map(|draw| ((draw.indices.clone(), draw.instance, draw.transparent, draw.center, draw.bound), draw.drawn_bounds, (Arc::as_ptr(&draw.mesh) as usize, Arc::as_ptr(&draw.material) as usize))).collect::<Vec<_>>());
-			assert!(told(&goes_on) == told(&anew), "frame {frame}");
-			others += usize::from(goes_on.is_some());
-			if let Some(goes_on) = goes_on {
-				own.give_back(goes_on);
-			}
+			assert!(drawn_alike(&goes_on, &anew), "frame {frame}");
+			let goes_on = goes_on.expect("some parts are left out, others are at lower levels");
+			// (made from the last frame's draws, not anew)
+			let kept = goes_on.since.from != 0;
+			went_on += usize::from(kept);
+			stepped += usize::from(kept && report.levels != last);
+			last = report.levels;
+			own.give_back(goes_on);
 		}
-		assert!(others > 20 && out.iter().any(|&culled| culled != out[0]), "the views leave parts out, and not always the same: {out:?}");
+		assert!(out.iter().any(|&culled| culled != out[0]), "the views don't always leave the same parts out: {out:?}");
+		assert!(went_on > 10, "{went_on} of 24 frames go on from the last one's draws");
+		assert!(stepped > 5 && last.iter().filter(|&&meshes| meshes > 0).count() == 3, "{stepped} of those with meshes at other levels, at last {last:?}");
 		assert!(moved > 20, "parts go to other places in the order without laying them all out again: {moved}");
 		// (and a clip that goes on otherwise holds none of them: a frame at full detail, one of two views, another scene)
 		let view = |quality| ViewRequest { width: 64, height: 36, quality, ..Default::default() };
@@ -737,6 +760,40 @@
 		assert!(at_levels() > 300);
 		renderer.render_kept(&Scene { live: true, ..Default::default() }, &[view(Some(4))], &kept).unwrap();
 		assert_eq!(kept.view_draws.lock().held(), 0, "a scene of nothing");
+	}
+
+	/// Draws given back late are not taken for another view's: of two drawn at a time the later one's stay, in whatever order they come back,
+	/// and none come back to a clip that has forgotten them.
+	#[test]
+	fn draws_given_back_late_are_not_taken_for_another_views() {
+		use super::super::levels::{self, KeptView};
+		use super::super::{CameraSpec, ClipKept, ViewRequest};
+		use crate::lod::Lod;
+
+		let state = FixtureState::new("draws-given-back");
+		let (renderer, scene) = crowd(&state);
+		let kept = ClipKept::live();
+		for _ in 0..2 {
+			renderer.render_kept(&scene, &[ViewRequest { width: 64, height: 36, ..Default::default() }], &kept).unwrap();
+		}
+		let geometry = kept.live_cache.lock().as_ref().expect("a live cache").geometry.clone();
+		let seen = |z: f32, quality: u32| (CameraSpec::LookAt { eye: [0.0, 12.0, z], target: [0.0, 0.0, z - 400.0], fov: 60.0 }.place(None, 64, 36), Lod { quality, cull: true });
+		let [near, far] = [seen(40.0, 4), seen(-600.0, 10)];
+		for late_first in [true, false] {
+			let mut own = KeptView::default();
+			let view = |own: &mut KeptView, (camera, lod): &(crate::render::camera::Camera, Lod)| own.view(&scene, &geometry, camera, *lod, true, true).0.expect("parts left out");
+			let (first, second) = (view(&mut own, &near), view(&mut own, &far));
+			assert!(!drawn_alike(&Some(geometry.with_draws(first.draws.clone())), &Some(geometry.with_draws(second.draws.clone()))), "the two draw otherwise");
+			let [a, b] = if late_first { [second, first] } else { [first, second] };
+			own.give_back(a);
+			own.give_back(b);
+			let (next, _) = own.view(&scene, &geometry, &far.0, far.1, true, true);
+			assert!(next.as_ref().is_some_and(|next| next.since.from != 0), "it goes on from the later view's");
+			assert!(drawn_alike(&next, &levels::for_view(&scene, &geometry, &far.0, far.1, true, true).0), "late first: {late_first}");
+			own.forget();
+			own.give_back(next.unwrap());
+			assert_eq!(own.held(), 0, "forgotten meanwhile");
+		}
 	}
 
 	/// Multi-frame live GPU parity: `ClipKept::live()` (`LiveGpuCache` + `GpuScene` + fast effect

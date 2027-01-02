@@ -251,9 +251,12 @@ impl KeptView {
 		(drawn, report)
 	}
 
-	/// Takes back the draws of the geometry [`KeptView::view`] last made.
+	/// Takes back the draws of the geometry [`KeptView::view`] last made. (Those of one before it are of no use: a view drawn beside this one
+	/// has been made since, or all was forgotten.)
 	pub fn give_back(&mut self, drawn: PreparedGeometry) {
-		self.draws = drawn.draws;
+		if drawn.since.id == self.last {
+			self.draws = drawn.draws;
+		}
 	}
 
 	/// Nothing is kept: the next view is not of the same preparation, or doesn't draw at levels of its own.
