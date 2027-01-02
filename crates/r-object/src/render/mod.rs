@@ -128,7 +128,7 @@ pub struct ClipKept {
 	pub room_degrades: bool,
 	/// The boxes its last frame's views read the light grid in, which the next frame's go on from
 	#[doc(hidden)]
-	pub light_boxes: Mutex<Vec<light_box::LightBox>>,
+	pub light_boxes: Mutex<light_box::KeptBoxes>,
 	/// Its last view's camera, to say whether it moved (R_OBJECT_PROFILE's note)
 	#[doc(hidden)]
 	pub last_camera: Mutex<Option<[u32; 14]>>,
