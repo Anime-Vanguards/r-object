@@ -550,6 +550,8 @@ const PRETTY_VIEWS: usize = 64;
 /// A scene prepared for the cost model: everything that draws, the occluders and the meshes.
 pub struct Analysis {
 	pub items: Vec<Item>,
+	/// Item indices of depth-tested Highlight masks with an outline and no fill.
+	outline_items: HashSet<usize>,
 	pub labels: Vec<String>,
 	/// The mesh behind a geometry label (its key in `meshes`), and whether it is a union's.
 	pub geometry_meshes: HashMap<u32, (String, bool)>,
@@ -2252,7 +2254,10 @@ impl Analysis {
 		}
 		let highlights = undrawn.highlights.iter().filter_map(|&referent| Some((document.dom.get_by_ref(referent)?, shown_on.get(&referent)?)));
 		let highlights = highlights.filter(|(highlight, _)| props::bool(highlight, "Enabled", true) && (props::f32(highlight, "FillTransparency", 0.5) < 1.0 || props::f32(highlight, "OutlineTransparency", 0.0) < 1.0));
+		let mut outline_items = HashSet::new();
 		for (number, (highlight, parts)) in highlights.enumerate() {
+			let occluded = props::enum_value(highlight, "DepthMode", 0) == 1;
+			let outline_only = occluded && props::f32(highlight, "FillTransparency", 0.5) >= 1.0 && props::f32(highlight, "OutlineTransparency", 0.0) < 1.0;
 			for &index in parts {
 				let part = &scene.parts[index];
 				let (label, cell, cluster) = part_labels[index];
@@ -2260,6 +2265,9 @@ impl Analysis {
 				let label = labels.of(format!("Highlight {} · {base}{}", number + 1, cell.map_or(String::new(), |cell| format!(" · cell {cell}"))));
 				let (drawn_at, drawn_size) = drawn_block(part, &meshes);
 				let covered = part.skeleton.is_none() && part.referent.is_some_and(|referent| humanoid_models.model_of(document, referent).is_none());
+				if outline_only {
+					outline_items.insert(items.len());
+				}
 				items.push(Item {
 					kind: Kind::Highlight,
 					pass: Pass::Opaque,
@@ -2528,6 +2536,7 @@ impl Analysis {
 			tested_groups: (0..items.len()).map(|_| std::sync::OnceLock::new()).collect(),
 			items,
 			labels: labels.names,
+			outline_items,
 			geometry_meshes,
 			occluders,
 			not_occluders,

@@ -482,6 +482,9 @@ pub struct CardWork {
 	pub solid_passes: f64,
 	#[serde(skip_serializing_if = "is_zero")]
 	pub shading_passes: f64,
+	/// One composite for visible, depth-tested Highlight outlines without fill.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub outline_passes: f64,
 	/// Of `blended`, the fragments of see-through parts and of the pictures on any part, but those of see-through Neon and Glass.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub clear: f64,
@@ -630,6 +633,7 @@ impl CardWork {
 			vertices: of(self.vertices, other.vertices),
 			solid_passes: of(self.solid_passes, other.solid_passes),
 			shading_passes: of(self.shading_passes, other.shading_passes),
+			outline_passes: of(self.outline_passes, other.outline_passes),
 			clear: of(self.clear, other.clear),
 			neon: of(self.neon, other.neon),
 			glass: of(self.glass, other.glass),
@@ -723,6 +727,7 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 	};
 	let times = |index: usize| times.get(&index).copied().unwrap_or(1.0);
 	let mut solid = pixels.part_pixels.values().any(|&count| count > 0);
+	let mut outline = false;
 	let mut lit = pixels.light_pixels.values().any(|&count| count > 0);
 	let (mut clear, mut cutout, mut particles, mut ribbons) = (false, false, false, false);
 	// (a see-through part and the pictures on it stand at one depth: they draw as often as each other)
@@ -742,6 +747,10 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 				let passes = f64::from(item.queued.max(1));
 				add(owner, CardWork { copies: f64::from(item.draws) * times * passes, vertices: triangles * passes * share, ..Default::default() });
 			}
+			Kind::Highlight if triangles > 0.0 && analysis.outline_items.contains(&index) => {
+				// A covered part can still submit a mask behind a wall.
+				outline |= item.part.is_some_and(|part| pixels.part_pixels.get(&part).is_some_and(|&n| n > 0));
+			}
 			Kind::Emitter => add(owner, CardWork { quads: triangles / 2.0, ..Default::default() }),
 			_ => {}
 		}
@@ -749,6 +758,9 @@ fn add_card_work(work: &mut HashMap<Ref, Work>, counts: &CardCounts) {
 			let most = part_times.entry(part).or_insert(1.0);
 			*most = most.max(times);
 		}
+	}
+	if outline {
+		add(Ref::none(), CardWork { outline_passes: 1.0, ..Default::default() });
 	}
 	let mut parts: Vec<(&usize, &u64)> = pixels.part_blended.iter().collect();
 	parts.sort();
@@ -2566,6 +2578,38 @@ mod tests {
 		assert_eq!((walled.emitters, walled.particles, walled.beams, walled.groups.round()), (1.0, 200.0, 1.0, 3.0));
 		assert_eq!((open.card.pass_only, walled.card.pass_only), (0.0, 200.0));
 		assert!(walled.draws < open.draws, "{} {}", walled.draws, open.draws);
+	}
+
+	#[test]
+	fn a_visible_occluded_outline_adds_one_shared_pass() {
+		let count = |enabled: bool, mode: u32, fill: f32, outline: f32, visible: bool, parts: usize| {
+			let mut workspace = InstanceBuilder::new("Workspace");
+			let mut pixels = ViewPixels { width: 1280, height: 720, ..Default::default() };
+			for i in 0..parts {
+				let mark = InstanceBuilder::new("Highlight")
+					.with_property("Enabled", enabled)
+					.with_property("DepthMode", rbx_dom_weak::types::Enum::from_u32(mode))
+					.with_property("FillTransparency", fill)
+					.with_property("OutlineTransparency", outline);
+				let at = Vec3::new(i as f32 * 5.0, 0.0, -20.0);
+				let part = InstanceBuilder::new("Part").with_property("CFrame", crate::scene::build::cframe(Affine3A::from_translation(at)));
+				workspace = workspace.with_child(part.with_child(mark));
+				if visible {
+					pixels.part_pixels.insert(i, 1);
+				}
+			}
+			attributed_counts(workspace, InstanceBuilder::new("Lighting"), Some(&pixels)).total
+		};
+		let off = count(false, 1, 1.0, 0.0, true, 1);
+		let on = count(true, 1, 1.0, 0.0, true, 1);
+		assert_eq!((off.card.outline_passes, on.card.outline_passes), (0.0, 1.0));
+		assert_eq!((on.draws - off.draws, on.triangles - off.triangles), (1.0, 12.0));
+		assert!(((on.gpu_ms.unwrap() - off.gpu_ms.unwrap()) * 1e3 - 6.648).abs() < 1e-9);
+		assert_eq!(count(true, 1, 1.0, 0.0, true, 2).card.outline_passes, 1.0);
+		assert_eq!(count(true, 1, 1.0, 0.0, false, 1).card.outline_passes, 0.0);
+		assert_eq!(count(true, 1, 0.5, 0.0, true, 1).card.outline_passes, 0.0);
+		assert_eq!(count(true, 1, 1.0, 1.0, true, 1).card.outline_passes, 0.0);
+		assert_eq!(count(true, 0, 1.0, 0.0, true, 1).card.outline_passes, 0.0);
 	}
 
 	#[test]

@@ -360,6 +360,9 @@ pub const DESKTOP_CARD: Card = Card {
 	opaque_ms: 0.0235,
 	solid_pass_ms: 0.007,
 	shading_pass_ms: 0.0035,
+	// Studio 0.751.0.7511587, two full-clock sessions at 1280 by 720. Four paired
+	// differences gave 6.648 us at the median, including the mask's twelve triangles.
+	outline_pass_ms: 0.006_647_697_6,
 	triangle_ms: 0.0252,
 	vertex_ms: 0.116,
 	copy_ms: 0.122,
@@ -429,6 +432,8 @@ pub struct Card {
 	/// One solid pass and one active shading class, whatever area they cover.
 	pub solid_pass_ms: f64,
 	pub shading_pass_ms: f64,
+	/// One visible outline-only Highlight composite per view.
+	pub outline_pass_ms: f64,
 	/// A million triangles, a million vertices and a thousand copies drawn, however many draws they take.
 	pub triangle_ms: f64,
 	pub vertex_ms: f64,
@@ -543,6 +548,7 @@ impl Card {
 		by_the_million / 1e6
 			+ card.solid_passes * self.solid_pass_ms
 			+ card.shading_passes * self.shading_pass_ms
+			+ card.outline_passes * self.outline_pass_ms
 			+ card.field_full_passes * self.field_full_pass_ms
 			+ card.field_small_passes * self.field_small_pass_ms
 			+ card.blur_passes * self.blur_pass_ms
@@ -1007,6 +1013,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuOpaque", value: Some(DESKTOP_CARD.opaque_ms), unit: "GPU ms per million opaque pixels", basis: Basis::Fitted, source: gpu_surfaces },
 		Price { key: "gpuSolidPass", value: Some(DESKTOP_CARD.solid_pass_ms), unit: "GPU ms per solid pass", basis: Basis::Fitted, source: gpu_surfaces },
 		Price { key: "gpuShadingPass", value: Some(DESKTOP_CARD.shading_pass_ms), unit: "GPU ms per visible class of shading", basis: Basis::Fitted, source: gpu_surfaces },
+		Price { key: "gpuOutlinePass", value: Some(DESKTOP_CARD.outline_pass_ms), unit: "GPU ms per visible outline-only Highlight pass", basis: Basis::Fitted, source: "Studio 0.751.0.7511587, one occluded outline with transparent fill in two paired sessions, excluding mask triangles" },
 		Price { key: "gpuTriangle", value: Some(DESKTOP_CARD.triangle_ms), unit: "GPU ms per million triangles drawn", basis: Basis::Fitted, source: gpu_source },
 		Price { key: "gpuVertex", value: Some(DESKTOP_CARD.vertex_ms), unit: "GPU ms per million vertices of the parts drawn", basis: Basis::Fitted, source: gpu_source },
 		Price { key: "gpuCopy", value: Some(DESKTOP_CARD.copy_ms), unit: "GPU ms per thousand parts drawn, sharing a draw or not", basis: Basis::Fitted, source: gpu_source },
