@@ -1585,9 +1585,10 @@
 	/// What a frame sets: targets, and the properties of each.
 	type Sets = Vec<(&'static str, serde_json::Value)>;
 
-	/// Two parts, `Board` and `Wall`, with a sign each (`signs`), and a third one, `Stand`; then a frame for each of `frames`: where the camera stands along z (looking down -z) and what is set (target, properties). Each frame's signs as the kept
+	/// Two parts, `Board` and `Wall`, with a sign each (`signs`), and a third one, `Stand`; then a frame for each of `frames`: where the camera
+	/// stands along z (looking down -z, with a field of view of `fov`) and what is set (target, properties). Each frame's signs as the kept
 	/// scene has them and as one resolved anew does: the hashes of their contents, and the whole scene as text.
-	fn signs_over(signs: [InstanceBuilder; 2], frames: &[(f32, Sets)]) -> [Vec<(Vec<u64>, String)>; 2] {
+	fn signs_over(signs: [InstanceBuilder; 2], fov: u32, frames: &[(f32, Sets)]) -> [Vec<(Vec<u64>, String)>; 2] {
 		use rbx_dom_weak::types::{UDim, UDim2};
 		use serde_json::json;
 		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_property("Anchored", true).with_property("CFrame", CFrame::new(Vector3::new(0.0, 5.0, 0.0), Matrix3::identity()));
@@ -1600,7 +1601,7 @@
 				let time = at(frame as u32);
 				let actions: Vec<_> = set.iter().map(|(target, set)| json!({"at": time, "target": target, "set": set})).collect();
 				let playback = serde_json::to_vec(&json!({"frames": [time], "actions": actions})).unwrap();
-				let camera = serde_json::to_vec(&json!([{"at": time, "cframe": [0, 5, z, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": 70}])).unwrap();
+				let camera = serde_json::to_vec(&json!([{"at": time, "cframe": [0, 5, z, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": fov}])).unwrap();
 				let parents = vec![String::new(); if frame == 0 { 3 } else { 0 }];
 				live.push(LiveFrame { scene: (frame == 0).then_some(&first[..]), parents: &parents, refs: &[], playback: &playback, camera: &camera }).unwrap();
 				let mut scene = live.frame().unwrap().clone();
@@ -1640,7 +1641,7 @@
 					let frames = [(30.0, Vec::new()), (*away, hide.clone()), (*away, words("unseen")), (*away, Vec::new()), (30.0, back), (30.0, Vec::new())];
 					let board = InstanceBuilder::new("BillboardGui").with_property("Size", UDim2::new(UDim::new(4.0, 20), UDim::new(2.0, 10)));
 					let wall = InstanceBuilder::new("SurfaceGui");
-					let [kept, anew] = signs_over([board, wall].map(|sign| sign.with_property("ClipsDescendants", clips)), &frames);
+					let [kept, anew] = signs_over([board, wall].map(|sign| sign.with_property("ClipsDescendants", clips)), 70, &frames);
 					let said = format!("{name}, set as it comes: {late}, clips: {clips}");
 					assert_eq!(kept[3].0, kept[1].0, "{said}: what is set out of view waits");
 					for frame in [4, 5] {
@@ -1652,26 +1653,38 @@
 		}
 	}
 
-	/// A sign whose part no view holds may reach into it all the same, and then nothing set in it waits: a billboard as large as its pixels
-	/// make it, one moved by its size (SizeOffset), a SurfaceGui with something far past its face.
+	/// A sign whose part is far to the side of the view may show in it all the same, and then nothing set in it waits: a billboard as wide as its
+	/// pixels make it, one moved by its size (SizeOffset), a SurfaceGui with something far past its face, one seen in a very wide window.
 	#[test]
 	fn a_sign_that_reaches_into_view_from_out_of_it_is_kept_up_to_date() {
-		use rbx_dom_weak::types::{UDim, UDim2, Vector2};
+		use rbx_dom_weak::types::{Enum, UDim, UDim2, Vector2};
 		use serde_json::json;
-		// (beside the camera at z 30, 83 degrees from the way it looks, and 5 studs before it)
-		let beside = || ["Board", "Wall"].map(|part| (part, json!({"CFrame": [-40, 5, 25, 1, 0, 0, 0, 1, 0, 0, 0, 1]}))).to_vec();
-		let words = |text: &str| ["Board.Sign.Words", "Wall.Sign.Words"].map(|words| (words, json!({"Text": text}))).to_vec();
 		let pixels = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
-		let large = InstanceBuilder::new("BillboardGui").with_property("Size", pixels(9000, 200));
-		let offset = InstanceBuilder::new("BillboardGui").with_property("Size", UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0))).with_property("SizeOffset", Vector2::new(8.0, 0.0));
-		for (name, board) in [("large in pixels", large), ("moved by its size", offset)] {
-			let far = InstanceBuilder::new("Frame").with_name("Far").with_property("Position", pixels(4000, 0)).with_property("Size", pixels(50, 50));
-			let frames = [(30.0, beside()), (30.0, words("a")), (30.0, words("b")), (30.0, Vec::new())];
-			let [kept, anew] = signs_over([board, InstanceBuilder::new("SurfaceGui").with_child(far)], &frames);
+		let board = || InstanceBuilder::new("BillboardGui").with_property("Size", UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0)));
+		// (on the side that looks back at the camera)
+		let wall = || InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(2));
+		let far = InstanceBuilder::new("Frame").with_name("Far").with_property("Position", pixels(70_000, 0)).with_property("Size", pixels(8_000, 600));
+		// (which sign it is about, both, the field of view, how far from the camera its part is to the left and how far before it)
+		let cases = [
+			// (80 degrees to the side: 4,370 pixels from the middle of a view of 1920x1080. This one is 4,500 wide on each side of its anchor)
+			("a billboard wide in pixels", 0, [board().with_property("Size", pixels(9_000, 200)), wall()], 70, [394.0, 69.5]),
+			// (to 34 studs from the middle)
+			("a billboard moved by its size", 0, [board().with_property("SizeOffset", Vector2::new(90.0, 0.0)), wall()], 70, [394.0, 69.5]),
+			("a face with something far past it", 1, [board(), wall().with_child(far)], 70, [394.0, 69.5]),
+			// (at 0.97 of the half width of a window five times as wide as high)
+			("a face in a wide window", 1, [board(), wall().with_property("ClipsDescendants", true)], 30, [130.0, 100.0]),
+		];
+		for (name, about, signs, fov, [left, before]) in cases {
+			let there = json!({"CFrame": [-left, 5, 30.0 - before, 1, 0, 0, 0, 1, 0, 0, 0, 1]});
+			let words = |text: &str| vec![(["Board.Sign.Words", "Wall.Sign.Words"][about], json!({"Text": text}))];
+			let frames = [(30.0, ["Board", "Wall"].map(|part| (part, there.clone())).to_vec()), (30.0, words("a")), (30.0, words("b")), (30.0, Vec::new())];
+			let [kept, anew] = signs_over(signs, fov, &frames);
+			for frame in [1, 2] {
+				assert_ne!(kept[frame].0[about], kept[frame - 1].0[about], "{name}, frame {frame}: its words changed");
+			}
 			for (frame, (kept, anew)) in kept.iter().zip(&anew).enumerate() {
 				assert_eq!(kept.1, anew.1, "{name}, frame {frame}");
 			}
-			assert!(kept[2].0.iter().zip(&kept[1].0).all(|(now, before)| now != before), "{name}");
 		}
 	}
 

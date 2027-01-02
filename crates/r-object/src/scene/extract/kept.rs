@@ -537,7 +537,7 @@ impl KeptWalk {
 	/// For a frame drawn by a camera that may show what `view` holds (none: anything): what changed in the ViewportFrame
 	/// worlds of a GUI outside it is read when the GUI comes into it (the GUI keeps what it showed).
 	#[doc(hidden)]
-	pub fn update_seen(&mut self, document: &Document, changes: &Changes, view: Option<guis::ViewCone>) {
+	pub fn update_seen(&mut self, document: &Document, changes: &Changes, view: Option<guis::InFront>) {
 		self.stepped = 0;
 		self.moved = 0;
 		self.frame_edits.clear();
@@ -1443,13 +1443,13 @@ impl KeptWalk {
 	}
 
 	/// The GUIs something in which changed while they were out of view that may show in a frame `view` draws, where they are now.
-	fn guis_in_view_again(&mut self, view: Option<guis::ViewCone>) -> Vec<Ref> {
+	fn guis_in_view_again(&mut self, view: Option<guis::InFront>) -> Vec<Ref> {
 		let behind: Vec<Ref> = self.guis_behind.iter().copied().collect();
 		behind.into_iter().filter(|&gui| view.is_none_or(|view| self.gui_shows(gui, view))).collect()
 	}
 
 	/// Whether the GUI at `referent` may show in a frame `view` draws (a GUI the walk holds no one of: yes).
-	fn gui_shows(&mut self, referent: Ref, view: guis::ViewCone) -> bool {
+	fn gui_shows(&mut self, referent: Ref, view: guis::InFront) -> bool {
 		let Some(index) = self.index(referent) else {
 			return true;
 		};
