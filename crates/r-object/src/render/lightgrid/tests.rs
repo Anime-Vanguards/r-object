@@ -1007,7 +1007,9 @@ pub(crate) use in_test_kit::block;
 		];
 		// (what fills it kept too, each step saying which parts it changed; None where they come, go or change places)
 		let mut fillers = LiveFillers::default();
+		let fill_it = |scene: &Scene| (0..scene.parts.len()).filter(|&place| fill(&scene.parts[place]).is_some()).collect::<Vec<_>>();
 		for step in 0..600 {
+			let (filled, found) = (fill_it(&scene), fillers.found);
 			let light_box = boxes[step / 150];
 			let pos = 2 + random() as usize % (scene.parts.len() - 2);
 			match step % 15 {
@@ -1046,6 +1048,9 @@ pub(crate) use in_test_kit::block;
 			let before = (grid.origin, grid.dims, grid.sky_layers);
 			fillers.changed(&scene, (!matches!(step % 15, 7..=9)).then(|| [pos, 1].into_iter()));
 			grid = build_live(&scene, Some(grid), sun, light_box, None, &mut patches, Some(&mut fillers)).unwrap();
+			// (they are all looked for again only then, and where one comes to fill it or ceases to)
+			let again = step == 0 || matches!(step % 15, 7..=9) || filled != fill_it(&scene);
+			assert_eq!(fillers.found - found, usize::from(again), "step {step}");
 			if matches!(step % 15, 7..=9) && before == (grid.origin, grid.dims, grid.sky_layers) {
 				assert_ne!(grid.change, Change::Anew, "a count or order change rebuilt the grid");
 			}

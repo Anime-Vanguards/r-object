@@ -1422,7 +1422,8 @@
 
 	/// The light grid of a live view, whose list of what fills it goes on from frame to frame, is one built anew, whatever becomes of the
 	/// parts: one that fills nothing goes from before the others, a part is there twice, two change places, a MeshPart ceases to collide and
-	/// does again, one's CFrame is no number for a while, a shape changes its class, each with another part that moves in the frame after.
+	/// does again, one's CFrame is no number for a while, a MeshPart is a NegateOperation for a while, each with another part that moves in
+	/// the two frames after. The list is made anew once for each of these, but for two that change places, and for no move.
 	#[test]
 	fn a_live_views_grid_follows_its_parts() {
 		use super::super::CameraSpec;
@@ -1445,34 +1446,52 @@
 		scene.parts = vec![Arc::new(made("Glow", -50.0, false)), Arc::new(made("A", -32.0, true)), Arc::new(made("B", -10.0, true)), Arc::new(made("C", 11.0, true)), solid(&mesh, true)];
 		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 40.0, 60.0], target: [0.0, 0.0, 0.0], fov: 60.0 }, bloom: false, ..Default::default() }];
 		let kept = ClipKept::live();
-		let mut grids = std::collections::HashSet::new();
-		for frame in 0..18usize {
-			let at = |scene: &Scene, name: &str| scene.parts.iter().position(|part| part.path == name).unwrap();
-			let (a, b, c) = (at(&scene, "A"), at(&scene, "B"), at(&scene, "C"));
-			match frame {
-				1 => drop(scene.parts.remove(0)),
-				3 => scene.parts.insert(a, scene.parts[a].clone()),
-				5 => scene.parts.swap(a, c),
-				7 | 9 => {
-					let mesh = at(&scene, "Mesh");
-					let now = solid(&scene.parts[mesh], frame == 9);
-					scene.parts[mesh] = now;
-				}
-				11 => Arc::make_mut(&mut scene.parts[c]).cframe.translation.y = f32::NAN,
-				13 => Arc::make_mut(&mut scene.parts[c]).cframe.translation.y = 20.0,
-				15 => Arc::make_mut(&mut scene.parts[b]).class = "NegateOperation".into(),
-				0 => {}
-				_ => Arc::make_mut(&mut scene.parts[b]).cframe.translation.y += 4.0,
-			}
-			renderer.render_kept(&scene, &views, &kept).unwrap();
+		let at = |scene: &Scene, name: &str| scene.parts.iter().position(|part| part.path == name).unwrap();
+		// The grid of `scene` is a new one's. Says how many parts fill it, and how many times they were all looked for so far
+		let draw = |scene: &Scene| {
+			renderer.render_kept(scene, &views, &kept).unwrap();
 			let cache = kept.live_cache.lock();
 			let cache = cache.as_ref().expect("a live cache");
-			let light_box = light_box::first(&scene, &views, cache.geometry.framing.camera, Some(&kept.light_boxes));
+			let light_box = light_box::first(scene, &views, cache.geometry.framing.camera, Some(&kept.light_boxes));
 			let grid = &cache.grid.as_ref().expect("a live grid").state;
-			grid.check(&scene, cache.last_grid_sun, light_box);
-			grids.insert(grid.values.clone());
+			grid.check(scene, cache.last_grid_sun, light_box);
+			(grid.fillers, cache.grid_fillers.found)
+		};
+		let lift = |scene: &mut Scene, by: f32| {
+			let b = at(scene, "B");
+			Arc::make_mut(&mut scene.parts[b]).cframe.translation.y += by;
+		};
+		// (the first frame is prepared whole, the next one makes the list)
+		draw(&scene);
+		lift(&mut scene, 4.0);
+		let (mut filled, mut found) = draw(&scene);
+		assert_eq!((filled, found), (4, 1));
+		type Change = fn(&mut Scene, usize, &dyn Fn(&Part, bool) -> Arc<Part>);
+		// (what becomes of the parts, whose it is, how many more fill the grid then, and how often they are all looked for)
+		let changes: [(&str, &str, i32, usize, Change); 9] = [
+			("one that fills nothing goes from before the others", "Glow", 0, 1, |scene, at, _| drop(scene.parts.remove(at))),
+			("a part is there twice", "A", 1, 1, |scene, at, _| scene.parts.insert(at, scene.parts[at].clone())),
+			("two change places", "A", 0, 0, |scene, at, _| scene.parts.swap(at, at + 3)),
+			("a mesh ceases to be solid", "Mesh", -1, 1, |scene, at, solid| scene.parts[at] = solid(&scene.parts[at], false)),
+			("the mesh is solid again", "Mesh", 1, 1, |scene, at, solid| scene.parts[at] = solid(&scene.parts[at], true)),
+			("a CFrame is no number", "C", -1, 1, |scene, at, _| Arc::make_mut(&mut scene.parts[at]).cframe.translation.y = f32::NAN),
+			("the CFrame is one again", "C", 1, 1, |scene, at, _| Arc::make_mut(&mut scene.parts[at]).cframe.translation.y = 20.0),
+			("the mesh is a NegateOperation", "Mesh", -1, 1, |scene, at, _| Arc::make_mut(&mut scene.parts[at]).class = "NegateOperation".into()),
+			("the mesh is a MeshPart again", "Mesh", 1, 1, |scene, at, _| Arc::make_mut(&mut scene.parts[at]).class = "MeshPart".into()),
+		];
+		for (said, whose, more, looks, change) in changes {
+			let place = at(&scene, whose);
+			change(&mut scene, place, &solid);
+			let (now, _) = draw(&scene);
+			assert_eq!(now as i32, filled as i32 + more, "{said}: what fills the grid");
+			// (a grid nothing of which changed isn't built, nor the list made before the next one is)
+			lift(&mut scene, 4.0);
+			let (_, then) = draw(&scene);
+			assert_eq!(then - found, looks, "{said}: how often all the parts are looked through");
+			lift(&mut scene, -4.0);
+			assert_eq!(draw(&scene), (now, then), "{said}: a part that moves has none of them looked for");
+			(filled, found) = (now, then);
 		}
-		assert!(grids.len() > 12, "{} grids of 18 frames", grids.len());
 	}
 
 	/// A live view keeps where its grid's casters stand and what reads it, and looks only at what changed: after every move, removal and

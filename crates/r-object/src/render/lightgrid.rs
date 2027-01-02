@@ -1112,6 +1112,8 @@ pub struct LiveFillers {
 	/// What each one's voxels read of its part ([`encode`]), one after the other
 	keys: Vec<u8>,
 	ranges: Vec<std::ops::Range<usize>>,
+	/// How many times all of the scene's parts were looked through for them (tests)
+	pub found: usize,
 }
 
 impl LiveFillers {
@@ -1169,17 +1171,14 @@ impl LiveFillers {
 #[allow(clippy::too_many_arguments)]
 fn build_grid(scene: &Scene, previous: Option<GridState>, keep: bool, sun: Option<Vec3>, light_box: Option<LightBox>, choose: Option<Choose>, patches: Option<&mut Patches>, live: Option<&mut LiveFillers>) -> Option<GridState> {
 	let need_keys = keep || previous.as_ref().is_some_and(|p| p.detail.is_some());
-	let mut own = None;
-	let all = match live {
-		Some(live) => {
-			if !live.made {
-				*live = LiveFillers::of(scene, true);
-			}
-			&*live
+	let live = live.map(|live| {
+		if !live.made {
+			*live = LiveFillers { found: live.found + 1, ..LiveFillers::of(scene, true) };
 		}
-		None => own.insert(LiveFillers::of(scene, need_keys)),
-	};
-	let LiveFillers { fillers, keys, ranges, .. } = all;
+		&*live
+	});
+	let own = live.is_none().then(|| LiveFillers::of(scene, need_keys));
+	let LiveFillers { fillers, keys, ranges, .. } = live.or(own.as_ref())?;
 	let boxes = fillers.iter().filter(|filler| !matches!(filler.fill, Fill::Hulls) || !filler.hulls.is_empty()).map(|filler| (filler.center, filler.extent));
 	let casters = light_box.map(|light_box| Casters::around(boxes.clone(), light_box, sun));
 	let Place { origin: min, dims, sky_layers, sun_apart } = match (casters, choose) {
@@ -1201,7 +1200,13 @@ fn build_grid(scene: &Scene, previous: Option<GridState>, keep: bool, sun: Optio
 			same_size = Some(Propagated { values, sun: kept_sun, detail, floors: chunk_floors(origin, kept_dims, sky_layers) });
 		}
 	}
-	Some(GridState { sun_apart, ..full(fillers, (keys.clone(), ranges.clone()), (min, dims, sky_layers), keep, sun, same_size) })
+	let laid = (min, dims, sky_layers);
+	// (a list of this build's own gives its keys away, a live one stays for the next frame)
+	let state = match own {
+		Some(LiveFillers { fillers, keys, ranges, .. }) => full(&fillers, (keys, ranges), laid, keep, sun, same_size),
+		None => live.map(|live| full(&live.fillers, (live.keys.clone(), live.ranges.clone()), laid, keep, sun, same_size))?,
+	};
+	Some(GridState { sun_apart, ..state })
 }
 
 /// How far a grid of `dims` voxels reaches, in studs.
