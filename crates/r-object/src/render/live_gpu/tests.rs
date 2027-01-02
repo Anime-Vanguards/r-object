@@ -558,8 +558,9 @@
 	fn laid_out_as(geometry: &prepared::PreparedGeometry, offsets: &[(u32, u32)], instances: &[crate::render::in_draw::InstanceData], fresh: &prepared::Layout) {
 		assert_eq!(geometry.draw_parts, fresh.draw_parts);
 		assert_eq!(offsets.iter().map(|at| at.1).collect::<Vec<_>>(), fresh.offsets.iter().map(|at| at.1).collect::<Vec<_>>());
-		let main = |of: &[Option<(u32, usize)>]| of.iter().map(|main| main.map(|(_, draw)| draw)).collect::<Vec<_>>();
-		assert_eq!(main(&geometry.part_draws), main(&fresh.part_draws));
+		for (index, (part, &(instance, draw))) in geometry.parts.iter().zip(offsets).enumerate() {
+			assert_eq!(geometry.part_draws[index], part.main.map(|(main, at)| (instance + main, draw as usize + at)), "part {index}");
+		}
 		for (index, (draw, laid)) in geometry.draws.iter().zip(&fresh.draws).enumerate() {
 			assert_eq!(draw.decal_order, laid.decal_order, "draw {index}");
 			assert_eq!(instances[draw.instance as usize].model, fresh.instances[laid.instance as usize].model, "draw {index}");
@@ -624,6 +625,45 @@
 			in_place += usize::from(cache.offsets != fresh.offsets);
 		}
 		assert!(in_place > 12, "{in_place} of 24 frames");
+	}
+
+	/// Parts that changed places in the draw order show as in a frame drawn from nothing, whatever lays all the draws out again after it and
+	/// numbers their instances anew: another material, a part that goes, one that comes. So does the Highlight of one that changed places.
+	#[test]
+	fn parts_that_changed_places_show_as_drawn_anew() {
+		use super::super::CameraSpec;
+
+		let state = FixtureState::new("changed-places");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let views = [ViewRequest { width: 96, height: 64, camera: CameraSpec::LookAt { eye: [2.0, 4.0, 40.0], target: [2.0, 0.0, 0.0], fov: 45.0 }, bloom: false, ..Default::default() }];
+		let colors = [Vec3::new(0.9, 0.1, 0.1), Vec3::new(0.1, 0.2, 0.9), Vec3::new(0.2, 0.8, 0.2)];
+		const NEON: u32 = 288;
+		// (each of its own size, so that one drawn with another's instance shows. The last is Neon, which goes down after the plastic ones: with the
+		// first Neon too everything is laid out again, in the same order)
+		let made = |index: usize, x: f32| Arc::new(Part { path: format!("P{index}"), cframe: Affine3A::from_translation(Vec3::new(x, 0.0, 0.0)), size: Vec3::new(2.0 + index as f32, 7.0 - 2.0 * index as f32, 3.0), color: colors[index], material: if index == 2 { NEON } else { 256 }, ..block(Vec3::ZERO, Vec3::ONE) });
+		for then in ["another material", "one goes", "one comes", "nothing"] {
+			for lit in [None, Some(0), Some(1)] {
+				let mut scene = Scene { live: true, parts: vec![made(0, 4.0), made(1, 12.0), made(2, 18.0)], ..Default::default() };
+				scene.highlights.extend(lit.map(|part| Highlight { parts: vec![part], fill_color: Vec3::new(1.0, 1.0, 0.0), fill_transparency: 0.5, outline_color: Vec3::ONE, outline_transparency: 0.0, depth_mode: 0 }));
+				let kept = ClipKept::live();
+				for frame in 0..6usize {
+					match (frame, then) {
+						// (to the cell before: first in the order now, its instance still the second; and back again at the end)
+						(1, _) => Arc::make_mut(&mut scene.parts[1]).cframe.translation.x = -6.0,
+						(2, "another material") => Arc::make_mut(&mut scene.parts[0]).material = NEON,
+						(2, "one goes") => drop(scene.parts.pop()),
+						(2, "one comes") => scene.parts.push(made(2, -14.0)),
+						(4, _) => Arc::make_mut(&mut scene.parts[1]).cframe.translation.x = 10.0,
+						_ => {}
+					}
+					let (live, _) = renderer.render_kept(&scene, &views, &kept).unwrap();
+					let (anew, _) = renderer.render_kept(&scene, &views, &ClipKept::new()).unwrap();
+					let other = live[0].rgba.iter().zip(&anew[0].rgba).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+					assert_eq!(other, 0, "{then}, highlighted {lit:?}, frame {frame}: channels that differ");
+				}
+			}
+		}
 	}
 
 	/// Multi-frame live GPU parity: `ClipKept::live()` (`LiveGpuCache` + `GpuScene` + fast effect
