@@ -468,12 +468,14 @@ impl Renderer {
 				listed: arc.listed.clone(),
 				clip_geom_id: 0,
 				frame_views: arc.frame_views.clone(),
+				since: arc.since.clone(),
 			},
 		};
 		let mut draws = prev_geom.draws;
 		let mut parts = prev_geom.parts;
 		let mut part_draws = prev_geom.part_draws;
 		let mut draw_parts = prev_geom.draw_parts;
+		let prev_id = prev_geom.since.id;
 		let prev_had_organic = prev_geom.organic_noise.is_some();
 		let mut organic_noise = prev_geom.organic_noise;
 		let surface_maps = prev_geom.surface_maps;
@@ -1310,6 +1312,12 @@ impl Renderer {
 			listed,
 			clip_geom_id: 0,
 			frame_views: if organic_changed { Arc::new(std::sync::OnceLock::new()) } else { prev_frame_views },
+			since: if layout_changed {
+				prepared::Since::new(0, Vec::new(), Vec::new())
+			} else {
+				let changed = fast_patches.iter().map(|&(pos, ..)| pos).chain(skinned_patches.iter().map(|&(pos, _)| pos)).chain(full_reprepare.iter().copied());
+				prepared::Since::new(prev_id, changed.map(|pos| pos as u32).collect(), moves)
+			},
 		});
 		cache.geometry = prepared_geom.clone();
 		*clip.live_cache.lock() = Some(cache);

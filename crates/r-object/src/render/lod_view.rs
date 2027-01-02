@@ -21,6 +21,7 @@ pub struct LodView {
 	/// level-of-detail representation (which holds the levels Roblox made) did not load, and r-object draws
 	/// them at full detail
 	pub unchained: usize,
-	/// Per mesh (its content URI) whose copies step: copies at each level and left out (the sixth)
+	/// Per mesh (its content URI) whose copies step: copies at each level and left out (the sixth). Empty for a live view
+	/// (levels::KeptView), which would name every mesh again in each frame
 	pub meshes: BTreeMap<String, [usize; 6]>,
 }

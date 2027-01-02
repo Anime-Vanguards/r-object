@@ -517,6 +517,7 @@ fn test_dummy_geom(gpu: &crate::render::gpu::Gpu, draws: Vec<DrawItem>, draw_par
 		listed: Arc::new(std::sync::OnceLock::new()),
 		clip_geom_id: 0,
 		frame_views: Arc::new(std::sync::OnceLock::new()),
+		since: Default::default(),
 	}
 }
 

@@ -109,6 +109,27 @@ impl KeptState {
 	}
 }
 
+/// Which preparation of a live scene this is and what it changed since another, for what a view keeps of it from frame to
+/// frame ([`super::levels::KeptView`]).
+#[derive(Clone, Debug, Default)]
+pub struct Since {
+	/// This preparation, no other's (0: nothing follows it)
+	pub id: u64,
+	/// The one it was made from with every draw in its place (0: made anew, or laid out anew)
+	pub from: u64,
+	/// The parts whose draws may be others than that one's
+	pub parts: Vec<u32>,
+	/// What moved that one's draws to their places in this one, one after the other ([`reorder`])
+	pub moves: Vec<Move>,
+}
+
+impl Since {
+	pub fn new(from: u64, parts: Vec<u32>, moves: Vec<Move>) -> Self {
+		static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+		Self { id: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), from, parts, moves }
+	}
+}
+
 /// A part's draws that went to another place in the order: those from `start` to `end`, turned by `by` places (to the right; to the
 /// left for a negative one), the part's own past the others or the others past them.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,6 +266,7 @@ pub struct PreparedGeometry {
 	/// Cached `[organic_noise, surface_albedo, surface_normal]` views (all loaded whole) so
 	/// `frame_bind_group` avoids per-call texture mutex locks.
 	pub frame_views: Arc<std::sync::OnceLock<[wgpu::TextureView; 3]>>,
+	pub since: Since,
 }
 
 impl PreparedGeometry {
@@ -286,6 +308,7 @@ impl PreparedGeometry {
 			listed: self.listed.clone(),
 			clip_geom_id: self.clip_geom_id,
 			frame_views: self.frame_views.clone(),
+			since: Since::default(),
 		}
 	}
 

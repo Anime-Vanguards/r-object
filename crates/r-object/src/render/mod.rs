@@ -88,6 +88,9 @@ pub struct ClipKept {
 	/// Persistent live-frame GPU scene state
 	#[doc(hidden)]
 	pub live_cache: Mutex<Option<live_gpu::LiveGpuCache>>,
+	/// Its last view's draws at their levels of detail (levels)
+	#[doc(hidden)]
+	pub view_draws: Mutex<levels::KeptView>,
 	#[doc(hidden)]
 	pub maps: streaming::MapStream,
 	#[doc(hidden)]
@@ -4426,6 +4429,7 @@ impl Renderer {
 			let one = views.len() == 1;
 			if !one {
 				kept.shadows.forget();
+				kept.view_draws.lock().forget();
 			}
 			one
 		});
@@ -4563,20 +4567,32 @@ impl Renderer {
 			// quality level: its own copy of the draws while it draws
 			let client = view.quality.filter(|_| view.lod.is_none()).map(|level| crate::lod::Lod { quality: level.clamp(1, crate::quality::TOP), cull: true });
 			// (an orthographic view is drawn at full detail: which its distances leave out is not documented)
+			// (a live clip's one view goes on from its last frame's)
+			let view_draws = kept.map(|(kept, _)| kept).filter(|kept| kept.live_gpu && views.len() == 1).map(|kept| &kept.view_draws);
 			let lod = view.lod.or(client).map(|lod| (lod, view.camera.place(prepared.bounds, view.width.max(1), view.height.max(1)))).filter(|(_, camera)| camera.pull == 0.0).map(|(lod, camera)| {
-				let (geometry, report) = levels::for_view(scene, &prepared.geometry, &camera, lod, client.is_some(), view_quality(view, &scene.environment).water_mirror > 0.0);
+				let mirrors = view_quality(view, &scene.environment).water_mirror > 0.0;
+				let (geometry, report) = match view_draws {
+					Some(kept) => kept.lock().view(scene, &prepared.geometry, &camera, lod, client.is_some(), mirrors),
+					None => levels::for_view(scene, &prepared.geometry, &camera, lod, client.is_some(), mirrors),
+				};
 				if let Some(geometry) = geometry {
 					prepared.casters = Some(std::mem::replace(&mut prepared.geometry, Arc::new(geometry)));
 				}
 				report
 			});
+			if let (Some(kept), None) = (view_draws, &lod) {
+				kept.lock().forget();
+			}
 			if let Some(before_draw) = before_draw.take() {
 				before_draw();
 			}
 			prepared.view = index;
 			let pending = self.render_view(scene, &prepared, view, &view_guis, &groups, &mut stats, (&view_lease, video, ao, kept_shadows));
 			if let Some(shared) = prepared.casters.take() {
-				prepared.geometry = shared;
+				let drawn = std::mem::replace(&mut prepared.geometry, shared);
+				if let (Some(kept), Ok(drawn)) = (view_draws, Arc::try_unwrap(drawn)) {
+					kept.lock().give_back(drawn);
+				}
 			}
 			let pending = match lod {
 				Some(report) => pending.map(|pending| pending.with_lod(report)),
@@ -5817,6 +5833,10 @@ impl Renderer {
 		let (keyed, has_key, geometry) = if let Some(geometry) = fast_geometry {
 			(prepare_start, false, geometry)
 		} else {
+			// (the last view's draws hold meshes and materials that this one may not have, and the GPU may need their room)
+			if let Some(clip) = clip {
+				clip.view_draws.lock().forget();
+			}
 			// Streaming geometry can be incomplete. Never share it with a capture
 			// through an immutable scene key, even when the scene itself isn't mutable.
 			// (a ViewportFrame's world keeps what it prepared completely: prepare_geometry)
@@ -6634,6 +6654,7 @@ impl Renderer {
 			listed: Arc::new(std::sync::OnceLock::new()),
 			clip_geom_id,
 			frame_views: Arc::new(std::sync::OnceLock::new()),
+			since: prepared::Since::new(0, Vec::new(), Vec::new()),
 		};
 		if none {
 			instances.clear();

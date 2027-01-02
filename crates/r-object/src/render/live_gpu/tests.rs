@@ -745,49 +745,71 @@
 		}
 	}
 
+	/// A renderer that has the picture of [`crowd_part`]'s decals, and 400 of those parts, every ninth a MeshPart of three levels of detail.
+	fn crowd(state: &FixtureState) -> (crate::render::Renderer, Scene) {
+		use super::super::docs_meshes_tests::{WHITE, mesh_file, square};
+		use crate::render::fixture_state::file_uri;
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = crate::render::Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let mut picture = r_object_image::Image::from_rgba8(8, 8, [200u8, 40, 40, 255].repeat(64));
+		r_object_image::generate_mips_with(&mut picture, r_object_image::MipFilter::Triangle, true);
+		let (path, key) = (state.path().join("sticker.tex"), crate::render::texels::image_key(STICKER));
+		assert!(super::super::texture_files::write(&path, &picture, TextureUse::Color));
+		renderer.textures.get_or_load(&(super::super::content_key(&key), TextureUse::Color), || super::super::texture_files::open(&path, &key).ok_or_else(|| anyhow!("a picture"))).unwrap();
+		let mesh = state.path().join("steps.mesh");
+		std::fs::write(&mesh, mesh_file(&[vec![square(WHITE); 4], vec![square(WHITE); 2], vec![square(WHITE)]], false)).unwrap();
+		let mut parts: Vec<Arc<Part>> = (0..400).map(crowd_part).collect();
+		for part in parts.iter_mut().step_by(9) {
+			let part = Arc::make_mut(part);
+			part.class = "MeshPart".into();
+			part.geometry = Geometry::MeshPart { mesh: file_uri(&mesh), initial_size: Vec3::splat(4.0), fidelity: crate::lod::AUTOMATIC };
+		}
+		(renderer, Scene { live: true, play: true, parts, ..Default::default() })
+	}
+
+	const STICKER: &str = "rbxassetid://990044";
+
+	/// A block with none, one or two decals, whose order goes by their draws' places.
+	fn crowd_part(index: usize) -> Arc<Part> {
+		let at = Vec3::new((index * 37 % 900) as f32 - 450.0, (index % 7) as f32, -((index * 53 % 1_400) as f32));
+		let sticker = |z_index| crate::scene::Decal { surface: Default::default(), face: 1, texture: STICKER.into(), color: Vec3::ONE, transparency: 0.0, z_index, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
+		let decals = (0..index % 3).map(|at| sticker(at as i32)).collect();
+		Arc::new(Part { path: format!("Workspace.P{index}"), cframe: Affine3A::from_translation(at), size: Vec3::splat(0.3 + (index % 11) as f32), material: if index.is_multiple_of(4) { 1568 } else { 256 }, seed: 7, decals, ..block(Vec3::ZERO, Vec3::ONE) })
+	}
+
+	/// What changes of the [`crowd`] before frame `frame`: a few parts move a little, to another cell of the draw order near or far and back,
+	/// fade and grow, and some come and go.
+	fn stir(scene: &mut Scene, frame: usize) {
+		for step in 0..12 {
+			let place = (frame * 31 + step * 17) % scene.parts.len();
+			let part = Arc::make_mut(&mut scene.parts[place]);
+			// (a part that fades or grows has them all laid out again at times: every third frame has some)
+			match if frame.is_multiple_of(3) { step % 4 } else { step % 2 } {
+				0 => part.cframe.translation.x += 0.5,
+				1 => part.cframe.translation.x += [130.0, -400.0, 60.0, 300.0][frame % 4],
+				2 => part.transparency = if part.transparency > 0.0 { 0.0 } else { 0.4 },
+				_ => part.size *= if part.size.x > 3.0 { 0.2 } else { 3.0 },
+			}
+		}
+		match frame {
+			9 => scene.parts.extend((400..420).map(crowd_part)),
+			15 => drop(scene.parts.drain(40..90)),
+			_ => {}
+		}
+	}
+
 	/// Parts that fade, grow, come, go and move to another cell of the draw order, a few in each frame, near and far and back: the draws
 	/// are in a new layout's order all along, and mostly get there without one.
 	#[test]
 	fn a_live_views_draws_go_to_their_places_in_the_order() {
-		use super::super::{CameraSpec, ClipKept, Renderer, ViewRequest};
+		use super::super::{CameraSpec, ClipKept, ViewRequest};
 
 		let state = FixtureState::new("draws-in-place");
-		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
-		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
-		let uri = "rbxassetid://990044";
-		let mut picture = r_object_image::Image::from_rgba8(8, 8, [200u8, 40, 40, 255].repeat(64));
-		r_object_image::generate_mips_with(&mut picture, r_object_image::MipFilter::Triangle, true);
-		let (path, key) = (state.path().join("sticker.tex"), crate::render::texels::image_key(uri));
-		assert!(super::super::texture_files::write(&path, &picture, TextureUse::Color));
-		renderer.textures.get_or_load(&(super::super::content_key(&key), TextureUse::Color), || super::super::texture_files::open(&path, &key).ok_or_else(|| anyhow!("a picture"))).unwrap();
-		// (none, one or two decals each, whose order goes by their draws' places)
-		let made = |index: usize| {
-			let at = Vec3::new((index * 37 % 900) as f32 - 450.0, (index % 7) as f32, -((index * 53 % 1_400) as f32));
-			let sticker = |z_index| crate::scene::Decal { surface: Default::default(), face: 1, texture: uri.into(), color: Vec3::ONE, transparency: 0.0, z_index, tiling: None, uv_offset: [0.0; 2], uv_scale: [1.0; 2] };
-			let decals = (0..index % 3).map(|at| sticker(at as i32)).collect();
-			Arc::new(Part { path: format!("Workspace.P{index}"), cframe: Affine3A::from_translation(at), size: Vec3::splat(0.3 + (index % 11) as f32), material: if index.is_multiple_of(4) { 1568 } else { 256 }, seed: 7, decals, ..block(Vec3::ZERO, Vec3::ONE) })
-		};
-		let mut scene = Scene { live: true, play: true, ..Default::default() };
-		scene.parts = (0..400).map(made).collect();
+		let (renderer, mut scene) = crowd(&state);
 		let kept = ClipKept::live();
 		let mut in_place = 0;
 		for frame in 0..24usize {
-			for step in 0..12 {
-				let place = (frame * 31 + step * 17) % scene.parts.len();
-				let part = Arc::make_mut(&mut scene.parts[place]);
-				// (a part that fades or grows has them all laid out again at times: every third frame has some)
-				match if frame.is_multiple_of(3) { step % 4 } else { step % 2 } {
-					0 => part.cframe.translation.x += 0.5,
-					1 => part.cframe.translation.x += [130.0, -400.0, 60.0, 300.0][frame % 4],
-					2 => part.transparency = if part.transparency > 0.0 { 0.0 } else { 0.4 },
-					_ => part.size *= if part.size.x > 3.0 { 0.2 } else { 3.0 },
-				}
-			}
-			match frame {
-				9 => scene.parts.extend((400..420).map(made)),
-				15 => drop(scene.parts.drain(40..90)),
-				_ => {}
-			}
+			stir(&mut scene, frame);
 			let view = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, 12.0, 40.0], target: [0.0, 0.0, -400.0], fov: 60.0 }, width: 64, height: 36, ..Default::default() };
 			renderer.render_kept(&scene, std::slice::from_ref(&view), &kept).unwrap();
 			let cache = kept.live_cache.lock();
@@ -836,6 +858,114 @@
 					assert_eq!(other, 0, "{then}, highlighted {lit:?}, frame {frame}: channels that differ");
 				}
 			}
+		}
+	}
+
+	/// Whether two views draw alike at their levels of detail: each draw's triangles, instance, place in the blending, boxes, mesh and material.
+	fn drawn_alike(a: &Option<prepared::PreparedGeometry>, b: &Option<prepared::PreparedGeometry>) -> bool {
+		let of = |draw: &crate::render::in_draw::DrawItem| ((draw.indices.clone(), draw.instance, draw.transparent, draw.center, draw.bound), draw.drawn_bounds, [Arc::as_ptr(&draw.mesh) as usize, Arc::as_ptr(&draw.material) as usize]);
+		match (a, b) {
+			(Some(a), Some(b)) => a.draws.len() == b.draws.len() && a.draws.iter().zip(&b.draws).all(|(a, b)| of(a) == of(b)),
+			(a, b) => a.is_none() && b.is_none(),
+		}
+	}
+
+	/// The draws a live view keeps from frame to frame are the ones a view made anew has, as parts move, fade, grow, come and go and
+	/// the camera and its graphics quality change: what is left out, the levels, the order, the instances and the boxes.
+	#[test]
+	fn a_live_views_kept_draws_are_a_new_views() {
+		use super::super::levels::{self, KeptView};
+		use super::super::{CameraSpec, ClipKept, ViewRequest};
+		use crate::lod::Lod;
+
+		let state = FixtureState::new("kept-view-draws");
+		let (renderer, mut scene) = crowd(&state);
+		let kept = ClipKept::live();
+		let mut own = KeptView::default();
+		let (mut out, mut moved, mut went_on, mut stepped, mut last) = (Vec::new(), 0, 0, 0, [0; 5]);
+		for frame in 0..24usize {
+			stir(&mut scene, frame);
+			// (still at times, as a player's camera is, and never moved in a frame that lays everything out anew: [`stir`])
+			let along = (frame.div_ceil(3)) as f32 * 40.0;
+			let camera = CameraSpec::LookAt { eye: [along, 12.0, 40.0 - along], target: [along * 0.5, 0.0, -400.0], fov: 60.0 };
+			let quality = if frame < 18 { 10 } else { 4 };
+			let view = ViewRequest { camera: camera.clone(), width: 64, height: 36, quality: Some(quality), ..Default::default() };
+			renderer.render_kept(&scene, std::slice::from_ref(&view), &kept).unwrap();
+			let geometry = {
+				let cache = kept.live_cache.lock();
+				let cache = cache.as_ref().expect("a live cache");
+				laid_out_as(&cache.geometry, &cache.offsets, &cache.instances, &prepared::Layout::of(&cache.geometry.parts));
+				cache.geometry.clone()
+			};
+			moved += geometry.since.moves.len();
+			let camera = camera.place(None, 64, 36);
+			let lod = Lod { quality, cull: true };
+			let mirrors = frame % 8 < 6;
+			let (anew, report) = levels::for_view(&scene, &geometry, &camera, lod, true, mirrors);
+			let (goes_on, kept_report) = own.view(&scene, &geometry, &camera, lod, true, mirrors);
+			assert_eq!((report.culled, report.levels, report.unchained), (kept_report.culled, kept_report.levels, kept_report.unchained), "frame {frame}");
+			out.push(report.culled);
+			assert!(drawn_alike(&goes_on, &anew), "frame {frame}");
+			let goes_on = goes_on.expect("some parts are left out, others are at lower levels");
+			// (made from the last frame's draws, not anew)
+			let kept = goes_on.since.from != 0;
+			went_on += usize::from(kept);
+			stepped += usize::from(kept && report.levels != last);
+			last = report.levels;
+			own.give_back(goes_on);
+		}
+		assert!(out.iter().any(|&culled| culled != out[0]), "the views don't always leave the same parts out: {out:?}");
+		assert!(went_on > 10, "{went_on} of 24 frames go on from the last one's draws");
+		assert!(stepped > 5 && last.iter().filter(|&&meshes| meshes > 0).count() == 3, "{stepped} of those with meshes at other levels, at last {last:?}");
+		assert!(moved > 20, "parts go to other places in the order without laying them all out again: {moved}");
+		// (and a clip that goes on otherwise holds none of them: a frame at full detail, one of two views, another scene)
+		let view = |quality| ViewRequest { width: 64, height: 36, quality, ..Default::default() };
+		let at_levels = || {
+			renderer.render_kept(&scene, &[view(Some(4))], &kept).unwrap();
+			kept.view_draws.lock().held()
+		};
+		assert!(at_levels() > 300);
+		renderer.render_kept(&scene, &[view(None)], &kept).unwrap();
+		assert_eq!(kept.view_draws.lock().held(), 0, "a frame at full detail");
+		assert!(at_levels() > 300);
+		renderer.render_kept(&scene, &[view(Some(4)), view(Some(10))], &kept).unwrap();
+		assert_eq!(kept.view_draws.lock().held(), 0, "two views");
+		assert!(at_levels() > 300);
+		renderer.render_kept(&Scene { live: true, ..Default::default() }, &[view(Some(4))], &kept).unwrap();
+		assert_eq!(kept.view_draws.lock().held(), 0, "a scene of nothing");
+	}
+
+	/// Draws given back late are not taken for another view's: of two drawn at a time the later one's stay, in whatever order they come back,
+	/// and none come back to a clip that has forgotten them.
+	#[test]
+	fn draws_given_back_late_are_not_taken_for_another_views() {
+		use super::super::levels::{self, KeptView};
+		use super::super::{CameraSpec, ClipKept, ViewRequest};
+		use crate::lod::Lod;
+
+		let state = FixtureState::new("draws-given-back");
+		let (renderer, scene) = crowd(&state);
+		let kept = ClipKept::live();
+		for _ in 0..2 {
+			renderer.render_kept(&scene, &[ViewRequest { width: 64, height: 36, ..Default::default() }], &kept).unwrap();
+		}
+		let geometry = kept.live_cache.lock().as_ref().expect("a live cache").geometry.clone();
+		let seen = |z: f32, quality: u32| (CameraSpec::LookAt { eye: [0.0, 12.0, z], target: [0.0, 0.0, z - 400.0], fov: 60.0 }.place(None, 64, 36), Lod { quality, cull: true });
+		let [near, far] = [seen(40.0, 4), seen(-600.0, 10)];
+		for late_first in [true, false] {
+			let mut own = KeptView::default();
+			let view = |own: &mut KeptView, (camera, lod): &(crate::render::camera::Camera, Lod)| own.view(&scene, &geometry, camera, *lod, true, true).0.expect("parts left out");
+			let (first, second) = (view(&mut own, &near), view(&mut own, &far));
+			assert!(!drawn_alike(&Some(geometry.with_draws(first.draws.clone())), &Some(geometry.with_draws(second.draws.clone()))), "the two draw otherwise");
+			let [a, b] = if late_first { [second, first] } else { [first, second] };
+			own.give_back(a);
+			own.give_back(b);
+			let (next, _) = own.view(&scene, &geometry, &far.0, far.1, true, true);
+			assert!(next.as_ref().is_some_and(|next| next.since.from != 0), "it goes on from the later view's");
+			assert!(drawn_alike(&next, &levels::for_view(&scene, &geometry, &far.0, far.1, true, true).0), "late first: {late_first}");
+			own.forget();
+			own.give_back(next.unwrap());
+			assert_eq!(own.held(), 0, "forgotten meanwhile");
 		}
 	}
 
