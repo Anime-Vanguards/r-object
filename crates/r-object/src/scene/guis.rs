@@ -955,12 +955,12 @@ fn content(
 }
 
 /// A world GUI in the form a kept scene holds it, for comparing a kept scene with one read anew: a SurfaceGui or
-/// BillboardGui with no ViewportFrame is kept by its pruned DOM's hash, without serialised bytes ([`content`]'s
+/// BillboardGui is kept by its pruned DOM's hash, without serialised bytes ([`content`]'s
 /// `direct_dom_only`), where a scene read anew serialises it. A GUI drawn as a solid fill has no DOM to hash and is
 /// compared by its fill alone.
 #[doc(hidden)]
 pub fn kept_world_form(gui: &mut Gui) {
-	if !gui.viewports.is_empty() || !matches!(gui.kind, GuiKind::Surface(_) | GuiKind::Billboard(_)) {
+	if !matches!(gui.kind, GuiKind::Surface(_) | GuiKind::Billboard(_)) {
 		return;
 	}
 	let base = gui.dom.as_ref().map_or(0, |dom| hash_gui_dom_full(&dom.dom, dom.root, false).0);
@@ -2310,7 +2310,7 @@ pub(crate) struct ReadGui {
 
 /// Like [`read`], with `keep` also returning an incremental [`GuiPatchCache`] for pure 2D world GUIs
 /// so subsequent descendant property changes patch `GuiDom` and `base_content_hash` in place, and the [`GuiWorlds`] of one
-/// with `ViewportFrame`s. `direct_world`: a world GUI without ViewportFrames is kept as its pruned DOM's hash, without its
+/// with `ViewportFrame`s. `direct_world`: a world GUI is kept as its pruned DOM's hash, without its
 /// serialised bytes, for an in-process `r-interface` that draws it from [`GuiDom`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn read_inner(
@@ -2396,9 +2396,10 @@ pub(crate) fn read_inner(
 		let grounds: Vec<Ref> = viewports.iter().filter(|viewport| grounded(viewport)).map(|viewport| viewport.frame).collect();
 		let allow_scale_invariant = viewports.is_empty() && clips && matches!(&kind, GuiKind::Billboard(bb) if bb.size[1] == 0.0 && bb.size[3] == 0.0);
 		let allow_text = !viewports.iter().any(Viewport::has_world) && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
-		let direct_dom_only = direct_world && viewports.is_empty() && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
-		// (a patch would write a changed TextStroke into the image's own content)
-		let build_patch = keep && direct_world && text_stroke.is_none();
+		// (drawn from the DOM: in r-interface's own process, and by the DOM written out for another's)
+		let direct_dom_only = direct_world && matches!(kind, GuiKind::Surface(_) | GuiKind::Billboard(_));
+		// (a patch would write a changed TextStroke into the image's own content, and knows nothing of frames drawn apart)
+		let build_patch = keep && direct_world && text_stroke.is_none() && viewports.is_empty();
 		let read = content(document, referent, &drawn, &holders(&viewports), &shapes, &grounds, text_stroke.is_some(), allow_solid_fill, allow_scale_invariant, allow_text, direct_dom_only, build_patch);
 		// a stroke is drawn apart where every image of the GUI holds letters and nothing else
 		let letters = |content: &GuiContent| content.text == Some(TextPanel::Clear) && viewports.iter().all(|viewport| viewport.over().is_none() || viewport.over_text());
