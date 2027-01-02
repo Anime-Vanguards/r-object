@@ -1635,6 +1635,9 @@
 				// (the one resolved anew has Roblox's own GUI too)
 				scene.guis.retain(|gui| !matches!(gui.kind, crate::scene::guis::GuiKind::Screen(_) | crate::scene::guis::GuiKind::Chrome(_)));
 				assert_eq!(scene.guis.len(), 2, "frame {frame}");
+				if let super::Mode::Kept = mode {
+					unwritten(&scene.guis, frame);
+				}
 				drawn.push((scene.guis.iter().map(|gui| gui.content_hash).collect::<Vec<_>>(), without_referents(&super::compared(&scene))));
 			}
 			drawn
@@ -1648,6 +1651,14 @@
 			} else if away(frame - 1) {
 				assert_eq!(now.0, before.0, "frame {frame}: out of view");
 			}
+		}
+	}
+
+	/// A live scene's world GUIs are kept as what r-interface draws them from in its own process, and not written out, also with pictures and
+	/// ViewportFrames drawn apart.
+	fn unwritten(guis: &[crate::scene::guis::Gui], frame: impl std::fmt::Display) {
+		for gui in guis {
+			assert!(gui.content.is_empty() && gui.dom.is_some(), "frame {frame}: {} is written out, {} bytes", gui.path, gui.content.len());
 		}
 	}
 
@@ -1681,6 +1692,9 @@
 				// (the one resolved anew has Roblox's own GUI too)
 				scene.guis.retain(|gui| !matches!(gui.kind, crate::scene::guis::GuiKind::Screen(_) | crate::scene::guis::GuiKind::Chrome(_)));
 				assert_eq!(scene.guis.len(), 2, "frame {frame}: both signs");
+				if let super::Mode::Kept = mode {
+					unwritten(&scene.guis, frame);
+				}
 				(scene.guis.iter().map(|gui| gui.content_hash).collect(), without_referents(&super::compared(&scene)))
 			};
 			frames.iter().enumerate().map(frame_of).collect()
