@@ -109,6 +109,97 @@ impl KeptState {
 	}
 }
 
+/// A part's draws that went to another place in the order: those from `start` to `end`, turned by `by` places (to the right; to the
+/// left for a negative one), the part's own past the others or the others past them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Move {
+	pub start: u32,
+	pub end: u32,
+	pub by: i32,
+}
+
+impl Move {
+	pub fn range(&self) -> std::ops::Range<usize> {
+		self.start as usize..self.end as usize
+	}
+
+	/// Moves what is kept of each draw as the draws moved.
+	pub fn apply<T>(&self, kept: &mut [T]) {
+		let kept = &mut kept[self.range()];
+		if self.by >= 0 {
+			kept.rotate_right(self.by as usize);
+		} else {
+			kept.rotate_left(self.by.unsigned_abs() as usize);
+		}
+	}
+}
+
+/// More parts than this that change places are laid out anew with all the others.
+const MOST_MOVED: usize = 96;
+
+/// Puts the parts that came to another group ([`draw_group`]; each with the one it was of) at their places in [`draw_order`]: as
+/// [`Layout::of`] orders the draws, but for the instances, which stay where they are. None where all are to be laid out anew.
+#[doc(hidden)]
+pub fn reorder(parts: &[Arc<PreparedPart>], draws: &mut [DrawItem], draw_parts: &mut [u32], part_draws: &mut [Option<(u32, usize)>], offsets: &mut [(u32, u32)], crossings: &[(usize, (bool, i64))]) -> Option<Vec<Move>> {
+	let mut waiting: HashMap<usize, (bool, i64)> = HashMap::new();
+	for &(pos, old) in crossings {
+		// (one prepared twice came from the first)
+		waiting.entry(pos).or_insert(old);
+	}
+	if waiting.len() > MOST_MOVED || waiting.iter().any(|(&pos, old)| old.1 == i64::MIN || draw_group(&parts[pos]).1 == i64::MIN) {
+		return None;
+	}
+	let mut order: Vec<usize> = waiting.keys().copied().collect();
+	order.sort_unstable();
+	let mut moves = Vec::new();
+	for pos in order {
+		waiting.remove(&pos);
+		// (the draws are in order by these all along: those yet to be put at their places by the group they came from)
+		let key = |draw_parts: &[u32], slot: usize| {
+			let owner = draw_parts[slot] as usize;
+			(waiting.get(&owner).copied().unwrap_or_else(|| draw_group(&parts[owner])), owner)
+		};
+		let own = (draw_group(&parts[pos]), pos);
+		let count = parts[pos].draws.len();
+		let start = offsets[pos].1 as usize;
+		let first_past = |mut low: usize, mut high: usize| {
+			while low < high {
+				let middle = (low + high) / 2;
+				if key(draw_parts, middle) < own {
+					low = middle + 1;
+				} else {
+					high = middle;
+				}
+			}
+			low
+		};
+		let moved = if start + count < draw_parts.len() && key(draw_parts, start + count) < own {
+			Move { start: start as u32, end: first_past(start + count, draw_parts.len()) as u32, by: -(count as i32) }
+		} else if start > 0 && key(draw_parts, start - 1) > own {
+			Move { start: first_past(0, start) as u32, end: (start + count) as u32, by: count as i32 }
+		} else {
+			continue;
+		};
+		moved.apply(draws);
+		moved.apply(draw_parts);
+		let mut slot = moved.start as usize;
+		while slot < moved.end as usize {
+			let owner = draw_parts[slot] as usize;
+			let was = std::mem::replace(&mut offsets[owner].1, slot as u32);
+			if let Some((_, main)) = &mut part_draws[owner] {
+				*main = *main + slot - was as usize;
+			}
+			let end = slot + parts[owner].draws.len();
+			for draw in draws[slot..end].iter_mut().filter(|draw| draw.decal) {
+				draw.decal_order.0 = draw.decal_order.0 + slot as u32 - was;
+			}
+			slot = end;
+		}
+		moves.push(moved);
+	}
+	Some(moves)
+}
+
 #[doc(hidden)]
 pub struct PreparedGeometry {
 	pub draws: Vec<DrawItem>,

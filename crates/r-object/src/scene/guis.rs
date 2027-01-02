@@ -70,8 +70,30 @@ pub fn viewer(document: &Document) -> Option<Viewer> {
 	Some(Viewer { model: character.unwrap_or_else(Ref::none), head, name_distance, health_distance, occlusion, side: Side::of(player), others })
 }
 
-/// A name tag's contents ([`NameTag::contents`]) at each text size.
-fn tag_contents(name: &str, share: Option<f32>, color: [f32; 3]) -> Result<Vec<(Arc<Vec<u8>>, u64)>, rbx_binary::EncodeError> {
+/// The name tags' contents made last ([`tag_contents`]), by the name, the health's share and the colour they show.
+type TagContents = Vec<(Arc<Vec<u8>>, u64)>;
+type TagKey = (String, Option<u32>, [u32; 3]);
+static TAGS: std::sync::Mutex<Vec<(TagKey, TagContents)>> = std::sync::Mutex::new(Vec::new());
+const TAGS_KEPT: usize = 128;
+
+/// A name tag's contents ([`NameTag::contents`]) at each text size. A live scene reads a walking character's tag again and again:
+/// the same one is made once.
+fn tag_contents(name: &str, share: Option<f32>, color: [f32; 3]) -> Result<TagContents, rbx_binary::EncodeError> {
+	let (health, colour) = (share.map(f32::to_bits), color.map(f32::to_bits));
+	let tags = || TAGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+	if let Some((_, contents)) = tags().iter().find(|((text, at, of), _)| *at == health && *of == colour && text == name) {
+		return Ok(contents.clone());
+	}
+	let contents = make_tag_contents(name, share, color)?;
+	let mut tags = tags();
+	if tags.len() >= TAGS_KEPT {
+		tags.remove(0);
+	}
+	tags.push(((name.to_string(), health, colour), contents.clone()));
+	Ok(contents)
+}
+
+fn make_tag_contents(name: &str, share: Option<f32>, color: [f32; 3]) -> Result<TagContents, rbx_binary::EncodeError> {
 	let mut contents = Vec::new();
 	for size in NAME_SIZES {
 		for &part in TagPart::of(share.is_some()) {

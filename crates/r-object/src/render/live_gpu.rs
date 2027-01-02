@@ -1095,7 +1095,20 @@ impl Renderer {
 		cache.has_flags = has_flags_now;
 
 		// 3. Rebuild the flat layout when counts or draw order changed.
-		layout_changed = layout_changed || crossings.into_iter().any(|(pos, old)| !prepared::fits_draw_slot(&parts, &draw_parts, pos, cache.offsets[pos].1, old));
+		let mut moves = Vec::new();
+		if !layout_changed && crossings.iter().any(|&(pos, old)| !prepared::fits_draw_slot(&parts, &draw_parts, pos, cache.offsets[pos].1, old)) {
+			match prepared::reorder(&parts, &mut draws, &mut draw_parts, &mut part_draws, &mut cache.offsets, &crossings) {
+				Some(moved) => moves = moved,
+				None => layout_changed = true,
+			}
+			if !moves.is_empty() && !new_draw_indices.is_empty() {
+				new_draw_indices.clear();
+				for &pos in &full_reprepare {
+					let first_draw = cache.offsets[pos].1 as usize;
+					new_draw_indices.extend(first_draw..first_draw + parts[pos].draws.len());
+				}
+			}
+		}
 		if layout_changed {
 			let laid = prepared::Layout::of(&parts);
 			cache.instances = laid.instances;
@@ -1226,7 +1239,7 @@ impl Renderer {
 		let instance_count = cache.instances.len().max(1);
 		let no_lights = cache.no_lights.clone();
 		let organic_changed = organic_noise.is_some() != prev_had_organic;
-		let listed = if layout_changed {
+		let listed = if layout_changed || !moves.is_empty() {
 			Arc::new(std::sync::OnceLock::new())
 		} else {
 			let any_listed_edit = fast_patches.iter().any(|&(_, cframe, _, _)| cframe)

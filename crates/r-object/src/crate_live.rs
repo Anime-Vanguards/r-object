@@ -18,7 +18,7 @@ pub mod scene {
         mod in_tests_scene;
         #[cfg(test)]
         pub(crate) use in_tests_scene::drawn_scene;
-        pub(crate) use r_object_playback::scene::playback::live::{Changes, FileOverlay, LiveState};
+        pub(crate) use r_object_playback::scene::playback::live::{Changes, FileOverlay, FileReads, LiveState};
     }
     pub mod terrain {
         pub use r_object_scene::scene::terrain::*;
