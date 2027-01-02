@@ -555,13 +555,74 @@
 		}
 	}
 
+	/// What `kept` has of `scene`'s blockers of local lights is what a list made anew has, round each part. Says whether it had a list; if not,
+	/// it has one now.
+	fn blockers_as_anew(kept: &ClipKept, scene: &Scene, said: &str) -> bool {
+		use super::super::lightgrid::{LocalFillers, VOXEL};
+		let cache = kept.live_cache.lock();
+		let held = &cache.as_ref().expect("a live cache").geometry.local_fillers;
+		let lasted = held.get().is_some();
+		let held = held.get_or_init(|| LocalFillers::new(scene));
+		let anew = LocalFillers::new(scene);
+		assert_eq!(held.fillers.len(), anew.fillers.len(), "{said}");
+		for part in &scene.parts {
+			let centre = Vec3::from(part.cframe.translation) + Vec3::new(3.0, 6.0, 2.0);
+			let (min, dims) = (((centre - 14.0) / VOXEL).floor() * VOXEL, [8usize; 3]);
+			let of = |fillers: &LocalFillers| {
+				let candidates = fillers.query(min, dims);
+				(fillers.light_key(&candidates, centre, 20.0), fillers.cover(&candidates, min, dims, centre, 20.0), candidates)
+			};
+			assert!(of(held) == of(&anew), "{said}: round {}", part.path);
+		}
+		lasted
+	}
+
+	/// A scene without recorded edits whose parts are other ones in a way the draws don't show: a blocker it has twice and then once, and a
+	/// MeshPart that comes to collide as its box, which holds no light back, and ceases to. Each time with a blocker that moves after.
+	#[test]
+	fn a_live_views_blockers_go_by_what_the_draws_dont_show() {
+		use super::super::CameraSpec;
+		use super::super::docs_meshes_tests::{WHITE, mesh_file, square};
+		use crate::render::fixture_state::file_uri;
+		use crate::scene::collision::PartCollision;
+
+		let state = FixtureState::new("blockers-unseen");
+		let file = state.path().join("square.mesh");
+		std::fs::write(&file, mesh_file(&[vec![square(WHITE)]], false)).unwrap();
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 60.0, 60.0], target: [0.0, 0.0, 0.0], fov: 60.0 }, bloom: false, ..Default::default() }];
+		let made = |name: &str, x: f32| Arc::new(Part { path: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 2.0, 0.0)), size: Vec3::new(4.0, 4.0, 4.0), cast_shadow: true, ..block(Vec3::ZERO, Vec3::ONE) });
+		let moved = |part: &mut Arc<Part>| Arc::make_mut(part).cframe.translation.z += 5.0;
+		let boxed = |part: &Part, box_fidelity: bool| Arc::new(Part { collision: Some(Arc::new(PartCollision { data: None, shape: None, can_collide: true, can_query: true, can_touch: true, box_fidelity, told_solid: false })), ..part.clone() });
+		let mut mesh = (*made("Mesh", 12.0)).clone();
+		mesh.class = "MeshPart".into();
+		mesh.geometry = crate::scene::Geometry::MeshPart { mesh: file_uri(&file), initial_size: Vec3::splat(2.0), fidelity: 0 };
+		let mut scene = Scene { live: true, parts: vec![made("A", -12.0), made("B", 0.0), boxed(&mesh, false)], ..Default::default() };
+		let kept = ClipKept::live();
+		for frame in 0..10usize {
+			match frame {
+				1 => scene.parts.insert(1, scene.parts[0].clone()),
+				2 => moved(&mut scene.parts[2]),
+				3 => drop(scene.parts.remove(0)),
+				4 | 9 => moved(&mut scene.parts[1]),
+				5 | 7 => {
+					let now = boxed(&scene.parts[2], frame == 5);
+					scene.parts[2] = now;
+				}
+				_ => {}
+			}
+			renderer.render_kept(&scene, &views, &kept).unwrap();
+			blockers_as_anew(&kept, &scene, &format!("frame {frame}"));
+		}
+	}
+
 	/// What blocks local lights, as a live view keeps it, is what a list made anew has, whatever happens to the scene's parts: one that blocks
 	/// nothing goes from before those that do, comes, gives way to another and changes places, two blockers change places and one goes,
 	/// each time with a blocker that moves in the frame after.
 	#[test]
 	fn a_live_views_blockers_follow_their_parts() {
 		use super::super::CameraSpec;
-		use super::super::lightgrid::{LocalFillers, VOXEL};
 		use crate::scene::{LivePartEdit, LiveSceneEdits};
 
 		let state = FixtureState::new("blockers-follow");
@@ -611,21 +672,8 @@
 				let part_uids = if resized { parts.iter().map(|&(uid, _)| uid).collect() } else { Vec::new() };
 				scene.live_edits.0 = recorded.then_some(LiveSceneEdits { walk_id: 1, generation: frame as u64, resized, removed_filler: gone, removed_local_filler: gone, parts: edits, part_uids });
 				renderer.render_kept(&scene, &views, &kept).unwrap();
-				let cache = kept.live_cache.lock();
-				let held = &cache.as_ref().expect("a live cache").geometry.local_fillers;
-				if held.get().is_some() {
+				if blockers_as_anew(&kept, &scene, &format!("recorded {recorded}, frame {frame}")) {
 					lasted.push(frame);
-				}
-				let held = held.get_or_init(|| LocalFillers::new(&scene));
-				let anew = LocalFillers::new(&scene);
-				for part in &scene.parts {
-					let centre = Vec3::from(part.cframe.translation) + Vec3::new(3.0, 6.0, 2.0);
-					let (min, dims) = (((centre - 14.0) / VOXEL).floor() * VOXEL, [8usize; 3]);
-					let of = |fillers: &LocalFillers| {
-						let candidates = fillers.query(min, dims);
-						(fillers.light_key(&candidates, centre, 20.0), fillers.cover(&candidates, min, dims, centre, 20.0), candidates)
-					};
-					assert!(of(held) == of(&anew), "recorded {recorded}, frame {frame}: round {}", part.path);
 				}
 			}
 			// (made anew where one goes and where two change places. A scene without edits is matched by place while it has as many parts:

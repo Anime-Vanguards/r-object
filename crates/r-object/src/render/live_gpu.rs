@@ -272,18 +272,23 @@ impl Renderer {
 				for pos in 0..scene.parts.len() {
 					let old_part = &cache.prev_parts[pos];
 					let new_part = &scene.parts[pos];
+					// (drawn alike, but with another collision shape, which what blocks light goes by: looked at below)
+					let mut other_collision = false;
 					let diff = if Arc::ptr_eq(old_part, new_part) {
 						PartDiff::Same
 					} else {
 						let d = classify_part_diff(old_part, new_part);
 						if d == PartDiff::Same {
-							cache.prev_parts[pos] = new_part.clone();
+							other_collision = old_part.collision != new_part.collision;
+							if !other_collision {
+								cache.prev_parts[pos] = new_part.clone();
+							}
 						}
 						d
 					};
 					let flag_changed = check_flags && flag_at(&cache.prev_flags, pos) != cache.prev_flags[pos];
 					let must_retry = !cache.reusable[pos] || (!failures_hold && cache.had_failures[pos]);
-					if diff != PartDiff::Same || flag_changed || must_retry {
+					if diff != PartDiff::Same || flag_changed || must_retry || other_collision {
 						dirty_parts.push((pos, diff, None));
 						if surface_groups(new_part) != 0 {
 							any_new_surface = true;
@@ -350,7 +355,11 @@ impl Renderer {
 					}
 				};
 				match diff {
-					PartDiff::Same if can_reuse => {}
+					PartDiff::Same if can_reuse => {
+						if live_edits.is_none() {
+							cache.prev_parts[pos] = new_part.clone();
+						}
+					}
 					PartDiff::Fast { cframe, tiling: false, transparency: false }
 						if can_reuse && prev_part.transform_only_ok =>
 					{
@@ -486,6 +495,9 @@ impl Renderer {
 		let mut places: Option<Vec<u32>> = None;
 		if !same_len {
 			let places = places.insert(vec![u32::MAX; prev_len]);
+			// Notes where a part went, and says whether it is a blocker that went to another place already: one the scene now has twice is
+			// one more, so the list of them is made anew.
+			let mut goes_twice = |old_i: usize, new_pos: usize| std::mem::replace(&mut places[old_i], new_pos as u32) != u32::MAX && lightgrid::is_local_filler(&scene.parts[new_pos]);
 			let mut new_prepared: Vec<Option<Arc<prepared::PreparedPart>>> = vec![None; scene.parts.len()];
 			let mut new_reusable = vec![false; scene.parts.len()];
 			let mut new_had_failures = vec![false; scene.parts.len()];
@@ -513,7 +525,7 @@ impl Renderer {
 						&& (failures_hold || !cache.had_failures[old_i])
 						&& (!check_flags || flag == cache.prev_flags[old_i])
 					{
-						places[old_i] = new_pos as u32;
+						local_filler_touched |= goes_twice(old_i, new_pos);
 						new_prepared[new_pos] = Some(parts[old_i].clone());
 						new_reusable[new_pos] = true;
 						new_had_failures[new_pos] = cache.had_failures[old_i];
@@ -554,7 +566,7 @@ impl Renderer {
 						&& (!check_flags || flag == cache.prev_flags[old_i])
 					{
 						old_used[old_i] = true;
-						places[old_i] = new_pos as u32;
+						local_filler_touched |= goes_twice(old_i, new_pos);
 						new_prepared[new_pos] = Some(parts[old_i].clone());
 						new_reusable[new_pos] = true;
 						new_had_failures[new_pos] = cache.had_failures[old_i];
