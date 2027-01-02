@@ -1054,7 +1054,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "r-object-archive"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "blake3",
  "crc32fast",
@@ -1067,7 +1067,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-assets"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "blake3",
  "flate2",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-base"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1104,7 +1104,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-draw"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -1132,7 +1132,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-effects"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-extract"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "foldhash 0.2.0",
@@ -1164,7 +1164,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-gpu"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -1186,7 +1186,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-gui"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "glam",
@@ -1209,7 +1209,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-image"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "flate2",
  "image",
@@ -1220,7 +1220,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-image-tests"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "bcdec_rs",
  "flate2",
@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-light"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1251,7 +1251,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-mesh"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "draco-core",
  "lz4_flex",
@@ -1261,7 +1261,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-render"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "blake3",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-scene"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "r-object-web"
-version = "0.39.0"
+version = "0.40.0"
 dependencies = [
  "anyhow",
  "glam",
