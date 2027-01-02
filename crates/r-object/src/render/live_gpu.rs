@@ -482,7 +482,10 @@ impl Renderer {
 		// When part count changed (spawn/despawn), match unchanged parts by stable UID (or Arc pointer)
 		// in O(N) so only truly new/changed parts run `prepare_part` instead of rebuilding all parts.
 		let mut resized_parts: Option<Vec<Option<Arc<prepared::PreparedPart>>>> = None;
+		// (where each part of the frame before is now; none: where it was)
+		let mut places: Option<Vec<u32>> = None;
 		if !same_len {
+			let places = places.insert(vec![u32::MAX; prev_len]);
 			let mut new_prepared: Vec<Option<Arc<prepared::PreparedPart>>> = vec![None; scene.parts.len()];
 			let mut new_reusable = vec![false; scene.parts.len()];
 			let mut new_had_failures = vec![false; scene.parts.len()];
@@ -510,6 +513,7 @@ impl Renderer {
 						&& (failures_hold || !cache.had_failures[old_i])
 						&& (!check_flags || flag == cache.prev_flags[old_i])
 					{
+						places[old_i] = new_pos as u32;
 						new_prepared[new_pos] = Some(parts[old_i].clone());
 						new_reusable[new_pos] = true;
 						new_had_failures[new_pos] = cache.had_failures[old_i];
@@ -550,6 +554,7 @@ impl Renderer {
 						&& (!check_flags || flag == cache.prev_flags[old_i])
 					{
 						old_used[old_i] = true;
+						places[old_i] = new_pos as u32;
 						new_prepared[new_pos] = Some(parts[old_i].clone());
 						new_reusable[new_pos] = true;
 						new_had_failures[new_pos] = cache.had_failures[old_i];
@@ -1247,17 +1252,15 @@ impl Renderer {
 				Arc::new(std::sync::OnceLock::new())
 			}
 		};
-		// (made when a view asks for them: what moved since is brought up to date in them)
-		let local_fillers = if !local_filler_touched {
-			prev_local_fillers
-		} else if same_len
-			&& let Some(fillers) = Arc::get_mut(&mut prev_local_fillers).and_then(std::sync::OnceLock::get_mut)
-			&& fillers.update(scene, dirty_parts.iter().map(|&(pos, ..)| pos))
-		{
-			prev_local_fillers
-		} else {
-			Arc::new(std::sync::OnceLock::new())
+		// (made when a view asks for them: what moved since is brought up to date in them, and they follow their parts to other places)
+		let mut made = Arc::get_mut(&mut prev_local_fillers).and_then(std::sync::OnceLock::get_mut);
+		let holds = match (&places, local_filler_touched) {
+			(None, false) => true,
+			(None, true) => made.as_mut().is_some_and(|fillers| fillers.update(scene, dirty_parts.iter().map(|&(pos, ..)| pos))),
+			(Some(places), false) => made.as_mut().is_some_and(|fillers| fillers.follow(places)),
+			(Some(_), true) => false,
 		};
+		let local_fillers = if holds { prev_local_fillers } else { Arc::new(std::sync::OnceLock::new()) };
 		let prepared_geom = Arc::new(prepared::PreparedGeometry {
 			draws,
 			instances: instance_buffer,

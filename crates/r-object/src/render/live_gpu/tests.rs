@@ -555,6 +555,86 @@
 		}
 	}
 
+	/// What blocks local lights, as a live view keeps it, is what a list made anew has, whatever happens to the scene's parts: one that blocks
+	/// nothing goes from before those that do, comes, gives way to another and changes places, two blockers change places and one goes,
+	/// each time with a blocker that moves in the frame after.
+	#[test]
+	fn a_live_views_blockers_follow_their_parts() {
+		use super::super::CameraSpec;
+		use super::super::lightgrid::{LocalFillers, VOXEL};
+		use crate::scene::{LivePartEdit, LiveSceneEdits};
+
+		let state = FixtureState::new("blockers-follow");
+		let assets = r_object_assets::Assets::new(r_object_assets::AssetConfig { offline: true, ..r_object_assets::AssetConfig::new(state.path()) });
+		let renderer = Renderer::new(crate::render::test_gpu(), assets).expect("a renderer");
+		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 60.0, 60.0], target: [0.0, 0.0, 0.0], fov: 60.0 }, bloom: false, ..Default::default() }];
+		for recorded in [false, true] {
+			let uids = std::cell::Cell::new(0u64);
+			let uid = || uids.replace(uids.get() + 1) + 1;
+			let made = |name: &str, x: f32, casts: bool| {
+				(uid(), Arc::new(Part { path: name.into(), cframe: Affine3A::from_translation(Vec3::new(x, 2.0, 0.0)), size: Vec3::new(4.0, 4.0, 4.0), cast_shadow: casts, ..block(Vec3::ZERO, Vec3::ONE) }))
+			};
+			let mut parts = vec![made("Glow", -30.0, false), made("A", -12.0, true), made("B", 0.0, true), made("C", 12.0, true)];
+			let mut scene = Scene { live: true, ..Default::default() };
+			let kept = ClipKept::live();
+			let mut lasted = Vec::new();
+			for frame in 0..14usize {
+				let mut moved = None;
+				let mut gone = false;
+				let at = |parts: &[(u64, Arc<Part>)], name: &str| parts.iter().position(|(_, part)| part.path == name).unwrap();
+				match frame {
+					1 => drop(parts.remove(0)),
+					2 | 4 | 12 => moved = Some("C"),
+					3 => parts.insert(0, made("Late", -24.0, false)),
+					5 => parts[0] = made("Later", 24.0, false),
+					6 | 10 => moved = Some("B"),
+					7 => parts.rotate_left(1),
+					8 => moved = Some("A"),
+					9 => parts.swap(0, 1),
+					11 => {
+						let at = at(&parts, "A");
+						parts.remove(at);
+						gone = true;
+					}
+					_ => {}
+				}
+				let resized = matches!(frame, 0 | 1 | 3 | 5 | 7 | 9 | 11);
+				let mut edits = Vec::new();
+				if let Some(name) = moved {
+					let at = at(&parts, name);
+					let mut part = (*parts[at].1).clone();
+					part.cframe.translation.z += 5.0;
+					parts[at] = (uid(), Arc::new(part));
+					edits.push((at, LivePartEdit { cframe: true, lightgrid_dirty: true, local_filler_dirty: true, new_uid: parts[at].0, ..Default::default() }));
+				}
+				scene.parts = parts.iter().map(|(_, part)| part.clone()).collect();
+				let part_uids = if resized { parts.iter().map(|&(uid, _)| uid).collect() } else { Vec::new() };
+				scene.live_edits.0 = recorded.then_some(LiveSceneEdits { walk_id: 1, generation: frame as u64, resized, removed_filler: gone, removed_local_filler: gone, parts: edits, part_uids });
+				renderer.render_kept(&scene, &views, &kept).unwrap();
+				let cache = kept.live_cache.lock();
+				let held = &cache.as_ref().expect("a live cache").geometry.local_fillers;
+				if held.get().is_some() {
+					lasted.push(frame);
+				}
+				let held = held.get_or_init(|| LocalFillers::new(&scene));
+				let anew = LocalFillers::new(&scene);
+				for part in &scene.parts {
+					let centre = Vec3::from(part.cframe.translation) + Vec3::new(3.0, 6.0, 2.0);
+					let (min, dims) = (((centre - 14.0) / VOXEL).floor() * VOXEL, [8usize; 3]);
+					let of = |fillers: &LocalFillers| {
+						let candidates = fillers.query(min, dims);
+						(fillers.light_key(&candidates, centre, 20.0), fillers.cover(&candidates, min, dims, centre, 20.0), candidates)
+					};
+					assert!(of(held) == of(&anew), "recorded {recorded}, frame {frame}: round {}", part.path);
+				}
+			}
+			// (made anew where one goes and where two change places. A scene without edits is matched by place while it has as many parts:
+			// there it is the part that blocks nothing and takes a blocker's place)
+			let anew = [if recorded { 9 } else { 7 }, 11];
+			assert_eq!(lasted, (1..14).filter(|frame| !anew.contains(frame)).collect::<Vec<_>>(), "recorded {recorded}");
+		}
+	}
+
 	/// Multi-frame live GPU parity: `ClipKept::live()` (`LiveGpuCache` + `GpuScene` + fast effect
 	/// bindings + conservative particle frustum filter) must match fresh `ClipKept::new()` pixel-for-pixel
 	/// (0 differing bytes) across transform-only motion, material/transparency swaps, highlight changes,

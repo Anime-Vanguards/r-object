@@ -768,6 +768,21 @@ impl LocalFillers {
 		self.fillers.is_empty()
 	}
 
+	/// Goes with its parts to the places they have in the scene now, none of them another than before (`places`, by the place before;
+	/// `u32::MAX`: in the scene no more). False where they stand in another order, or one is gone: it is to be made anew.
+	#[doc(hidden)]
+	pub fn follow(&mut self, places: &[u32]) -> bool {
+		let mut last = None;
+		for part in &mut self.parts {
+			let place = places[*part as usize];
+			if place == u32::MAX || last >= Some(place) {
+				return false;
+			}
+			(*part, last) = (place, Some(place));
+		}
+		true
+	}
+
 	/// Indices of fillers whose world AABB can overlap the voxel box `[min, min + dims * VOXEL]`,
 	/// sorted in ascending original filler order without duplicates.
 	#[doc(hidden)]
