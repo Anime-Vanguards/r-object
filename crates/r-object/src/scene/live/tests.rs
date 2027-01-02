@@ -1588,6 +1588,204 @@
 		});
 	}
 
+	/// What a script sets inside a sign (its text, a picture's colour, a stroke under it) waits while the sign is out of view, and is all
+	/// there in the first frame it shows again; what it sets on the sign itself doesn't wait, and can bring it into view.
+	#[test]
+	fn what_changes_inside_a_sign_out_of_view_waits_until_it_shows() {
+		use rbx_dom_weak::types::{Color3, Content, UDim, UDim2};
+		use serde_json::json;
+		let sign = |name: &str, picture: bool| {
+			let pixels = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+			let mut gui = InstanceBuilder::new("BillboardGui").with_name("Sign").with_property("Size", UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0))).with_child(
+				InstanceBuilder::new("Frame").with_name("Board").with_property("Size", pixels(80, 40)).with_child(
+					InstanceBuilder::new("TextLabel").with_name("Words").with_property("Text", "0").with_property("Size", pixels(80, 20)).with_child(InstanceBuilder::new("UIStroke").with_name("Edge")),
+				),
+			);
+			if picture {
+				gui = gui.with_child(InstanceBuilder::new("ImageLabel").with_name("Mark").with_property("ImageContent", Content::from_uri("rbxassetid://7")).with_property("ImageColor3", Color3::new(1.0, 1.0, 1.0)).with_property("Size", pixels(10, 10)));
+			}
+			InstanceBuilder::new("Part").with_name(name).with_property("Anchored", true).with_property("CFrame", CFrame::new(Vector3::new(0.0, 5.0, 0.0), Matrix3::identity())).with_child(gui)
+		};
+		let first = model(vec![sign("Plain", false), sign("Pictured", true)]);
+		// (past the sign, looking on; then at it)
+		let away = |frame: u32| (4..14).contains(&frame) || (18..26).contains(&frame);
+		let camera = |frame: u32| json!([{"at": at(frame), "cframe": [0, 5, if away(frame) { -40 } else { 30 }, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": 70}]);
+		let run = |mode: super::Mode| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_single_doc(true);
+			let mut drawn = Vec::new();
+			for frame in 0..30u32 {
+				let mut actions = Vec::new();
+				for name in ["Plain", "Pictured"].into_iter().filter(|_| frame > 0) {
+					actions.push(json!({"at": at(frame), "target": format!("{name}.Sign.Board.Words"), "set": {"Text": frame.to_string()}}));
+					actions.push(json!({"at": at(frame), "target": format!("{name}.Sign.Board.Words.Edge"), "set": {"Thickness": 1 + frame % 3}}));
+					// (so far from its part while that is out of view that it comes into it)
+					if frame == 22 {
+						actions.push(json!({"at": at(frame), "target": format!("{name}.Sign"), "set": {"StudsOffsetWorldSpace": [0, 0, -60]}}));
+					}
+				}
+				if frame > 0 {
+					actions.push(json!({"at": at(frame), "target": "Pictured.Sign.Mark", "set": {"ImageColor3": [1.0, f64::from(frame % 5) / 5.0, 0.0]}}));
+				}
+				let playback = serde_json::to_vec(&json!({"frames": [at(frame)], "actions": actions})).unwrap();
+				let camera = serde_json::to_vec(&camera(frame)).unwrap();
+				let scene = (frame == 0).then_some(&first[..]);
+				let parents = vec![String::new(); if frame == 0 { 2 } else { 0 }];
+				live.push(LiveFrame { scene, parents: &parents, refs: &[], playback: &playback, camera: &camera }).unwrap();
+				let mut scene = live.frame().unwrap().clone();
+				// (the one resolved anew has Roblox's own GUI too)
+				scene.guis.retain(|gui| !matches!(gui.kind, crate::scene::guis::GuiKind::Screen(_) | crate::scene::guis::GuiKind::Chrome(_)));
+				assert_eq!(scene.guis.len(), 2, "frame {frame}");
+				drawn.push((scene.guis.iter().map(|gui| gui.content_hash).collect::<Vec<_>>(), without_referents(&super::compared(&scene))));
+			}
+			drawn
+		};
+		let (kept, anew) = (run(super::Mode::Kept), run(super::Mode::Anew));
+		for frame in 0..30u32 {
+			let (now, before) = (&kept[frame as usize], &kept[(frame as usize).saturating_sub(1)]);
+			if !away(frame) || frame >= 22 {
+				assert_eq!(now.1, anew[frame as usize].1, "frame {frame}: in view");
+				assert!(frame == 0 || now.0.iter().zip(&before.0).all(|(a, b)| a != b), "frame {frame}: its words changed");
+			} else if away(frame - 1) {
+				assert_eq!(now.0, before.0, "frame {frame}: out of view");
+			}
+		}
+	}
+
+	/// What a frame sets: targets, and the properties of each.
+	type Sets = Vec<(&'static str, serde_json::Value)>;
+
+	/// A camera at 5 studs up that looks down -z.
+	const LEVEL: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+	/// Two parts, `Board` and `Wall`, with a sign each (`signs`), and a third one, `Stand`, with a Camera, `Lens`; then a frame for each of
+	/// `frames`: where the camera stands along z (turned as `turn` has it, with a field of view of `fov`) and what is set (target, properties).
+	/// Each frame's signs as the kept scene has them and as one resolved anew does: the hashes of their contents, and the whole scene as text.
+	fn signs_over(signs: [InstanceBuilder; 2], (turn, fov): ([f32; 9], u32), frames: &[(f32, Sets)]) -> [Vec<(Vec<u64>, String)>; 2] {
+		use rbx_dom_weak::types::{UDim, UDim2};
+		use serde_json::json;
+		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_property("Anchored", true).with_property("CFrame", CFrame::new(Vector3::new(0.0, 5.0, 0.0), Matrix3::identity()));
+		let words = || InstanceBuilder::new("TextLabel").with_name("Words").with_property("Text", "first").with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)));
+		let [board, wall] = signs.map(|sign| sign.with_name("Sign").with_child(words()));
+		let first = model(vec![part("Board").with_child(board), part("Wall").with_child(wall), part("Stand").with_child(InstanceBuilder::new("Camera").with_name("Lens"))]);
+		[super::Mode::Kept, super::Mode::Anew].map(|mode| {
+			let mut live = Live::new().without_screen().with_mode(mode).with_single_doc(true);
+			let frame_of = |(frame, (z, set)): (usize, &(f32, Sets))| {
+				let time = at(frame as u32);
+				let actions: Vec<_> = set.iter().map(|(target, set)| json!({"at": time, "target": target, "set": set})).collect();
+				let playback = serde_json::to_vec(&json!({"frames": [time], "actions": actions})).unwrap();
+				let cframe = [&[0.0, 5.0, *z][..], &turn].concat();
+				let camera = serde_json::to_vec(&json!([{"at": time, "cframe": cframe, "fov": fov}])).unwrap();
+				let parents = vec![String::new(); if frame == 0 { 3 } else { 0 }];
+				live.push(LiveFrame { scene: (frame == 0).then_some(&first[..]), parents: &parents, refs: &[], playback: &playback, camera: &camera }).unwrap();
+				let mut scene = live.frame().unwrap().clone();
+				// (the one resolved anew has Roblox's own GUI too)
+				scene.guis.retain(|gui| !matches!(gui.kind, crate::scene::guis::GuiKind::Screen(_) | crate::scene::guis::GuiKind::Chrome(_)));
+				assert_eq!(scene.guis.len(), 2, "frame {frame}: both signs");
+				(scene.guis.iter().map(|gui| gui.content_hash).collect(), without_referents(&super::compared(&scene)))
+			};
+			frames.iter().enumerate().map(frame_of).collect()
+		})
+	}
+
+	/// What was set inside a sign while it was out of view is there in the first frame it may be in view, whatever brings it there (the
+	/// camera, its part, the part it is on by name, its being put on another), and whether or not something in it is set in that frame too.
+	#[test]
+	fn a_sign_that_comes_into_view_shows_what_was_set_in_it_before() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+		use serde_json::json;
+		let moved = |z: f32| json!({"CFrame": [0, 5, z, 1, 0, 0, 0, 1, 0, 0, 0, 1]});
+		let signs = ["Board.Sign", "Wall.Sign"];
+		// (behind the camera at z 30, and before it)
+		let (behind, before) = (60.0, 0.0);
+		let parts = |z: f32| vec![("Board", moved(z)), ("Wall", moved(z))];
+		let on = |part: &str| -> Sets { signs.map(|sign| (sign, json!({"Adornee": part}))).to_vec() };
+		// (what puts the signs out of view, where the camera then stands, and what brings them back)
+		let cases: [(&str, f32, Sets, Sets); 4] = [
+			("the camera", -40.0, Vec::new(), Vec::new()),
+			("their parts", 30.0, parts(behind), parts(before)),
+			("the part they are on", 30.0, [on("Stand"), vec![("Stand", moved(behind))]].concat(), vec![("Stand", moved(before))]),
+			("another part", 30.0, parts(behind), on("Stand")),
+		];
+		let words = |text: &str| ["Board.Sign.Words", "Wall.Sign.Words"].map(|words| (words, json!({"Text": text}))).to_vec();
+		for clips in [false, true] {
+			for (name, away, hide, show) in &cases {
+				for late in [false, true] {
+					let back = if late { [words("as it comes"), show.clone()].concat() } else { show.clone() };
+					let frames = [(30.0, Vec::new()), (*away, hide.clone()), (*away, words("unseen")), (*away, Vec::new()), (30.0, back), (30.0, Vec::new())];
+					let board = InstanceBuilder::new("BillboardGui").with_property("Size", UDim2::new(UDim::new(4.0, 20), UDim::new(2.0, 10)));
+					let wall = InstanceBuilder::new("SurfaceGui");
+					let [kept, anew] = signs_over([board, wall].map(|sign| sign.with_property("ClipsDescendants", clips)), (LEVEL, 70), &frames);
+					let said = format!("{name}, set as it comes: {late}, clips: {clips}");
+					assert_eq!(kept[3].0, kept[1].0, "{said}: what is set out of view waits");
+					for frame in [4, 5] {
+						assert_eq!(kept[frame].1, anew[frame].1, "{said}: frame {frame}");
+						assert!(kept[frame].0.iter().zip(&kept[1].0).all(|(now, before)| now != before), "{said}: frame {frame} has the new words");
+					}
+				}
+			}
+		}
+	}
+
+	/// A sign whose part is far to the side of the view may show in it all the same, and then nothing set in it waits: a billboard as wide as its
+	/// pixels make it, one moved by its size (SizeOffset), a SurfaceGui with something far past its face, one seen in a very wide window.
+	#[test]
+	fn a_sign_that_reaches_into_view_from_out_of_it_is_kept_up_to_date() {
+		use rbx_dom_weak::types::{Enum, UDim, UDim2, Vector2};
+		use serde_json::json;
+		let pixels = |x: i32, y: i32| UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y));
+		let board = || InstanceBuilder::new("BillboardGui").with_property("Size", UDim2::new(UDim::new(4.0, 0), UDim::new(2.0, 0)));
+		// (on the side that looks back at the camera)
+		let wall = || InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(2));
+		let far = InstanceBuilder::new("Frame").with_name("Far").with_property("Position", pixels(70_000, 0)).with_property("Size", pixels(8_000, 600));
+		// (which sign it is about, both, how the camera is turned, its field of view, how far its part is to the left of it and how far before it)
+		let cases = [
+			// (80 degrees to the side: 4,370 pixels from the middle of a view of 1920x1080. This one is 4,500 wide on each side of its anchor)
+			("a billboard wide in pixels", 0, [board().with_property("Size", pixels(9_000, 200)), wall()], (LEVEL, 70), [394.0, 69.5]),
+			// (to 34 studs from the middle)
+			("a billboard moved by its size", 0, [board().with_property("SizeOffset", Vector2::new(90.0, 0.0)), wall()], (LEVEL, 70), [394.0, 69.5]),
+			("a face with something far past it", 1, [board(), wall().with_child(far)], (LEVEL, 70), [394.0, 69.5]),
+			// (at 0.97 of the half width of a window five times as wide as high)
+			("a face in a wide window", 1, [board(), wall().with_property("ClipsDescendants", true)], (LEVEL, 30), [130.0, 100.0]),
+			// (behind the camera, whose right is no right angle to the way it looks: 15 studs to its left and 20 from it, that puts the board 2 before it)
+			("a billboard of a skewed camera", 0, [board().with_property("StudsOffset", Vector3::new(-15.0, 0.0, -20.0)), wall()], ([0.8, 0.0, 0.0, 0.0, 1.0, 0.0, 0.6, 0.0, 1.0], 70), [-13.5, -27.0]),
+			// (2.4 studs before one whose right is too long to have a length in 32 bits: a view takes the world's for it)
+			("a billboard of a camera with an endless axis", 0, [board().with_property("StudsOffset", Vector3::new(-15.0, 0.0, 0.0)), wall()], ([1e20, 0.0, 0.6, 0.0, 1.0, 0.0, 0.0, 0.0, 0.8], 70), [-15.0, 3.0]),
+		];
+		for (name, about, signs, camera, [left, before]) in cases {
+			let there = json!({"CFrame": [-left, 5, 30.0 - before, 1, 0, 0, 0, 1, 0, 0, 0, 1]});
+			let words = |text: &str| vec![(["Board.Sign.Words", "Wall.Sign.Words"][about], json!({"Text": text}))];
+			let frames = [(30.0, ["Board", "Wall"].map(|part| (part, there.clone())).to_vec()), (30.0, words("a")), (30.0, words("b")), (30.0, Vec::new())];
+			let [kept, anew] = signs_over(signs, camera, &frames);
+			for frame in [1, 2] {
+				assert_ne!(kept[frame].0[about], kept[frame - 1].0[about], "{name}, frame {frame}: its words changed");
+			}
+			for (frame, (kept, anew)) in kept.iter().zip(&anew).enumerate() {
+				assert_eq!(kept.1, anew.1, "{name}, frame {frame}");
+			}
+		}
+	}
+
+	/// A ViewportFrame given another Camera while its sign is out of view goes by that one from then on: in the frame it comes into view, and in
+	/// the next, in which nothing changes but the Camera, which is in no sign.
+	#[test]
+	fn a_sign_out_of_view_notes_the_camera_its_frame_is_given() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+		use serde_json::json;
+		let size = |x: f32, y: f32| UDim2::new(UDim::new(x, 0), UDim::new(y, 0));
+		let frame = || InstanceBuilder::new("ViewportFrame").with_name("Frame").with_property("Size", size(1.0, 1.0)).with_child(InstanceBuilder::new("Part").with_name("Shown"));
+		let signs = [InstanceBuilder::new("BillboardGui").with_property("Size", size(4.0, 2.0)).with_child(frame()), InstanceBuilder::new("SurfaceGui").with_child(frame())];
+		let lens = |fov: u32| vec![("Stand.Lens", json!({"FieldOfView": fov}))];
+		let named = ["Board.Sign.Frame", "Wall.Sign.Frame"].map(|frame| (frame, json!({"CurrentCamera": "Stand.Lens"}))).to_vec();
+		// (as r-engine records a PlayerGui's signs: a client draws no ViewportFrame of others)
+		let own = [("Board.Sign", json!({"Adornee": "Board"})), ("Wall.Sign", json!({"Adornee": "Wall"}))].to_vec();
+		let frames = [(30.0, [own, lens(61)].concat()), (-40.0, Vec::new()), (-40.0, named), (30.0, Vec::new()), (30.0, lens(21)), (30.0, lens(41))];
+		let [kept, anew] = signs_over(signs, (LEVEL, 70), &frames);
+		for (frame, fov) in [(3, 61), (4, 21), (5, 41)] {
+			assert_eq!(anew[frame].1.matches(&format!("fov: {fov}")).count(), 2, "frame {frame}: both are seen through it");
+			assert_eq!(kept[frame].1, anew[frame].1, "frame {frame}");
+		}
+	}
+
 	/// A long session of moving emitters ([`fast_live_history_draws_what_the_forms_before_draw_across_moving_emitters_bursts_and_long_sessions`]): a
 	/// part's and an attachment's on a rig that walks round and turns (and holds still a while), a still one's, a burst-only
 	/// one's; bursts, Rate switched off and on, Clears, lifetimes short enough that births die all along, and a camera that

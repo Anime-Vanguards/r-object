@@ -1534,6 +1534,12 @@ impl BillboardGui {
 		let reach = |axis: Vec3| self.half_axes.iter().map(|half| axis.dot(*half).abs()).sum::<f32>();
 		self.camera_offset + self.extents_offset * Vec3::new(reach(right), reach(up), reach(back))
 	}
+
+	/// Where its middle is for a camera of these axes ([`crate::render::camera::Camera::axes`]), before its SizeOffset.
+	pub fn position(&self, [right, up, back]: [Vec3; 3]) -> Vec3 {
+		let offset = self.offset(right, up, back);
+		self.anchor + self.world_offset + right * offset.x + up * offset.y + back * offset.z
+	}
 }
 
 #[doc(hidden)]

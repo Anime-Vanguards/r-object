@@ -664,7 +664,7 @@ impl Live {
 		// (a frame drawn by the latest camera: a ViewportFrame's world in a GUI out of its view is read when it comes into view; a
 		// checked one reads everything, as the scene resolved anew does)
 		let view = match (self.mode, self.camera()) {
-			(Mode::Kept, CameraSpec::CFrame { components, fov, .. }) => super::guis::ViewCone::of(components, fov),
+			(Mode::Kept, camera @ CameraSpec::CFrame { .. }) => Some(super::guis::InFront::of(&camera.place(None, 1, 1))),
 			_ => None,
 		};
 		let grafted = std::mem::take(&mut self.grafted);

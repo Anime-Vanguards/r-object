@@ -252,6 +252,10 @@ pub struct KeptWalk {
 	gui_world_owner: FastMap<Ref, Ref>,
 	/// The ViewportFrames whose worlds changed while their GUI was out of view, by the GUI: read when it comes into view
 	gui_worlds_behind: FastMap<Ref, FastSet<Ref>>,
+	/// The world GUIs something in which changed while they were out of view: read again when they come into view
+	guis_behind: FastSet<Ref>,
+	/// The world GUI each changed object of a GUI is in, if in one ([`KeptWalk::world_gui_of`]), cleared when the tree changes
+	world_gui: FastMap<Ref, Option<Ref>>,
 	/// Stable walk ID, monotonic update generation, and per-part UIDs parallel to `scene.parts`
 	/// for O(dirty) zero-clone live GPU scene synchronization.
 	walk_id: u64,
@@ -331,6 +335,8 @@ impl KeptWalk {
 			gui_worlds: FastMap::default(),
 			gui_world_owner: FastMap::default(),
 			gui_worlds_behind: FastMap::default(),
+			guis_behind: FastSet::default(),
+			world_gui: FastMap::default(),
 			walk_id: next_walk_id(),
 			generation: 0,
 			part_uids: Vec::new(),
@@ -531,7 +537,7 @@ impl KeptWalk {
 	/// For a frame drawn by a camera that may show what `view` holds (none: anything): what changed in the ViewportFrame
 	/// worlds of a GUI outside it is read when the GUI comes into it (the GUI keeps what it showed).
 	#[doc(hidden)]
-	pub fn update_seen(&mut self, document: &Document, changes: &Changes, view: Option<guis::ViewCone>) {
+	pub fn update_seen(&mut self, document: &Document, changes: &Changes, view: Option<guis::InFront>) {
 		self.stepped = 0;
 		self.moved = 0;
 		self.frame_edits.clear();
@@ -555,7 +561,7 @@ impl KeptWalk {
 			Some(_) => Vec::new(),
 			None => self.gui_worlds_behind.drain().collect(),
 		};
-		if changes.props.is_empty() && changes.parents.is_empty() && changes.orders.is_empty() && changes.came.is_empty() && woken.is_empty() {
+		if changes.props.is_empty() && changes.parents.is_empty() && changes.orders.is_empty() && changes.came.is_empty() && woken.is_empty() && self.guis_in_view_again(view).is_empty() {
 			self.generation += 1;
 			self.scene.live_edits = SceneLiveEdits(Some(LiveSceneEdits {
 				walk_id: self.walk_id,
@@ -579,6 +585,7 @@ impl KeptWalk {
 		let mut refs_or_tree_changed = !changes.parents.is_empty() || !changes.came.is_empty() || !changes.orders.is_empty();
 		if refs_or_tree_changed {
 			self.bone_host.clear();
+			self.world_gui.clear();
 		}
 		for &(referent, name) in &changes.props {
 			let name_str = name.as_str();
@@ -588,6 +595,20 @@ impl KeptWalk {
 				&& let Some(&host) = self.bone_host.get(&referent)
 			{
 				marks.skeleton_only.insert(host);
+				continue;
+			}
+			// What changes inside a world GUI out of view waits until it comes into view: a town's signs move in every frame, and a
+			// few of them show. (What the GUI itself is set to can bring it into view: it is read again. So is one in which something names
+			// another instance, a ViewportFrame its camera: what it reads is noted then.)
+			if !refs_or_tree_changed
+				&& self.without_screen
+				&& name_str != "Name"
+				&& let Some(view) = view.filter(|_| guis::worlds_lazy())
+				&& let Some(gui_root) = self.world_gui_of(document, referent)
+				&& !self.gui_shows(gui_root, view)
+				&& !document.dom.get_by_ref(referent).is_some_and(|inst| matches!(inst.properties.get(&name), Some(Variant::Ref(_))))
+			{
+				self.guis_behind.insert(gui_root);
 				continue;
 			}
 			// O(1) incremental property patch for pure-2D direct-DOM world GUI descendants (avoids
@@ -623,6 +644,7 @@ impl KeptWalk {
 			if name_str == "Visible" && matches!(inst.class.as_str(), "Attachment" | "Bone") {
 				refs_or_tree_changed = true;
 				self.bone_host.clear();
+				self.world_gui.clear();
 			}
 			if matches!(inst.class.as_str(), "Humanoid" | "Player" | "Players" | "Team" | "Teams") {
 				self.name_tags_dirty = true;
@@ -647,6 +669,7 @@ impl KeptWalk {
 			{
 				refs_or_tree_changed = true;
 				self.bone_host.clear();
+				self.world_gui.clear();
 			}
 			self.mark_property(document, referent, name_str, &mut marks.marked, &mut environment);
 			// Both endpoints read the bind offsets and Enabled through the same joint index.
@@ -750,6 +773,11 @@ impl KeptWalk {
 		self.update_in_place(&marks.visual_only, &mut marks.marked, &fresh, |walk, index, referent| walk.update_part_visual(document, index, referent));
 		// O(1) in-place placement update for SurfaceGui/BillboardGui/NameTag when only their adornee/Head CFrame changed
 		self.update_in_place(&marks.gui_frame_only, &mut marks.marked, &fresh, |walk, index, referent| walk.update_gui_frame(document, index, referent));
+		// The world GUIs in view where they now are, what changed in them while they were out of it: read whole
+		for gui in self.guis_in_view_again(view) {
+			self.guis_behind.remove(&gui);
+			marks.marked.insert(gui);
+		}
 		// Incremental in-place 2D property patch for pure-2D direct-DOM world GUIs (no WeakDom clone or replace).
 		if !marks.gui_prop_only.is_empty() {
 			self.settle(self.slots.len());
@@ -819,6 +847,7 @@ impl KeptWalk {
 			{
 				continue;
 			}
+			self.guis_behind.remove(&referent);
 			let entries = self.step(document, referent, &mut context, refs_or_tree_changed);
 			self.replace(index, entries);
 			self.stepped += 1;
@@ -1390,8 +1419,42 @@ impl KeptWalk {
 		patch.patch_props(document, &mut self.scene.guis[gui_idx], props)
 	}
 
+	/// The SurfaceGui or BillboardGui of the walk that `referent`, an object in a GUI that nothing else reads, is in; None for
+	/// anything else, a world in a ViewportFrame among it.
+	fn world_gui_of(&mut self, document: &Document, referent: Ref) -> Option<Ref> {
+		if let Some(&known) = self.world_gui.get(&referent) {
+			return known;
+		}
+		let found = (|| {
+			let mut instance = document.dom.get_by_ref(referent)?;
+			let class = instance.class.as_str();
+			if !(props::class_is_a(class, "GuiObject") || props::class_is_a(class, "UIBase")) || self.index(referent).is_some() || self.readers.contains_key(&referent) {
+				return None;
+			}
+			loop {
+				let above = instance.parent();
+				instance = document.dom.get_by_ref(above)?;
+				let class = instance.class.as_str();
+				if props::class_is_a(class, "LayerCollector") {
+					return (matches!(class, "SurfaceGui" | "BillboardGui") && self.index(above).is_some()).then_some(above);
+				}
+				if !(props::class_is_a(class, "GuiObject") || props::class_is_a(class, "UIBase") || class == "Folder") {
+					return None;
+				}
+			}
+		})();
+		self.world_gui.insert(referent, found);
+		found
+	}
+
+	/// The GUIs something in which changed while they were out of view that may show in a frame `view` draws, where they are now.
+	fn guis_in_view_again(&mut self, view: Option<guis::InFront>) -> Vec<Ref> {
+		let behind: Vec<Ref> = self.guis_behind.iter().copied().collect();
+		behind.into_iter().filter(|&gui| view.is_none_or(|view| self.gui_shows(gui, view))).collect()
+	}
+
 	/// Whether the GUI at `referent` may show in a frame `view` draws (a GUI the walk holds no one of: yes).
-	fn gui_shows(&mut self, referent: Ref, view: guis::ViewCone) -> bool {
+	fn gui_shows(&mut self, referent: Ref, view: guis::InFront) -> bool {
 		let Some(index) = self.index(referent) else {
 			return true;
 		};

@@ -117,6 +117,12 @@ impl Camera {
 		Camera { eye: world.translation.into(), world, fov: 2.0 * (studs.max(1e-3) * 0.5 / PULL).atan().to_degrees(), near: PULL + CLIENT_NEAR, pull: PULL }
 	}
 
+	/// Its right, up and back, each a stud long (the world's for one that has no length).
+	pub fn axes(&self) -> [Vec3; 3] {
+		let world = &self.world.matrix3;
+		[Vec3::from(world.x_axis).normalize_or(Vec3::X), Vec3::from(world.y_axis).normalize_or(Vec3::Y), Vec3::from(world.z_axis).normalize_or(Vec3::Z)]
+	}
+
 	/// Where the camera stands: its eye, but for an orthographic one's.
 	pub fn stand(&self) -> Vec3 {
 		self.eye - Vec3::from(self.world.matrix3.z_axis) * self.pull

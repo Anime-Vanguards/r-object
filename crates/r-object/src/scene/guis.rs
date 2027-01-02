@@ -2047,64 +2047,41 @@ impl GuiWorlds {
 	}
 }
 
-/// What a frame's camera may show, wider than any view of it: its eye, the way it looks and the half angle of a cone round
-/// that holding the whole view at any window shape up to 3:1, and a margin. A GUI wholly outside it draws nothing.
+/// The side of a frame's camera that it looks to. A world GUI wholly on the other side draws nothing. That is all that is asked of one that may
+/// wait: how far to the side a view reaches goes by its shape, and how far a GUI does by its pixels and by what reaches past its edges.
 #[derive(Clone, Copy, Debug)]
 #[doc(hidden)]
-pub struct ViewCone {
+pub struct InFront {
 	eye: Vec3,
-	forward: Vec3,
-	cos: f32,
+	/// Its right, up and back, which a view places billboards by
+	axes: [Vec3; 3],
 }
 
-impl ViewCone {
-	/// The cone of a camera at `cframe` (a CFrame's 12 components) and vertical field of view `fov` (degrees); `None` for
-	/// one that is not a camera.
+impl InFront {
 	#[doc(hidden)]
-	pub fn of(cframe: [f32; 12], fov: f32) -> Option<Self> {
-		let c = cframe;
-		let eye = Vec3::new(c[0], c[1], c[2]);
-		// (looks down -Z)
-		let forward = -Vec3::new(c[5], c[8], c[11]);
-		let half = ((fov.to_radians() * 0.5).tan() * (1.0f32 + 9.0).sqrt()).atan() + 10f32.to_radians();
-		(eye.is_finite() && forward.is_finite() && forward.length() > 0.5 && half.is_finite()).then(|| Self { eye, forward: forward.normalize(), cos: half.min(std::f32::consts::FRAC_PI_2).cos() })
+	pub fn of(camera: &crate::render::camera::Camera) -> Self {
+		Self { eye: camera.eye, axes: camera.axes() }
 	}
 
-	/// Whether a sphere at `center` of `radius` may be in view.
-	fn sees(&self, center: Vec3, radius: f32) -> bool {
-		let to = center - self.eye;
-		let distance = to.length();
-		// (inside the sphere, or a distance or radius that is no number: it may show)
-		if distance <= radius || !distance.is_finite() || !radius.is_finite() {
-			return true;
-		}
-		// (the angle to the centre less the sphere's angular radius, within the cone's half angle)
-		let angle = (to.dot(self.forward) / distance).clamp(-1.0, 1.0).acos() - (radius / distance).asin();
-		angle <= self.cos.acos()
+	/// Whether `point` is before the camera, to a stud (one that is no number: it may be).
+	fn holds(&self, point: Vec3) -> bool {
+		let depth = (self.eye - point).dot(self.axes[2]);
+		depth > -1.0 || depth.is_nan()
 	}
 
-	/// Whether `gui` may show in this frame: a SurfaceGui by its face, a BillboardGui by its adornee and a box as large as it
-	/// may be drawn; anything else (a ScreenGui) always.
+	/// Whether `gui` may show in this frame: a SurfaceGui by its face's corners, a BillboardGui by where it is drawn, facing the camera and as
+	/// deep everywhere; anything else (a ScreenGui) always.
 	pub(crate) fn shows(&self, gui: &Gui) -> bool {
 		match &gui.kind {
-			GuiKind::Surface(surface) => {
-				let center = surface.point(0.5, 0.5);
-				self.sees(center, surface.point(0.0, 0.0).distance(center) + 1.0)
-			}
-			GuiKind::Billboard(billboard) => {
-				let adornee: f32 = billboard.half_axes.iter().map(|axis| axis.length()).sum();
-				let [x_studs, _, y_studs, _] = billboard.size;
-				// (pixel sizes and offsets grow as the camera nears: the cone's margin and the near side, where it shows anyway)
-				let radius = adornee + (x_studs.abs() + y_studs.abs()) + billboard.camera_offset.length() + billboard.extents_offset.length() * adornee.max(1.0) + billboard.world_offset.length() + 8.0;
-				self.sees(billboard.anchor, radius)
-			}
+			GuiKind::Surface(surface) => [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].iter().any(|&(u, v)| self.holds(surface.point(u, v))),
+			GuiKind::Billboard(billboard) => self.holds(billboard.position(self.axes)),
 			_ => true,
 		}
 	}
 }
 
-/// Whether a live scene leaves the worlds of GUIs out of view as they were until they come into view (`R_OBJECT_GUI_WORLDS_LAZY=0`:
-/// read in every frame they change).
+/// Whether a live scene leaves world GUIs out of view as they were until they come into view: the worlds of their ViewportFrames, and what
+/// else changes inside them (`R_OBJECT_GUI_WORLDS_LAZY=0`: read in every frame they change).
 pub(crate) fn worlds_lazy() -> bool {
 	static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	*ON.get_or_init(|| std::env::var("R_OBJECT_GUI_WORLDS_LAZY").map_or(true, |value| value != "0"))
