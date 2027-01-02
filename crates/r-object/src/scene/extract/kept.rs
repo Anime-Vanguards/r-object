@@ -598,13 +598,15 @@ impl KeptWalk {
 				continue;
 			}
 			// What changes inside a world GUI out of view waits until it comes into view: a town's signs move in every frame, and a
-			// few of them show. (What the GUI itself is set to can bring it into view: it is read again.)
+			// few of them show. (What the GUI itself is set to can bring it into view: it is read again. So is one in which something names
+			// another instance, a ViewportFrame its camera: what it reads is noted then.)
 			if !refs_or_tree_changed
 				&& self.without_screen
 				&& name_str != "Name"
 				&& let Some(view) = view.filter(|_| guis::worlds_lazy())
 				&& let Some(gui_root) = self.world_gui_of(document, referent)
 				&& !self.gui_shows(gui_root, view)
+				&& !document.dom.get_by_ref(referent).is_some_and(|inst| matches!(inst.properties.get(&name), Some(Variant::Ref(_))))
 			{
 				self.guis_behind.insert(gui_root);
 				continue;

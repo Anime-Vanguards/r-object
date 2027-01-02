@@ -1585,23 +1585,27 @@
 	/// What a frame sets: targets, and the properties of each.
 	type Sets = Vec<(&'static str, serde_json::Value)>;
 
-	/// Two parts, `Board` and `Wall`, with a sign each (`signs`), and a third one, `Stand`; then a frame for each of `frames`: where the camera
-	/// stands along z (looking down -z, with a field of view of `fov`) and what is set (target, properties). Each frame's signs as the kept
-	/// scene has them and as one resolved anew does: the hashes of their contents, and the whole scene as text.
-	fn signs_over(signs: [InstanceBuilder; 2], fov: u32, frames: &[(f32, Sets)]) -> [Vec<(Vec<u64>, String)>; 2] {
+	/// A camera at 5 studs up that looks down -z.
+	const LEVEL: [f32; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+
+	/// Two parts, `Board` and `Wall`, with a sign each (`signs`), and a third one, `Stand`, with a Camera, `Lens`; then a frame for each of
+	/// `frames`: where the camera stands along z (turned as `turn` has it, with a field of view of `fov`) and what is set (target, properties).
+	/// Each frame's signs as the kept scene has them and as one resolved anew does: the hashes of their contents, and the whole scene as text.
+	fn signs_over(signs: [InstanceBuilder; 2], (turn, fov): ([f32; 9], u32), frames: &[(f32, Sets)]) -> [Vec<(Vec<u64>, String)>; 2] {
 		use rbx_dom_weak::types::{UDim, UDim2};
 		use serde_json::json;
 		let part = |name: &str| InstanceBuilder::new("Part").with_name(name).with_property("Anchored", true).with_property("CFrame", CFrame::new(Vector3::new(0.0, 5.0, 0.0), Matrix3::identity()));
 		let words = || InstanceBuilder::new("TextLabel").with_name("Words").with_property("Text", "first").with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0)));
 		let [board, wall] = signs.map(|sign| sign.with_name("Sign").with_child(words()));
-		let first = model(vec![part("Board").with_child(board), part("Wall").with_child(wall), part("Stand")]);
+		let first = model(vec![part("Board").with_child(board), part("Wall").with_child(wall), part("Stand").with_child(InstanceBuilder::new("Camera").with_name("Lens"))]);
 		[super::Mode::Kept, super::Mode::Anew].map(|mode| {
 			let mut live = Live::new().without_screen().with_mode(mode).with_single_doc(true);
 			let frame_of = |(frame, (z, set)): (usize, &(f32, Sets))| {
 				let time = at(frame as u32);
 				let actions: Vec<_> = set.iter().map(|(target, set)| json!({"at": time, "target": target, "set": set})).collect();
 				let playback = serde_json::to_vec(&json!({"frames": [time], "actions": actions})).unwrap();
-				let camera = serde_json::to_vec(&json!([{"at": time, "cframe": [0, 5, z, 1, 0, 0, 0, 1, 0, 0, 0, 1], "fov": fov}])).unwrap();
+				let cframe = [&[0.0, 5.0, *z][..], &turn].concat();
+				let camera = serde_json::to_vec(&json!([{"at": time, "cframe": cframe, "fov": fov}])).unwrap();
 				let parents = vec![String::new(); if frame == 0 { 3 } else { 0 }];
 				live.push(LiveFrame { scene: (frame == 0).then_some(&first[..]), parents: &parents, refs: &[], playback: &playback, camera: &camera }).unwrap();
 				let mut scene = live.frame().unwrap().clone();
@@ -1641,7 +1645,7 @@
 					let frames = [(30.0, Vec::new()), (*away, hide.clone()), (*away, words("unseen")), (*away, Vec::new()), (30.0, back), (30.0, Vec::new())];
 					let board = InstanceBuilder::new("BillboardGui").with_property("Size", UDim2::new(UDim::new(4.0, 20), UDim::new(2.0, 10)));
 					let wall = InstanceBuilder::new("SurfaceGui");
-					let [kept, anew] = signs_over([board, wall].map(|sign| sign.with_property("ClipsDescendants", clips)), 70, &frames);
+					let [kept, anew] = signs_over([board, wall].map(|sign| sign.with_property("ClipsDescendants", clips)), (LEVEL, 70), &frames);
 					let said = format!("{name}, set as it comes: {late}, clips: {clips}");
 					assert_eq!(kept[3].0, kept[1].0, "{said}: what is set out of view waits");
 					for frame in [4, 5] {
@@ -1664,27 +1668,50 @@
 		// (on the side that looks back at the camera)
 		let wall = || InstanceBuilder::new("SurfaceGui").with_property("Face", Enum::from_u32(2));
 		let far = InstanceBuilder::new("Frame").with_name("Far").with_property("Position", pixels(70_000, 0)).with_property("Size", pixels(8_000, 600));
-		// (which sign it is about, both, the field of view, how far from the camera its part is to the left and how far before it)
+		// (which sign it is about, both, how the camera is turned, its field of view, how far its part is to the left of it and how far before it)
 		let cases = [
 			// (80 degrees to the side: 4,370 pixels from the middle of a view of 1920x1080. This one is 4,500 wide on each side of its anchor)
-			("a billboard wide in pixels", 0, [board().with_property("Size", pixels(9_000, 200)), wall()], 70, [394.0, 69.5]),
+			("a billboard wide in pixels", 0, [board().with_property("Size", pixels(9_000, 200)), wall()], (LEVEL, 70), [394.0, 69.5]),
 			// (to 34 studs from the middle)
-			("a billboard moved by its size", 0, [board().with_property("SizeOffset", Vector2::new(90.0, 0.0)), wall()], 70, [394.0, 69.5]),
-			("a face with something far past it", 1, [board(), wall().with_child(far)], 70, [394.0, 69.5]),
+			("a billboard moved by its size", 0, [board().with_property("SizeOffset", Vector2::new(90.0, 0.0)), wall()], (LEVEL, 70), [394.0, 69.5]),
+			("a face with something far past it", 1, [board(), wall().with_child(far)], (LEVEL, 70), [394.0, 69.5]),
 			// (at 0.97 of the half width of a window five times as wide as high)
-			("a face in a wide window", 1, [board(), wall().with_property("ClipsDescendants", true)], 30, [130.0, 100.0]),
+			("a face in a wide window", 1, [board(), wall().with_property("ClipsDescendants", true)], (LEVEL, 30), [130.0, 100.0]),
+			// (behind the camera, whose right is no right angle to the way it looks: 15 studs to its left and 20 from it, that puts the board 2 before it)
+			("a billboard of a skewed camera", 0, [board().with_property("StudsOffset", Vector3::new(-15.0, 0.0, -20.0)), wall()], ([0.8, 0.0, 0.0, 0.0, 1.0, 0.0, 0.6, 0.0, 1.0], 70), [-13.5, -27.0]),
 		];
-		for (name, about, signs, fov, [left, before]) in cases {
+		for (name, about, signs, camera, [left, before]) in cases {
 			let there = json!({"CFrame": [-left, 5, 30.0 - before, 1, 0, 0, 0, 1, 0, 0, 0, 1]});
 			let words = |text: &str| vec![(["Board.Sign.Words", "Wall.Sign.Words"][about], json!({"Text": text}))];
 			let frames = [(30.0, ["Board", "Wall"].map(|part| (part, there.clone())).to_vec()), (30.0, words("a")), (30.0, words("b")), (30.0, Vec::new())];
-			let [kept, anew] = signs_over(signs, fov, &frames);
+			let [kept, anew] = signs_over(signs, camera, &frames);
 			for frame in [1, 2] {
 				assert_ne!(kept[frame].0[about], kept[frame - 1].0[about], "{name}, frame {frame}: its words changed");
 			}
 			for (frame, (kept, anew)) in kept.iter().zip(&anew).enumerate() {
 				assert_eq!(kept.1, anew.1, "{name}, frame {frame}");
 			}
+		}
+	}
+
+	/// A ViewportFrame given another Camera while its sign is out of view goes by that one from then on: in the frame it comes into view, and in
+	/// the next, in which nothing changes but the Camera, which is in no sign.
+	#[test]
+	fn a_sign_out_of_view_notes_the_camera_its_frame_is_given() {
+		use rbx_dom_weak::types::{UDim, UDim2};
+		use serde_json::json;
+		let size = |x: f32, y: f32| UDim2::new(UDim::new(x, 0), UDim::new(y, 0));
+		let frame = || InstanceBuilder::new("ViewportFrame").with_name("Frame").with_property("Size", size(1.0, 1.0)).with_child(InstanceBuilder::new("Part").with_name("Shown"));
+		let signs = [InstanceBuilder::new("BillboardGui").with_property("Size", size(4.0, 2.0)).with_child(frame()), InstanceBuilder::new("SurfaceGui").with_child(frame())];
+		let lens = |fov: u32| vec![("Stand.Lens", json!({"FieldOfView": fov}))];
+		let named = ["Board.Sign.Frame", "Wall.Sign.Frame"].map(|frame| (frame, json!({"CurrentCamera": "Stand.Lens"}))).to_vec();
+		// (as r-engine records a PlayerGui's signs: a client draws no ViewportFrame of others)
+		let own = [("Board.Sign", json!({"Adornee": "Board"})), ("Wall.Sign", json!({"Adornee": "Wall"}))].to_vec();
+		let frames = [(30.0, [own, lens(61)].concat()), (-40.0, Vec::new()), (-40.0, named), (30.0, Vec::new()), (30.0, lens(21)), (30.0, lens(41))];
+		let [kept, anew] = signs_over(signs, (LEVEL, 70), &frames);
+		for (frame, fov) in [(3, 61), (4, 21), (5, 41)] {
+			assert_eq!(anew[frame].1.matches(&format!("fov: {fov}")).count(), 2, "frame {frame}: both are seen through it");
+			assert_eq!(kept[frame].1, anew[frame].1, "frame {frame}");
 		}
 	}
 

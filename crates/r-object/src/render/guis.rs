@@ -1313,8 +1313,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				// StudsOffset and ExtentsOffset in the camera's axes, z towards it (gui-billboard-basics:
 				// studsoffset, extents; probes: StudsOffset z 5 sizes it as 5 studs nearer), ExtentsOffset in
 				// the adornee's reach along each (BillboardGui::offset)
-				let offset = billboard.offset(right, up, back);
-				let position = billboard.anchor + billboard.world_offset + right * offset.x + up * offset.y + back * offset.z;
+				let position = billboard.position(right, up, back);
 				let relative = position - camera.eye;
 				// sized by its view depth, not its distance (probes: 10 studs to the side reads as head-on)
 				let depth = -relative.dot(back);

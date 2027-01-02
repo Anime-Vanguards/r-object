@@ -2031,7 +2031,10 @@ impl GuiWorlds {
 #[doc(hidden)]
 pub struct InFront {
 	eye: Vec3,
-	forward: Vec3,
+	/// The camera's axes as a view places billboards by them (render::guis::plan_with_skips), of a CFrame that is no rotation too
+	right: Vec3,
+	up: Vec3,
+	back: Vec3,
 }
 
 impl InFront {
@@ -2040,29 +2043,25 @@ impl InFront {
 	pub fn of(cframe: [f32; 12]) -> Option<Self> {
 		let c = cframe;
 		let eye = Vec3::new(c[0], c[1], c[2]);
-		// (looks down -Z)
-		let forward = -Vec3::new(c[5], c[8], c[11]);
-		(eye.is_finite() && forward.is_finite() && forward.length() > 0.5).then(|| Self { eye, forward: forward.normalize() })
+		let axes = [Vec3::new(c[3], c[6], c[9]), Vec3::new(c[4], c[7], c[10]), Vec3::new(c[5], c[8], c[11])];
+		(eye.is_finite() && axes.iter().all(|axis| axis.is_finite() && axis.length() > 0.5)).then(|| {
+			let [right, up, back] = axes.map(Vec3::normalize);
+			Self { eye, right, up, back }
+		})
 	}
 
-	/// Whether a sphere at `center` of `radius` reaches to it (one that is no number: it may).
-	fn holds(&self, center: Vec3, radius: f32) -> bool {
-		let depth = (center - self.eye).dot(self.forward) + radius;
-		depth > 0.0 || depth.is_nan()
+	/// Whether `point` is before the camera, to a stud (one that is no number: it may be).
+	fn holds(&self, point: Vec3) -> bool {
+		let depth = (self.eye - point).dot(self.back);
+		depth > -1.0 || depth.is_nan()
 	}
 
-	/// Whether `gui` may show in this frame: a SurfaceGui by its face, a BillboardGui by where its offsets put it, which it is drawn as deep
-	/// as; anything else (a ScreenGui) always.
+	/// Whether `gui` may show in this frame: a SurfaceGui by its face's corners, a BillboardGui by where it is drawn, facing the camera and as
+	/// deep everywhere; anything else (a ScreenGui) always.
 	pub(crate) fn shows(&self, gui: &Gui) -> bool {
 		match &gui.kind {
-			GuiKind::Surface(surface) => {
-				let center = surface.point(0.5, 0.5);
-				self.holds(center, surface.point(0.0, 0.0).distance(center) + 1.0)
-			}
-			GuiKind::Billboard(billboard) => {
-				let adornee: f32 = billboard.half_axes.iter().map(|axis| axis.length()).sum();
-				self.holds(billboard.anchor, billboard.camera_offset.length() + billboard.extents_offset.length() * adornee + billboard.world_offset.length() + 1.0)
-			}
+			GuiKind::Surface(surface) => [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].iter().any(|&(u, v)| self.holds(surface.point(u, v))),
+			GuiKind::Billboard(billboard) => self.holds(billboard.position(self.right, self.up, self.back)),
 			_ => true,
 		}
 	}
