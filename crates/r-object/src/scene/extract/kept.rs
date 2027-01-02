@@ -535,7 +535,8 @@ impl KeptWalk {
 	/// Brings the scene to `document`'s state after `changes` (made to it since the last update), up to the history
 	/// ([`super::super::playback::Resolved::apply_history`]), which comes after.
 	/// For a frame drawn by a camera that may show what `view` holds (none: anything): what changed in the ViewportFrame
-	/// worlds of a GUI outside it is read when the GUI comes into it (the GUI keeps what it showed).
+	/// worlds — or, when `without_screen` is set, the contents — of a world GUI outside it is read when the GUI comes into
+	/// it (the GUI keeps what it showed).
 	#[doc(hidden)]
 	pub fn update_seen(&mut self, document: &Document, changes: &Changes, view: Option<guis::InFront>) {
 		self.stepped = 0;

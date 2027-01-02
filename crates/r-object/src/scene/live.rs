@@ -661,8 +661,8 @@ impl Live {
 		static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 		let profile = *PROFILE.get_or_init(|| std::env::var_os("R_OBJECT_PROFILE").is_some());
 		let started = web_time::Instant::now();
-		// (a frame drawn by the latest camera: a ViewportFrame's world in a GUI out of its view is read when it comes into view; a
-		// checked one reads everything, as the scene resolved anew does)
+		// (a frame drawn by the latest camera: a ViewportFrame's world and a world GUI's contents out of its view wait until
+		// the GUI comes into view; a checked one reads everything, as the scene resolved anew does)
 		let view = match (self.mode, self.camera()) {
 			(Mode::Kept, camera @ CameraSpec::CFrame { .. }) => Some(super::guis::InFront::of(&camera.place(None, 1, 1))),
 			_ => None,
