@@ -922,6 +922,14 @@ impl LiveState {
 						|| super::super::load::replaced(instance.class.as_str(), name).is_some()
 						|| value.as_str().is_some_and(|path| !self.paths.found.contains_key(path)) && props::is_reference(instance, name)
 				};
+				// (a Humanoid's first Health is the file's, which goes by what the file has at its root: chrome::drawn_health)
+				if instance.class == "Humanoid"
+					&& action.set.contains_key("Health")
+					&& !self.resolved.channel_by_key.contains_key(&(referent, "Health"))
+					&& overlay.file_orders.contains_key(&document.dom.root_ref())
+				{
+					return FileReads::All;
+				}
 				// (where a playback took a child or put one, the file has others under it)
 				if action.set.iter().any(reads_others) || reaches_under && overlay.file_orders.contains_key(&referent) {
 					return FileReads::All;

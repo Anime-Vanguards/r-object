@@ -616,6 +616,38 @@
 		}
 	}
 
+	/// A Humanoid's first set of Health goes on from the Health the file draws it at, which is the recorded one where the file has a
+	/// StarterGui at its root: also once the playback has taken that away, and for the sets after it.
+	#[test]
+	fn a_live_health_goes_on_from_the_files_whatever_became_of_its_root() {
+		use serde_json::json;
+		let figure = || InstanceBuilder::new("Model").with_name("Figure").with_child(InstanceBuilder::new("Humanoid").with_name("Humanoid").with_property("Health_XML", 40.0f32).with_property("MaxHealth", 100.0f32));
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			live.push(LiveFrame { scene: Some(&model(vec![figure(), InstanceBuilder::new("StarterGui").with_name("~StarterGui")])), parents: &[String::new(), String::new()], playback: br#"{"playbackVersion":2,"frames":[0.0]}"#, ..Default::default() }).unwrap();
+			live.frame().unwrap();
+			let set = |set: serde_json::Value| json!({"target": "Figure.Humanoid", "set": set});
+			let mut health = Vec::new();
+			// (the first finds the Humanoid, so that the later takes know where it is)
+			for (index, action) in [set(json!({"DisplayName": "Walker"})), json!({"target": "~StarterGui", "parent": "Figure"}), set(json!({"Health": {"add": -10}})), set(json!({"Health": {"add": -15}}))].into_iter().enumerate() {
+				let (t, mut action) = (at(index as u32 + 1), action);
+				action["at"] = json!(t);
+				let playback = serde_json::to_vec(&json!({"frames": [t], "actions": [action]})).unwrap();
+				live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+				live.frame().unwrap();
+				let drawn = match &live.kept.as_ref().unwrap().1 {
+					super::KeptDoc::Dual(applied) => applied,
+					super::KeptDoc::Single(_) => &live.document,
+				};
+				let humanoid = drawn.dom.descendants().find(|instance| instance.class == "Humanoid").unwrap();
+				health.push(humanoid.properties.get(&rbx_dom_weak::ustr("Health")).cloned());
+			}
+			use rbx_dom_weak::types::Variant::Float32;
+			assert_eq!(health, [None, None, Some(Float32(30.0)), Some(Float32(15.0))], "single {single}");
+			assert_eq!((live.differed(), live.documents_differed()), (0, 0), "single {single}");
+		}
+	}
+
 	#[test]
 	fn a_live_scene_is_the_written_recording_at_each_frame() {
 		const FRAMES: u32 = 40;
