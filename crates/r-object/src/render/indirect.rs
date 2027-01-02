@@ -481,6 +481,11 @@ impl UploadedDraws {
 #[doc(hidden)]
 pub struct IndirectSceneInner {
 	uploaded: UploadedDraws,
+	/// The view's own draws they are ([`super::prepared::Since::id`]; 0: not told)
+	view: u64,
+	/// How many frames went by what their draws said they changed, and compared none (tests)
+	#[doc(hidden)]
+	pub told: usize,
 	last_levels_version: u64,
 	#[doc(hidden)]
 	pub part_ids: Vec<u64>,
@@ -1079,6 +1084,36 @@ impl IndirectScene {
 			st.draw_cache.clear();
 		}
 
+		// What is there can be brought up to date in place: it was made for as many draws, parts and instances, and for this coverage.
+		let same_shape = st.draw_meta.len() == draw_count
+			&& st.part_draw_ranges.len() == prepared.parts.len()
+			&& st.part_ids.len() == prepared.parts.len()
+			&& st.instance_materials.len() == inst_count
+			&& st.coverage == coverage
+			&& st.draws_buf.is_some()
+			&& st.instance_materials_buf.is_some()
+			&& st.cutout_instance_materials_buf.is_some();
+
+		// A view's own draws that say which parts' they changed since the ones last uploaded (levels::KeptView): no other's ranges need a
+		// look. What moved in their order moves here as it did there.
+		let since = &prepared.since;
+		let follows = prepared.casters.is_some() && st.view != 0 && (st.view == since.id || st.view == since.from);
+		let told = (follows && same_shape && !maps_changed).then(|| match st.view == since.id {
+			true => (&[][..], &[][..]),
+			false => (&since.parts[..], &since.moves[..]),
+		});
+		let moves = told.map_or(&[][..], |(_, moves)| moves);
+		for moved in moves {
+			moved.apply(&mut st.draw_meta);
+		}
+		for slot in moves.iter().flat_map(super::prepared::Move::range) {
+			let owner = prepared.draw_parts[slot];
+			if slot == 0 || prepared.draw_parts[slot - 1] != owner {
+				st.part_draw_ranges[owner as usize].0 = slot as u32;
+			}
+			st.part_draw_ranges[owner as usize].1 = slot as u32 + 1;
+		}
+
 		// A fresh layout sorts by X. Even with the same counts, a moving part can
 		// trade slots with a stationary one. Only patch the old ranges if every
 		// draw still belongs to the part that owned its slot last frame, and draws
@@ -1091,9 +1126,11 @@ impl IndirectScene {
 				(start..end).contains(&(slot as u32)) && st.draw_meta[slot].mesh_args[3] == draw.instance
 			});
 
+		let told = told.filter(|_| same_layout);
 		// Also compare ranges on the first frame back at full detail.
-		let check_lods = st.uploaded.check_ranges(next);
+		let check_lods = told.is_none() && st.uploaded.check_ranges(next);
 		if !check_lods
+			&& told.is_none_or(|(parts, moves)| parts.is_empty() && moves.is_empty())
 			&& !maps_changed
 			&& st.coverage == coverage
 			&& st.uploaded == next
@@ -1103,6 +1140,10 @@ impl IndirectScene {
 			&& st.indirect_args_buf.is_some()
 			&& st.part_ids.iter().zip(&prepared.parts).all(|(&id, p)| id == p.id)
 		{
+			// (nothing is another than the last ones: the next view says what it changed since this one)
+			if told.is_some() {
+				(st.view, st.told) = (since.id, st.told + 1);
+			}
 			return Some(st.synced(draw_count));
 		}
 
@@ -1182,14 +1223,10 @@ impl IndirectScene {
 		// Material registration can fail after earlier slots have changed on the CPU but before
 		// their upload. On retry rewrite all active slots, including zero material IDs.
 		let complete = st.uploaded.begin_update();
-		let fast_same_shape = complete
-			&& st.coverage == coverage
-			&& st.part_ids.len() == prepared.parts.len()
-			&& same_layout
-			&& st.instance_materials.len() == inst_count
-			&& st.draws_buf.is_some()
-			&& st.instance_materials_buf.is_some()
-			&& st.cutout_instance_materials_buf.is_some();
+		st.view = 0;
+		let fast_same_shape = complete && same_shape && same_layout;
+		// (draws that moved here are not yet where they were on the GPU: where all are made again after all, all are written)
+		let complete = complete && (fast_same_shape || moves.is_empty());
 
 		// A cell crossing can exchange draw ranges without changing the part count.
 		// Forget superseded records while the previous ranges are still available.
@@ -1216,13 +1253,19 @@ impl IndirectScene {
 			st.part_ids.extend(prepared.parts.iter().map(|p| p.id));
 		}
 
+		// (those at another level, beside the ones prepared again)
+		if fast_same_shape && let Some((parts, _)) = told {
+			changed_list.extend(parts.iter().map(|&part| part as usize));
+			changed_list.sort_unstable();
+			changed_list.dedup();
+		}
 		if fast_same_shape {
-			if !changed_list.is_empty() || check_lods {
+			if !changed_list.is_empty() || check_lods || !moves.is_empty() {
 				let mut dirty_draws = std::mem::take(&mut st.dirty_ranges);
 				dirty_draws.clear();
 				let mut dirty_insts: Vec<Range<usize>> = Vec::new();
 				let mut dirty_cutout_insts: Vec<Range<usize>> = Vec::new();
-				let mut side_dirty = false;
+				let mut side_dirty = !moves.is_empty();
 
 				let caster_bounds_touched = |old: &GpuDrawMeta, caster: &DrawItem, cur: CasterBounds| -> bool {
 					// (a decal casts on a part that casts no shadow of its own: render::Renderer::draw_decal_shadows)
@@ -1365,6 +1408,7 @@ impl IndirectScene {
 						}
 					}
 				}
+				dirty_draws.extend(moves.iter().map(super::prepared::Move::range));
 				if !dirty_draws.is_empty() {
 					let buf = st.draws_buf.as_ref().unwrap().clone();
 					upload_ranges(gpu, &buf, &st.draw_meta, &dirty_draws);
@@ -1549,6 +1593,8 @@ impl IndirectScene {
 		}
 
 		st.uploaded = next;
+		st.view = if prepared.casters.is_some() { prepared.since.id } else { 0 };
+		st.told += usize::from(fast_same_shape && told.is_some());
 
 		Some(st.synced(draw_count))
 	}
