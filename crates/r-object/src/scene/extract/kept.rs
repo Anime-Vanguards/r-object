@@ -243,6 +243,9 @@ pub struct KeptWalk {
 	/// Cached O(1) mapping from a leaf `Bone` (no children, no readers on chain, in slots, not in env)
 	/// to its plain skinned enclosing `MeshPart`, cleared on tree/reader/skinned-slot changes.
 	bone_host: FastMap<Ref, Ref>,
+	/// What hangs from each part, Attachment and Bone that moved ([`framed_children`]), cleared when the tree changes or an
+	/// attachment begins or ceases to show itself: a character's parts move every frame and hold the same things in each.
+	framed: FastMap<Ref, Framed>,
 	/// Incremental property-patch caches for pure 2D direct-DOM world GUIs, keyed by GUI root `Ref`.
 	gui_patches: FastMap<Ref, guis::GuiPatchCache>,
 	/// Reverse index from pure-2D world-GUI descendant `Ref` to its enclosing GUI root `Ref`.
@@ -330,6 +333,7 @@ impl KeptWalk {
 			pivot_models: FastSet::default(),
 			model_framed_parent_of: FastMap::default(),
 			bone_host: FastMap::default(),
+			framed: FastMap::default(),
 			gui_patches: FastMap::default(),
 			gui_descendant_owner: FastMap::default(),
 			gui_worlds: FastMap::default(),
@@ -587,6 +591,7 @@ impl KeptWalk {
 		if refs_or_tree_changed {
 			self.bone_host.clear();
 			self.world_gui.clear();
+			self.framed.clear();
 		}
 		for &(referent, name) in &changes.props {
 			let name_str = name.as_str();
@@ -646,6 +651,7 @@ impl KeptWalk {
 				refs_or_tree_changed = true;
 				self.bone_host.clear();
 				self.world_gui.clear();
+				self.framed.clear();
 			}
 			if matches!(inst.class.as_str(), "Humanoid" | "Player" | "Players" | "Team" | "Teams") {
 				self.name_tags_dirty = true;
@@ -896,7 +902,7 @@ impl KeptWalk {
 	/// `trail_only`/`emitter_frame_only`) when the slot holds a plain single non-skinned, non-glass part
 	/// (drawn or invisible) with no lights/effects/GUIs. Returns `false` to fall back to `mark_property`.
 	fn try_mark_part_cframe(
-		&self,
+		&mut self,
 		document: &Document,
 		referent: Ref,
 		instance: &Instance,
@@ -934,7 +940,7 @@ impl KeptWalk {
 			marks.skeleton_only.insert(referent);
 		}
 		// Slots in KeptWalk never sit inside a LayerCollector (`walk_order` stops at them), so no LayerCollector walk is needed.
-		framed_by_cframe(document, referent, marks);
+		self.framed_by_cframe(document, referent, marks);
 		// A Humanoid's name tag only reads its sibling `Head` part's CFrame for `tag.head` (plus viewer head).
 		if instance.name == "Head"
 			&& self.humanoid_parents.contains_key(&instance.parent())
@@ -949,6 +955,22 @@ impl KeptWalk {
 		self.models_above(document, referent, Some(referent), &mut marks.marked, Some(&mut marks.gui_frame_only));
 		self.read_by_cframe(document, referent, marks);
 		true
+	}
+
+	/// Marks what hangs from `referent`, which moved. Returns [`Framed::only_bones`].
+	fn framed_by_cframe(&mut self, document: &Document, referent: Ref, marks: &mut FastMarks) -> bool {
+		let framed = self.framed.entry(referent).or_insert_with(|| framed_children(document, referent));
+		for &(child, framed) in &framed.children {
+			match framed {
+				FramedAs::Gui => &mut marks.gui_frame_only,
+				FramedAs::Beam => &mut marks.beam_only,
+				FramedAs::Trail => &mut marks.trail_only,
+				FramedAs::Emitter => &mut marks.emitter_frame_only,
+				FramedAs::Marked => &mut marks.marked,
+			}
+			.insert(child);
+		}
+		framed.only_bones
 	}
 
 	/// Fast path for an `Attachment` or `Bone` `CFrame` change under a `BasePart` or `Attachment`:
@@ -981,7 +1003,7 @@ impl KeptWalk {
 		}
 		let has_children = !instance.children().is_empty();
 		let (only_bones_below, has_light) = if has_children {
-			let only_bones = framed_by_cframe(document, referent, marks);
+			let only_bones = self.framed_by_cframe(document, referent, marks);
 			let light = if only_bones { false } else { attachment_has_light(document, referent) };
 			(only_bones, light)
 		} else {
@@ -2566,59 +2588,54 @@ fn framed_by(document: &Document, referent: Ref, marked: &mut FastSet<Ref>) {
 	framed_by_split(document, referent, marked, None);
 }
 
-/// Like [`framed_by_split`], also routing pure `CFrame`-dependent `Beam`, `Trail`, and
-/// `ParticleEmitter` children into their O(1) in-place update sets. Returns `true` when every
-/// visited descendant is a `Bone` (no emitters, lights, attachments, parts, or other classes),
-/// allowing non-leaf rig `Bone`s to be cached in `KeptWalk::bone_host`.
-fn framed_by_cframe(document: &Document, referent: Ref, marks: &mut FastMarks) -> bool {
-	thread_local! {
-		static STACK: std::cell::RefCell<Vec<Ref>> = const { std::cell::RefCell::new(Vec::new()) };
-	}
-	let Some(instance) = document.dom.get_by_ref(referent) else {
-		return true;
-	};
-	if instance.children().is_empty() {
-		return true;
-	}
-	STACK.with(|cell| {
-		let mut stack = cell.borrow_mut();
-		stack.clear();
-		stack.extend_from_slice(instance.children());
-		let mut only_bones = true;
-		while let Some(current) = stack.pop() {
-			let Some(instance) = document.dom.get_by_ref(current) else {
-				continue;
+/// Which of [`FastMarks`]' sets a slot goes in when what it hangs from moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FramedAs {
+	Gui,
+	Beam,
+	Trail,
+	Emitter,
+	/// Stepped again
+	Marked,
+}
+
+/// What a step framed by an instance hangs from it ([`framed_children`]).
+#[derive(Debug, PartialEq)]
+struct Framed {
+	children: Box<[(Ref, FramedAs)]>,
+	/// Whether every descendant is a `Bone` (no emitters, lights, attachments, parts, or other classes), allowing non-leaf rig
+	/// `Bone`s to be cached in `KeptWalk::bone_host`
+	only_bones: bool,
+}
+
+/// Like [`framed_by_split`], also telling pure `CFrame`-dependent `Beam`, `Trail`, and `ParticleEmitter` children apart, which
+/// have O(1) in-place updates.
+fn framed_children(document: &Document, referent: Ref) -> Framed {
+	let mut children = Vec::new();
+	let mut only_bones = true;
+	let mut stack = document.dom.get_by_ref(referent).map(|instance| instance.children().to_vec()).unwrap_or_default();
+	while let Some(current) = stack.pop() {
+		let Some(instance) = document.dom.get_by_ref(current) else {
+			continue;
+		};
+		let class = instance.class.as_str();
+		only_bones &= class == "Bone";
+		if slot_can_emit(document, instance) {
+			only_bones = false;
+			let framed = match class {
+				"SurfaceGui" | "BillboardGui" => FramedAs::Gui,
+				"Beam" => FramedAs::Beam,
+				"Trail" => FramedAs::Trail,
+				"ParticleEmitter" => FramedAs::Emitter,
+				_ => FramedAs::Marked,
 			};
-			let class = instance.class.as_str();
-			if class != "Bone" {
-				only_bones = false;
-			}
-			if slot_can_emit(document, instance) {
-				only_bones = false;
-				match class {
-					"SurfaceGui" | "BillboardGui" => {
-						marks.gui_frame_only.insert(current);
-					}
-					"Beam" => {
-						marks.beam_only.insert(current);
-					}
-					"Trail" => {
-						marks.trail_only.insert(current);
-					}
-					"ParticleEmitter" => {
-						marks.emitter_frame_only.insert(current);
-					}
-					_ => {
-						marks.marked.insert(current);
-					}
-				}
-			}
-			if !(props::class_is_a(class, "BasePart") || props::class_is_a(class, "Model") || props::class_is_a(class, "LayerCollector")) {
-				stack.extend_from_slice(instance.children());
-			}
+			children.push((current, framed));
 		}
-		only_bones
-	})
+		if !(props::class_is_a(class, "BasePart") || props::class_is_a(class, "Model") || props::class_is_a(class, "LayerCollector")) {
+			stack.extend_from_slice(instance.children());
+		}
+	}
+	Framed { children: children.into(), only_bones }
 }
 
 /// Like [`framed_by`], routing pure world-GUI (`SurfaceGui` / `BillboardGui`) children into
@@ -3169,6 +3186,7 @@ mod fuzz_tests {
 		assert_eq!(normalize_occluders(kept.scene()), normalize_occluders(&super::super::extract(&doc)), "frame 0");
 
 		let mut spawned_id = 100usize;
+		let mut gone_on = 0;
 		for step in 1..=300usize {
 			let mut changes = Changes::default();
 			// Move 3..10 parts via CFrame (most are plain parts hitting try_mark_part_cframe!)
@@ -3340,6 +3358,8 @@ mod fuzz_tests {
 				}
 				_ => {}
 			}
+			let same_tree = changes.parents.is_empty() && changes.came.is_empty() && changes.orders.is_empty() && !changes.props.iter().any(|(referent, name)| *name == "Visible" && attachments.contains(referent));
+			let known: Vec<Ref> = kept.framed.keys().copied().collect();
 			kept.update_seen(&doc, &changes, None);
 			let reference = super::super::extract(&doc);
 			assert_eq!(
@@ -3348,7 +3368,16 @@ mod fuzz_tests {
 				"KeptWalk diverged from full extract on frame {step}"
 			);
 			assert_eq!(kept.scene(), KeptWalk::new(&doc, false).scene(), "KeptWalk::update diverged from KeptWalk::new on frame {step}");
+			// (what hangs from each that moved is what it was found to be, and isn't looked up again while the tree stays)
+			for (&holder, known) in &kept.framed {
+				assert_eq!(known, &framed_children(&doc, holder), "what hangs from {holder} is out of date on frame {step}");
+			}
+			if same_tree {
+				assert!(known.iter().all(|holder| kept.framed.contains_key(holder)), "forgotten on frame {step}");
+				gone_on += known.len();
+			}
 		}
+		assert!(gone_on > 1_000, "{gone_on}");
 	}
 
 	#[test]
