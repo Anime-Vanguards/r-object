@@ -483,9 +483,9 @@ pub struct IndirectSceneInner {
 	uploaded: UploadedDraws,
 	/// The view's own draws they are ([`super::prepared::Since::id`]; 0: not told)
 	view: u64,
-	/// How many frames' draws said what they changed since the ones before (tests)
+	/// How many frames went by what their draws said they changed, and compared none (tests)
 	#[doc(hidden)]
-	pub followed: usize,
+	pub told: usize,
 	last_levels_version: u64,
 	#[doc(hidden)]
 	pub part_ids: Vec<u64>,
@@ -1084,12 +1084,21 @@ impl IndirectScene {
 			st.draw_cache.clear();
 		}
 
+		// What is there can be brought up to date in place: it was made for as many draws, parts and instances, and for this coverage.
+		let same_shape = st.draw_meta.len() == draw_count
+			&& st.part_draw_ranges.len() == prepared.parts.len()
+			&& st.part_ids.len() == prepared.parts.len()
+			&& st.instance_materials.len() == inst_count
+			&& st.coverage == coverage
+			&& st.draws_buf.is_some()
+			&& st.instance_materials_buf.is_some()
+			&& st.cutout_instance_materials_buf.is_some();
+
 		// A view's own draws that say which parts' they changed since the ones last uploaded (levels::KeptView): no other's ranges need a
 		// look. What moved in their order moves here as it did there.
 		let since = &prepared.since;
 		let follows = prepared.casters.is_some() && st.view != 0 && (st.view == since.id || st.view == since.from);
-		st.followed += usize::from(follows);
-		let told = (follows && !maps_changed && st.draw_meta.len() == draw_count && st.part_draw_ranges.len() == prepared.parts.len()).then(|| match st.view == since.id {
+		let told = (follows && same_shape && !maps_changed).then(|| match st.view == since.id {
 			true => (&[][..], &[][..]),
 			false => (&since.parts[..], &since.moves[..]),
 		});
@@ -1133,7 +1142,7 @@ impl IndirectScene {
 		{
 			// (nothing is another than the last ones: the next view says what it changed since this one)
 			if told.is_some() {
-				st.view = since.id;
+				(st.view, st.told) = (since.id, st.told + 1);
 			}
 			return Some(st.synced(draw_count));
 		}
@@ -1215,14 +1224,9 @@ impl IndirectScene {
 		// their upload. On retry rewrite all active slots, including zero material IDs.
 		let complete = st.uploaded.begin_update();
 		st.view = 0;
-		let fast_same_shape = complete
-			&& st.coverage == coverage
-			&& st.part_ids.len() == prepared.parts.len()
-			&& same_layout
-			&& st.instance_materials.len() == inst_count
-			&& st.draws_buf.is_some()
-			&& st.instance_materials_buf.is_some()
-			&& st.cutout_instance_materials_buf.is_some();
+		let fast_same_shape = complete && same_shape && same_layout;
+		// (draws that moved here are not yet where they were on the GPU: where all are made again after all, all are written)
+		let complete = complete && (fast_same_shape || moves.is_empty());
 
 		// A cell crossing can exchange draw ranges without changing the part count.
 		// Forget superseded records while the previous ranges are still available.
@@ -1590,6 +1594,7 @@ impl IndirectScene {
 
 		st.uploaded = next;
 		st.view = if prepared.casters.is_some() { prepared.since.id } else { 0 };
+		st.told += usize::from(fast_same_shape && told.is_some());
 
 		Some(st.synced(draw_count))
 	}

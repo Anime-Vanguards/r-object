@@ -974,27 +974,39 @@
 	/// nothing changes at all.
 	#[test]
 	fn what_a_live_view_uploads_shows_as_one_drawn_anew() {
+		use super::super::resources::levels_version;
 		use super::super::{CameraSpec, ClipKept, ViewRequest};
 
 		let state = FixtureState::new("kept-view-uploads");
 		let (renderer, mut scene) = crowd(&state);
+		// (a software adapter, or R_OBJECT_GPU_DRIVEN=0, draws on the legacy path, which uploads none)
+		if !renderer.draws_gpu_driven() {
+			eprintln!("skipped: this device draws on the legacy path ({})", renderer.gpu.adapter_info.name);
+			return;
+		}
 		let kept = ClipKept::live();
 		let mut shown = std::collections::HashSet::new();
-		let told_by = |kept: &ClipKept| kept.indirect.inner.lock().followed;
-		let mut still = 0;
+		let (mut told, mut frames) = (0, 0);
+		let mut version = levels_version();
 		for frame in 0..40usize {
 			if frame < 34 {
 				stir(&mut scene, frame);
-			}
-			if frame == 35 {
-				still = told_by(&kept);
 			}
 			// (still at times, as a player's camera is, and never moved in a frame that lays everything out anew: [`stir`])
 			let along = frame.min(34).div_ceil(3) as f32 * 40.0;
 			let camera = CameraSpec::LookAt { eye: [along, 60.0, 80.0 - along], target: [along * 0.5, 0.0, -400.0], fov: 60.0 };
 			let view = ViewRequest { camera, width: 960, height: 540, quality: Some(if frame < 20 { 10 } else { 4 }), ..Default::default() };
+			let before = kept.indirect.inner.lock().told;
 			let (live, _) = renderer.render_kept(&scene, std::slice::from_ref(&view), &kept).unwrap();
+			let now = kept.indirect.inner.lock().told;
+			// (a map that comes to other levels, another test's beside this one too, has all the draws compared)
+			if levels_version() == version {
+				frames += 1;
+				told += now - before;
+				assert!(frame < 35 || now > before, "frame {frame}: nothing changed, and the draws were compared");
+			}
 			let (anew, _) = renderer.render_kept(&scene, std::slice::from_ref(&view), &ClipKept::new()).unwrap();
+			version = levels_version();
 			// (a live view's light grid may lie elsewhere than a new one, which is worth up to 5 levels in a few pixels)
 			let other = live[0].rgba.iter().zip(&anew[0].rgba).filter(|(a, b)| a.abs_diff(**b) > 8).count();
 			assert_eq!(other, 0, "frame {frame}: channels that differ");
@@ -1002,9 +1014,29 @@
 		}
 		assert!(shown.len() > 30, "{} pictures of 40", shown.len());
 		// (all but those laid out anew)
-		let told = told_by(&kept);
-		assert!(told > 25, "{told} frames of 40 were told what changed");
-		assert_eq!(told - still, 5, "each of the last ones, in which nothing did");
+		assert!(told * 3 > frames * 2, "{told} of {frames} frames went by what they were told");
+	}
+
+	/// Draws that change places in the order in the very frame in which a view begins or ceases to draw by coverage (MSAA), which has all of
+	/// them made again, are where that frame has them.
+	#[test]
+	fn draws_that_move_as_a_view_comes_to_coverage_show_as_drawn_anew() {
+		use super::super::{CameraSpec, ClipKept, ViewRequest};
+
+		let state = FixtureState::new("moves-and-coverage");
+		let (renderer, mut scene) = crowd(&state);
+		let kept = ClipKept::live();
+		for frame in 0..24usize {
+			// (only moves: [`stir`]'s other frames have everything laid out anew)
+			if !frame.is_multiple_of(3) {
+				stir(&mut scene, frame);
+			}
+			let view = ViewRequest { camera: CameraSpec::LookAt { eye: [0.0, 60.0, 80.0], target: [0.0, 0.0, -400.0], fov: 60.0 }, width: 960, height: 540, quality: Some(18), msaa: if frame % 4 < 2 { 1 } else { 4 }, ..Default::default() };
+			let (live, _) = renderer.render_kept(&scene, std::slice::from_ref(&view), &kept).unwrap();
+			let (anew, _) = renderer.render_kept(&scene, std::slice::from_ref(&view), &ClipKept::new()).unwrap();
+			let other = live[0].rgba.iter().zip(&anew[0].rgba).filter(|(a, b)| a.abs_diff(**b) > 8).count();
+			assert_eq!(other, 0, "frame {frame}: channels that differ");
+		}
 	}
 
 	/// Multi-frame live GPU parity: `ClipKept::live()` (`LiveGpuCache` + `GpuScene` + fast effect
