@@ -241,6 +241,12 @@ pub(crate) struct Held {
 	grid: grid::Held,
 }
 
+impl Held {
+	pub(super) fn lamp_focus(&mut self, focus: Option<[f32; 3]>) {
+		self.lamps.focus = focus.map(Vec3::from);
+	}
+}
+
 enum Thing {
 	Emitter(Mount),
 	Picture,

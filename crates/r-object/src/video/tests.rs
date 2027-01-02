@@ -663,7 +663,7 @@
 	fn a_camera_track_holds_each_key_until_the_update_before_the_next() {
 		// a recording keys the game camera whenever it moves; r-engine writes them in time order but a
 		// track read from anywhere may not be
-		let key = |at: f32, x: f32| CameraKey { at, cframe: [x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0 };
+		let key = |at: f32, x: f32| CameraKey { focus: None, at, cframe: [x, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0 };
 		let x = |track: &[CameraKey], time: f32, frames: Option<&[f32]>| match track_camera(track, time, frames) {
 			(CameraSpec::CFrame { components, .. }, moment) => ((components[0] * 1e4).round() / 1e4, (moment * 1e4).round() / 1e4),
 			other => panic!("a track draws CFrame cameras, not {other:?}"),
@@ -682,7 +682,7 @@
 		let turning: Vec<CameraKey> = (0..3)
 			.map(|frame| {
 				let (sin, cos) = (frame as f32 * 30.0).to_radians().sin_cos();
-				CameraKey { at: frame as f32 / 60.0, cframe: [0.0, 0.0, 0.0, cos, 0.0, sin, 0.0, 1.0, 0.0, -sin, 0.0, cos], fov: 70.0 - 20.0 * frame as f32 }
+				CameraKey { focus: None, at: frame as f32 / 60.0, cframe: [0.0, 0.0, 0.0, cos, 0.0, sin, 0.0, 1.0, 0.0, -sin, 0.0, cos], fov: 70.0 - 20.0 * frame as f32 }
 			})
 			.collect();
 		let (CameraSpec::CFrame { components, fov, .. }, _) = track_camera(&turning, 1.5 / 60.0, None) else { panic!() };
@@ -731,7 +731,7 @@
 		let pose = |frame: usize| Affine3A::from_rotation_translation(Quat::from_rotation_y(frame as f32 * 0.02), Vec3::new(0.0, 0.0, 20.0 - 3.0 * frame as f32 - if frame >= 13 { 15.0 } else { 0.0 }));
 		let keys: Vec<(f32, [f32; 12])> = (0..=16).map(|frame| ((frame as f32 / 60.0 * 1e5).round() / 1e5, scene::playback::transform_cframe(&pose(frame)))).collect();
 		let motion = serde_json::json!([{ "target": "Scene.Rig", "keys": keys.iter().map(|(at, cframe)| serde_json::json!({ "at": at, "cframe": cframe })).collect::<Vec<_>>() }]);
-		let track: Vec<CameraKey> = keys.iter().map(|&(at, cframe)| CameraKey { at, cframe, fov: 30.45 }).collect();
+		let track: Vec<CameraKey> = keys.iter().map(|&(at, cframe)| CameraKey { focus: None, at, cframe, fov: 30.45 }).collect();
 		let job = |out: &str, hidden: bool| VideoJob {
 			out: Some(state.join(out)),
 			view: ViewRequest { width: 96, height: 64, ..Default::default() },
@@ -861,7 +861,7 @@
 			(red.iter().map(|p| p.0).sum::<f32>() / n / width as f32, red.iter().map(|p| p.1).sum::<f32>() / n / height as f32)
 		};
 		let expected = |fov: f32| 0.5 - 0.2 / (2.0 * (fov.to_radians() * 0.5).tan());
-		let track = vec![CameraKey { at: 0.0, cframe: level, fov: 45.0 }, CameraKey { at: 1.0, cframe: level, fov: 70.0 }];
+		let track = vec![CameraKey { focus: None, at: 0.0, cframe: level, fov: 45.0 }, CameraKey { focus: None, at: 1.0, cframe: level, fov: 70.0 }];
 		run(&renderer, &scenes, &job("track", CameraSpec::default(), Some(track), vec![0.5, 1.5]), None).unwrap();
 		for (frame, fov) in [(0, 45.0f32), (1, 70.0)] {
 			let (x, y) = centre("track", frame);
@@ -879,9 +879,9 @@
 		assert!((default_cf[0] - 0.0).abs() < 1e-4 && (default_cf[1] - 20.0).abs() < 1e-4 && (default_cf[2] - 20.0).abs() < 1e-4, "Roblox default Camera.CFrame is at (0, 20, 20): {default_cf:?}");
 		// Rounded as r-engine's camera.json writes it (5 decimal places)
 		let rounded_default = default_cf.map(|v| (v * 1e5).round() / 1e5);
-		let default_key = CameraKey { at: 0.0, cframe: rounded_default, fov: 70.0 };
-		let real_key = CameraKey { at: 0.01667, cframe: [10.0, 12.0, -30.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 65.0 };
-		let later_key = CameraKey { at: 1.0, cframe: [25.0, 12.0, -30.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 65.0 };
+		let default_key = CameraKey { focus: None, at: 0.0, cframe: rounded_default, fov: 70.0 };
+		let real_key = CameraKey { focus: None, at: 0.01667, cframe: [10.0, 12.0, -30.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 65.0 };
+		let later_key = CameraKey { focus: None, at: 1.0, cframe: [25.0, 12.0, -30.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 65.0 };
 
 		// 1) Recorded track: engine default at t=0 followed by a later key -> default skipped so frame 0 uses real_key.
 		let (normalized, skipped) = normalize_camera_track(vec![real_key.clone(), default_key.clone(), later_key.clone()], false);
@@ -906,13 +906,13 @@
 		assert_eq!(single, vec![default_key.clone()]);
 
 		// 4) Explicitly authored key at t=0 (different pose or different FOV) stays unchanged.
-		let authored_pose = CameraKey { at: 0.0, cframe: [0.0, 20.0, 20.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0 };
+		let authored_pose = CameraKey { focus: None, at: 0.0, cframe: [0.0, 20.0, 20.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 70.0 };
 		let (kept_pose, skipped_pose) = normalize_camera_track(vec![authored_pose.clone(), real_key.clone()], false);
 		assert!(!skipped_pose);
 		assert_eq!(kept_pose.len(), 2);
 		assert_eq!(kept_pose[0], authored_pose);
 
-		let authored_fov = CameraKey { at: 0.0, cframe: rounded_default, fov: 50.0 };
+		let authored_fov = CameraKey { focus: None, at: 0.0, cframe: rounded_default, fov: 50.0 };
 		let (kept_fov, skipped_fov) = normalize_camera_track(vec![authored_fov.clone(), real_key.clone()], false);
 		assert!(!skipped_fov);
 		assert_eq!(kept_fov.len(), 2);

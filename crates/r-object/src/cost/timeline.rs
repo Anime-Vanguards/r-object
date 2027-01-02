@@ -1151,6 +1151,11 @@ pub fn run(
 					});
 					super::share_looks(&mut motion.screens, &analysis.screen_areas);
 					motion.changes.extend(now.changes(before, &set));
+					// Focus is held per update. A key without it ends the preceding focus.
+					held.lamp_focus(normalized_track.as_deref().and_then(|keys| {
+						let next = keys.partition_point(|key| key.at <= t_f32 + 1e-4);
+						keys[next.saturating_sub(1)].focus.map(|cf| [cf[0], cf[1], cf[2]])
+					}));
 					let Motion { moved, carried, clear_moves, shadows, lit, skylit, grid, .. } = now.since(before, &mut held, clock, sun, lamps);
 					let tracked = tracks.as_ref().is_some_and(|counts| counts[frame_idx] > 0);
 					Motion { moved, carried, clear_moves, shadows, lit, skylit, grid, tracked, ..motion }
@@ -2052,6 +2057,15 @@ mod tests {
 	}
 
 	#[test]
+	fn a_track_keeps_an_explicit_focus_and_leaves_an_absent_one_out() {
+		let mut key = serde_json::json!({"at": 0, "cframe": [0,0,0,1,0,0,0,1,0,0,0,1]});
+		let round_trip = |value| serde_json::to_value(serde_json::from_value::<CameraKey>(value).unwrap()).unwrap();
+		assert!(round_trip(key.clone()).get("focus").is_none());
+		key["focus"] = serde_json::json!([35,0,-85,1,0,0,0,1,0,0,0,1]);
+		assert_eq!(round_trip(key)["focus"][0].as_f64(), Some(35.0));
+	}
+
+	#[test]
 	fn timeline_matches_single_moment_across_burst_beam_trail_tween_and_camera_track() {
 		let temp = std::env::temp_dir().join(format!("r-object-timeline-parity-{}", std::process::id()));
 		let _ = std::fs::remove_dir_all(&temp);
@@ -2061,7 +2075,7 @@ mod tests {
 
 		let cf0 = look_at_cframe(Vec3::new(0.0, 8.0, 22.0), Vec3::new(0.0, 2.0, 0.0));
 		let cf1 = look_at_cframe(Vec3::new(5.0, 10.0, 18.0), Vec3::new(0.0, 2.0, 0.0));
-		let track = vec![CameraKey { at: 0.0, cframe: cf0, fov: 70.0 }, CameraKey { at: 0.3, cframe: cf1, fov: 70.0 }];
+		let track = vec![CameraKey { focus: None, at: 0.0, cframe: cf0, fov: 70.0 }, CameraKey { focus: None, at: 0.3, cframe: cf1, fov: 70.0 }];
 		let tl_opts = TimelineOptions { start: 0.0, duration: Some(0.6), auto_duration: false, fps: 10.0, times: None, every_frame: false, camera_track: Some(track.clone()), keep_default_camera: false, all_emitters_running: false };
 		let cost_opts = CostOptions { attribute: true, pixels: true, preset: Some("phone".into()), no_images: true, ..Default::default() };
 		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 2532, height: 1170, ..Default::default() } }];
@@ -2218,7 +2232,7 @@ mod tests {
 
 		let cf_front = look_at_cframe(Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 2.0, -20.0));
 		let cf_behind = look_at_cframe(Vec3::new(0.0, 2.0, 0.0), Vec3::new(0.0, 2.0, 470.0));
-		let track = vec![CameraKey { at: 0.0, cframe: cf_front, fov: 60.0 }, CameraKey { at: 2.0, cframe: cf_behind, fov: 60.0 }];
+		let track = vec![CameraKey { focus: None, at: 0.0, cframe: cf_front, fov: 60.0 }, CameraKey { focus: None, at: 2.0, cframe: cf_behind, fov: 60.0 }];
 		let views = vec![NamedView { name: "render".into(), view: crate::render::ViewRequest { width: 1280, height: 720, ..Default::default() } }];
 		let cost_opts = CostOptions { attribute: true, pixels: false, no_images: true, ..Default::default() };
 
@@ -2272,8 +2286,8 @@ mod tests {
 		let eye = Vec3::new(-60.0, 25.0, 0.0);
 		let target = Vec3::new(0.0, 25.0, 0.0);
 		let stream_track = vec![
-			CameraKey { at: 0.0, cframe: look_at_cframe(eye, eye + (eye - target)), fov: 60.0 },
-			CameraKey { at: 10.0, cframe: look_at_cframe(eye, target), fov: 60.0 },
+			CameraKey { focus: None, at: 0.0, cframe: look_at_cframe(eye, eye + (eye - target)), fov: 60.0 },
+			CameraKey { focus: None, at: 10.0, cframe: look_at_cframe(eye, target), fov: 60.0 },
 		];
 		let out_stream = temp.join("stream");
 		std::fs::create_dir_all(&out_stream).unwrap();
@@ -2557,7 +2571,7 @@ mod tests {
 			}
 		}
 		// A cut between the first two supplied frames, with everything else at rest. The two empty views differ by just the grid.
-		let key = |at, x| crate::video::CameraKey { at, cframe: [x, 2.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0 };
+		let key = |at, x| crate::video::CameraKey { focus: None, at, cframe: [x, 2.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0 };
 		let timeline = TimelineOptions {
 			times: Some(vec![0.0, 1.0, 2.0, 3.0, 4.0]),
 			every_frame: true,
@@ -3073,8 +3087,8 @@ mod tests {
 			name: "render".into(),
 			view: crate::render::ViewRequest { width: 320, height: 180, ..Default::default() },
 		}];
-		let default_key = crate::video::CameraKey { at: 0.0, cframe: crate::video::default_camera_cframe(), fov: 70.0 };
-		let scripted_frame1 = crate::video::CameraKey { at: 0.01667, cframe: [0.0, 2.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0 };
+		let default_key = crate::video::CameraKey { focus: None, at: 0.0, cframe: crate::video::default_camera_cframe(), fov: 70.0 };
+		let scripted_frame1 = crate::video::CameraKey { focus: None, at: 0.01667, cframe: [0.0, 2.0, 12.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], fov: 60.0 };
 		let scripted_late = crate::video::CameraKey { at: 3.0, ..scripted_frame1.clone() };
 
 		// 1. Frame-1 scripted key: skips default@0 and logs once via crate::say.

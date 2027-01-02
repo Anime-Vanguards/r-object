@@ -697,6 +697,7 @@ impl RecordTable {
 			.camera
 			.iter()
 			.map(|k| CameraKey {
+				focus: None,
 				at: k.at as f32,
 				cframe: k.cframe.map(|v| v as f32),
 				fov: super::nonfinite::field_of_view(k.fov as f32),

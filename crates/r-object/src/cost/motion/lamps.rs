@@ -244,6 +244,7 @@ fn turns(ranks: &[f64]) -> Vec<f64> {
 /// What the lights' maps keep from the frames before, over a timeline.
 #[derive(Default)]
 pub(super) struct Held {
+	pub(super) focus: Option<Vec3>,
 	groups: HashMap<u64, Kept>,
 	lamps: HashMap<u64, Own>,
 	/// The frame drawn last.
@@ -307,6 +308,9 @@ struct Own {
 	/// Which maps are due, and for how many frames.
 	due: Vec<bool>,
 	waited: u32,
+	/// Updates since meeting the lamp, including quiet ones. Brightness changes keep this clock.
+	age: u8,
+	unserved: bool,
 	/// How many more frames can draw the light without another clear view of its box.
 	left: u8,
 }
@@ -423,6 +427,8 @@ impl Held {
 			for own in self.lamps.values_mut() {
 				own.copies.fill(MapCopy::Unknown);
 				own.waited = 0;
+				own.unserved = false;
+				own.age = 3;
 				own.due.fill(false);
 			}
 		}
@@ -434,6 +440,7 @@ impl Held {
 		let mut due: Vec<(f64, &Lamp)> = Vec::new();
 		for lamp in now.1 {
 			let Some(own) = self.lamps.get_mut(&lamp.key) else { continue };
+			own.age = own.age.saturating_add(1);
 			// A mover can leave a map due while the camera looks away. Only lights in view wait their turn.
 			if own.due.contains(&false) {
 				for bounds in stirred.iter().copied().filter(|&bounds| lamp.meets(bounds)) {
@@ -454,6 +461,24 @@ impl Held {
 			if own.shows(lamp, view, gap) && own.due.contains(&true) {
 				due.push(((f64::from(own.waited) + HEAD) * lamp.rank(view), lamp));
 				own.waited += 1;
+			}
+		}
+		// The focus trials changed whole point lights. Keep the existing order for mixed
+		// queues, partial map updates, omitted frames and tracks without a recorded focus.
+		if let Some(focus) = self.focus
+			&& !gap && due.len() > MOST
+			&& due.iter().all(|(_, lamp)| lamp.kind == LightKind::Point && self.lamps[&lamp.key].due.iter().all(|face| *face))
+		{
+			for (score, lamp) in &mut due {
+				let own = &self.lamps[&lamp.key];
+				let distance = lamp.place.distance(focus).max(1.0);
+				let to = (lamp.place - view.eye).normalize_or_zero();
+				let angle = to.dot(view.look).clamp(-1.0, 1.0).acos().to_degrees();
+				let fade = ((distance - 100.0) / 60.0).clamp(0.0, 1.0);
+				let bonus = own.age == 2 && lamp.looks(view) >= 2;
+				// waited already includes this update.
+				let head = 2.0 + f64::from(u8::from(own.unserved)) + f64::from(u8::from(bonus));
+				*score = (head + f64::from(own.waited - 1)) / (f64::from(distance) * (0.53 + f64::from(angle * fade) / 30.0));
 			}
 		}
 		due.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -504,19 +529,19 @@ impl Held {
 				continue;
 			}
 			let looks = lamp.looks(view);
-			let (size, since, waited, left) = match self.lamps.get_mut(&lamp.key) {
+			let (size, since, waited, left, age, unserved) = match self.lamps.get_mut(&lamp.key) {
 				Some(own) if own.kind == lamp.kind && own.due.len() == lamp.ways.len() => {
 					let (resized, changed) = (own.size.changes(looks), own.state != lamp.state);
 					if !resized && !changed {
 						continue;
 					}
 					// (one that moved grows its maps as late as one at rest: `lamp_lod2`; what rests in one whose maps alone change size goes on resting)
-					(own.size, if changed { at } else { own.since }, own.waited, own.left)
+					(own.size, if changed { at } else { own.since }, own.waited, own.left, own.age, own.unserved)
 				}
-				_ => (Size::of(looks), at, 0, 1),
+				_ => (Size::of(looks), at, 0, 1, 0, true),
 			};
 			let (copies, due) = (vec![MapCopy::Empty; lamp.ways.len()], vec![true; lamp.ways.len()]);
-			self.lamps.insert(lamp.key, Own { kind: lamp.kind, state: lamp.state, size, since, copies, due, waited, left });
+			self.lamps.insert(lamp.key, Own { kind: lamp.kind, state: lamp.state, size, since, copies, due, waited, left, age, unserved });
 		}
 	}
 
@@ -591,6 +616,7 @@ impl Held {
 			*held = copy;
 		}
 		own.waited = 0;
+		own.unserved = false;
 		(drawn, met, copied)
 	}
 }
@@ -958,6 +984,60 @@ mod tests {
 	fn lines() -> (Vec<Lamp>, [f64; 14]) {
 		let lamps = (1..=14).map(|index| Lamp { key: index, ..light(LightKind::Point, Vec3::new((index % 2) as f32 * 26.0 - 13.0, 0.0, -30.0 - 40.0 * index as f32), 12.0, 0.0, Vec3::ZERO) });
 		(lamps.collect(), [1.0, 1.0, 1.0, 1.0, 1.0, 0.71, 0.5, 0.42, 0.33, 0.25, 0.25, 0.21, 0.17, 0.17])
+	}
+
+	#[test]
+	fn nine_full_point_updates_follow_recorded_focus_and_activation() {
+		let positions: [[f32; 3]; 9] = [
+			[-28., 24., -85.], [0., 23., -85.], [27., 24., -85.], [-26., -23., -85.], [1., -24., -85.],
+			[25., -22., -85.], [-23., 0., -85.], [63., 0., -85.], [0., 0., -120.],
+		];
+		let (view, empty) = (view(Vec3::ZERO), Groups::default());
+		for (x, depth, range, warm, expected) in [
+			(0.0f32, 0.0f32, 6., false, "818181818181"),
+			(0., 20., 6., false, "989898989898"),
+			(0., 110., 6., false, "818818818818"),
+			(0., 85., 9., false, "818818818818"),
+			(0., 85., 6., false, "818818818818"),
+			(0., 85., 10., false, "898818818818"),
+			(0., 85., 6., true, "881881881881"),
+			(0., 85., 10., true, "881881881881"),
+			(-35., 85., 6., false, "838383838383"),
+			(35., 85., 6., false, "141414141414"),
+		] {
+			for reverse in [false, true] {
+				let mut held = Held { focus: (depth != 0.).then(|| Vec3::new(x, 0., -depth)), ..Held::default() };
+				let mut lamps: Vec<_> = positions.iter().enumerate().map(|(i, p)| Lamp {
+					key: i as u64 + 1, ..light(LightKind::Point, Vec3::from(*p), range, 90., Vec3::ONE)
+				}).collect();
+				if reverse { lamps.reverse(); }
+				if depth == 20. {
+					let mut partial = Held { focus: held.focus, ..Held::default() };
+					partial.drawn((&empty, &[]), (&empty, &[]), &view, &view, 0.);
+					partial.meet(&lamps, &view, 0.);
+					partial.lamps.get_mut(&1).unwrap().due[0] = false;
+					partial.drawn((&empty, &lamps), (&empty, &[]), &view, &view, 1. / 60.);
+					assert_eq!(partial.lamps[&8].waited, 1);
+				}
+				let mut tick = 0;
+				held.drawn((&empty, &[]), (&empty, &[]), &view, &view, 0.);
+				if warm {
+					for _ in 0..32 {
+						tick += 1;
+						held.drawn((&empty, &lamps), (&empty, &[]), &view, &view, tick as f32 / 60.);
+					}
+				}
+				for digit in expected.bytes() {
+					tick += 1;
+					for lamp in &mut lamps { lamp.state ^= 1; }
+					let count = held.drawn((&empty, &lamps), (&empty, &[]), &view, &view, tick as f32 / 60.);
+					assert_eq!(count.draws, 96);
+					assert!(held.lamps[&u64::from(digit - b'0')].waited > 0);
+				}
+				let drain = held.drawn((&empty, &lamps), (&empty, &[]), &view, &view, (tick + 1) as f32 / 60.);
+				assert_eq!(drain.draws, 12);
+			}
+		}
 	}
 
 	#[test]

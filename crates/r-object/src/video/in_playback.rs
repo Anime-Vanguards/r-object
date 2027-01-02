@@ -9,6 +9,9 @@ use serde::Serialize;
 /// (position, then the rotation by rows) with this vertical field of view.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct CameraKey {
+	/// The recorded Camera.Focus CFrame, when supplied. Shadow scheduling uses its position.
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub focus: Option<[f32; 12]>,
 	pub at: f32,
 	pub cframe: [f32; 12],
 	#[serde(default = "crate::render::camera::default_fov", deserialize_with = "camera_fov")]
