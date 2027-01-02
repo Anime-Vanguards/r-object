@@ -14,6 +14,31 @@
 
 use anyhow::{Result, bail};
 
+/// A client cannot build a texture pack from a file in the install, even one a MeshPart can draw directly.
+fn local_pack_map(uri: &str) -> bool {
+	const SCHEME: &str = "rbxasset://";
+	uri.trim_start().get(..SCHEME.len()).is_some_and(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
+}
+
+#[doc(hidden)]
+pub fn variant_unloadable(variant: &crate::scene::MaterialVariant) -> bool {
+	[&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask].into_iter().flatten().any(|uri| local_pack_map(uri))
+}
+
+/// The first local source, for the part's missing-assets report.
+#[doc(hidden)]
+pub fn local_appearance_map(appearance: &crate::scene::SurfaceAppearance) -> Option<(&'static str, &str)> {
+	[
+		("ColorMap", &appearance.color_map),
+		("NormalMap", &appearance.normal_map),
+		("MetalnessMap", &appearance.metalness_map),
+		("RoughnessMap", &appearance.roughness_map),
+		("EmissiveMask", &appearance.emissive_mask),
+	]
+	.into_iter()
+	.find_map(|(name, map)| map.as_deref().filter(|uri| local_pack_map(uri)).map(|uri| (name, uri)))
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TexturePack {
 	pub color: Option<String>,

@@ -108,9 +108,12 @@
 		assert_ne!(kept.roughness, Some(rough_key(Some(uri), None, uri)));
 		let pixelated = key(uri, true);
 		assert_eq!((pixelated.normal, pixelated.roughness), (Some(raw_key(&material_key(uri))), Some(raw_key(&appearance_rough_key(Some(uri), uri)))));
-		// what isn't an upload keeps its own name, and the roughness map beside it its plain levels
+		// An image file keeps its own name, and the roughness map beside it its plain levels.
+		let file = key("file://textures/x.png", false);
+		assert_eq!((file.normal.as_deref(), file.roughness.as_deref()), (Some("file://textures/x.png"), Some(uri)));
+		// A file in the install prevents the whole pack from loading, even its uploaded roughness map.
 		let local = key("rbxasset://textures/x.png", false);
-		assert_eq!((local.normal.as_deref(), local.roughness.as_deref()), (Some("rbxasset://textures/x.png"), Some(uri)));
+		assert_eq!((local.normal, local.roughness), (None, None));
 	}
 
 	/// A shine as wide as a client's, once distance has flattened its relief: level squares under the sun with 2022 Leather's normal map over 2022

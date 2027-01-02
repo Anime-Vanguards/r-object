@@ -515,6 +515,62 @@ fn a_material_variant_with_a_local_map_draws_at_half_its_colour() {
 	assert_ne!(local, draw([200, 100, 40], None), "and not at its whole colour");
 }
 
+/// Two Studio 0.751 client recordings (studio-automation): a local map in any slot leaves the panel at half
+/// the appearance's tint. The same picture on the mesh itself still draws.
+#[test]
+fn local_appearance_maps_reject_the_whole_pack() {
+	use super::documented_tests::{Studio, daylight, lit};
+	use super::docs_meshes_tests::{GREEN, WHITE, mesh_file, mesh_part, square};
+	use super::docs_parts_tests::body;
+
+	let studio = Studio::without_an_install("local-appearance");
+	studio.installed_flat("textures/green.dds", GREEN);
+	let local = "rbxasset://textures/green.dds";
+	let mesh = studio.file("panel.mesh", &mesh_file(&[vec![square(WHITE)]], false));
+	let mut panel = mesh_part(&mesh);
+	panel.set(body(&panel), "TextureID", ContentId::from(local));
+	let textured = lit(panel, daylight);
+	let picture = studio.picture(&textured, 1.0);
+	assert!(picture.chunks_exact(4).any(|p| p[1] > 80 && p[0] < 5 && p[2] < 5));
+
+	for (index, slot) in ["ColorMap", "NormalMap", "MetalnessMap", "RoughnessMap", "EmissiveMask"].into_iter().enumerate() {
+		let mut model = mesh_part(&mesh);
+		let part = body(&model);
+		model.set(part, "TextureID", ContentId::from(local));
+		let mut appearance = InstanceBuilder::new("SurfaceAppearance")
+			.with_property(format!("{slot}Content"), Content::from_uri(local))
+			.with_property("Color", Color3::new(0.6, 0.5, 0.4))
+			.with_property("AlphaMode", Enum::from_u32(index as u32 % 3));
+		if slot == "NormalMap" {
+			appearance = appearance.with_property("ColorMap", ContentId::from("rbxassetid://2")).with_property("TexturePackContent", Content::from_uri("rbxassetid://1"));
+		} else if slot != "ColorMap" {
+			appearance = appearance.with_property("ColorMap", studio.flat("red.dds", [255, 0, 0, 255]));
+		}
+		model.child(part, appearance);
+		let mut scene = lit(model, daylight);
+		scene.play = true;
+		assert!(texture_packs(&scene).is_empty());
+		assert_eq!(view_downloads(&scene), view_downloads(&textured));
+		let panel = Arc::make_mut(&mut scene.parts[0]);
+		panel.material = materials::NEON;
+		panel.transparency = if slot == "RoughnessMap" { 0.5 } else { 0.0 };
+		let mut reference = lit(mesh_part(&mesh), daylight);
+		let plain = Arc::make_mut(&mut reference.parts[0]);
+		plain.material = materials::SMOOTH_PLASTIC;
+		plain.transparency = panel.transparency;
+		plain.color = Vec3::new(0.3, 0.25, 0.2);
+		plain.surface_appearance = Some(Default::default());
+		let material = studio.renderer.part_material(&scene.parts[0], &scene.materials, &mut Vec::new(), None, None);
+		assert_eq!(material.params.roughness, materials::SA_DEFAULT_ROUGHNESS);
+		let missing = studio.missing(&scene);
+		assert!(missing.iter().any(|message| message.contains("SurfaceAppearance") && message.contains(slot) && message.contains(local)), "{slot}: {missing:?}");
+		let actual = studio.picture(&scene, 1.0);
+		let expected = studio.picture(&reference, 1.0);
+		let apart = actual.iter().zip(expected).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+		assert!(apart <= 1, "{slot}: {apart} levels apart");
+	}
+}
+
 /// What a ForceField of `gray` shows over black through layers of these alphas, as the gray of a SmoothPlastic part
 /// under `flat`'s Ambient that shows the same: √(a ForceField's radiance) c times what they cover, over √(the ambient's).
 fn forcefield_gray(gray: f32, alphas: &[f32]) -> f32 {

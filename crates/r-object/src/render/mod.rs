@@ -2076,13 +2076,6 @@ fn gpu_room_percent() -> u64 {
 /// The start of a load's error when the GPU has no room left for it ([`Renderer::gpu_room`]).
 pub const GPU_FULL: &str = "GPU memory nearly full: this scene needs more than this GPU holds; render fewer parts at a time";
 
-/// Whether a client cannot make `variant`'s pack: one of its maps is a file in the Roblox install's content folder
-/// (`rbxasset://`), which a client never loads for a MaterialVariant.
-fn variant_unloadable(variant: &crate::scene::MaterialVariant) -> bool {
-	let local = |uri: &str| uri.trim().get(..11).is_some_and(|scheme| scheme.eq_ignore_ascii_case("rbxasset://"));
-	[&variant.color_map, &variant.normal_map, &variant.metalness_map, &variant.roughness_map, &variant.emissive_mask].into_iter().flatten().any(|uri| local(uri))
-}
-
 /// Why a client cannot ask for one of `variant`'s maps (`rbxassetid://1/`), which it then makes no pack of any of, as with an
 /// asset that does not exist. `None` where it can, and for a map it takes for none at all ([`names_no_map`]).
 fn variant_unaskable(variant: &crate::scene::MaterialVariant) -> Option<String> {
@@ -6792,7 +6785,11 @@ impl Renderer {
 		let (instances, draws, missing) = (&mut out.instances, &mut out.draws, &mut out.missing);
 		let neon_share = context.neon_share;
 		{
-			let PartMaterial { mut key, mut flags, params, studs_per_tile, emissive: mut emission, offset, noise_offset, noise_frequency, normal_strength, normal_falloff, albedo, own_color, far, detail, pack_proofs, varied, .. } = material;
+			let PartMaterial {
+				mut key, mut flags, params, studs_per_tile, emissive: mut emission, offset, noise_offset, noise_frequency,
+				normal_strength, normal_falloff, albedo, own_color, far, detail, pack_proofs, varied,
+				local_appearance, ..
+			} = material;
 			if detail.is_some() {
 				// a detail map lies in the material's face frame, from its texture offset, maps or none
 				flags |= TEX_MATERIAL;
@@ -7294,6 +7291,7 @@ impl Renderer {
 				params.emissive
 			};
 			let colour = match (&part.surface_appearance, &part.geometry) {
+				(Some(appearance), _) if local_appearance => linear(appearance.color * 0.5),
 				_ if unlit => linear(part.color),
 				(Some(appearance), _) if appearance.alpha_mode != 0 => linear(appearance.color),
 				// a SpecialMesh texture replaces the part colour, tinted by VertexColor decoded like a
@@ -11602,6 +11600,7 @@ impl Renderer {
 			(params.roughness, params.f0) = (1.0, 0.0);
 		}
 		let mut material = PartMaterial {
+			local_appearance: false,
 			streaming: false,
 			key: MaterialKey::default(),
 			flags: 0,
@@ -11626,6 +11625,16 @@ impl Renderer {
 				material.key.color = Some(texels::image_key(texture));
 				material.flags |= TEX_COLOR;
 			}
+			return material;
+		}
+		// Reject the whole pack before any of its maps can load or stream. Keep the appearance on the part
+		// so its own TextureID, material and reflectance stay covered.
+		if let Some((name, uri)) = part.surface_appearance.as_ref().and_then(texture_pack::local_appearance_map) {
+			missing.push(format!("{}: SurfaceAppearance.{name} uses local asset '{uri}', unsupported in a texture pack (drawn without its maps)", part.path));
+			material.local_appearance = true;
+			material.params = materials::params(materials::SMOOTH_PLASTIC);
+			// The highlight in Studio 0.751 play matches an empty appearance's, wider than bare SmoothPlastic's.
+			material.params.roughness = materials::SA_DEFAULT_ROUGHNESS;
 			return material;
 		}
 		let waiting = |uri: &str| streaming.is_some_and(|(maps, _)| maps.pack_pending(self, uri));
@@ -11768,7 +11777,7 @@ impl Renderer {
 				material.params.roughness = materials::SA_DEFAULT_ROUGHNESS;
 				material.params.metalness = 0.0;
 			}
-			let local = variant.is_some_and(variant_unloadable);
+			let local = variant.is_some_and(texture_pack::variant_unloadable);
 			// (a live frame never waits for the store's answer: its maps stream in, the variant drawn whole meanwhile)
 			let unaskable = variant.and_then(variant_unaskable);
 			let refused = if unaskable.is_some() {

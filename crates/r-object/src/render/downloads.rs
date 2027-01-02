@@ -43,7 +43,10 @@ pub fn view_downloads(scene: &Scene) -> Vec<r_object_assets::Download> {
 /// The texture packs among [`view_downloads`], the ones that name more to download once they are there, and how many surfaces each
 /// is drawn on.
 pub fn texture_packs(scene: &Scene) -> HashMap<&str, u64> {
-	let of_surfaces = scene.parts.iter().filter_map(|part| part.surface_appearance.as_ref()?.texture_pack.as_ref());
+	let of_surfaces = scene.parts.iter().filter_map(|part| {
+		let appearance = part.surface_appearance.as_ref()?;
+		appearance.texture_pack.as_ref().filter(|_| super::texture_pack::local_appearance_map(appearance).is_none())
+	});
 	let mut packs = HashMap::new();
 	for pack in of_surfaces.chain(decal_packs(scene)) {
 		*packs.entry(pack.as_str()).or_default() += 1;
@@ -126,7 +129,9 @@ fn scene_downloads(scene: &Scene, view: bool) -> Vec<r_object_assets::Download> 
 				out.image(texture);
 			}
 		} else {
-			if let Some(appearance) = &part.surface_appearance {
+			if let Some(appearance) = &part.surface_appearance
+				&& super::texture_pack::local_appearance_map(appearance).is_none()
+			{
 				let maps = [&appearance.color_map, &appearance.normal_map, &appearance.metalness_map, &appearance.roughness_map];
 				// (a published pack's maps stand in where the appearance names none of its own)
 				if let Some(pack) = appearance.texture_pack.as_ref().filter(|_| maps.iter().all(|map| map.is_none())) {

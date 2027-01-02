@@ -706,6 +706,9 @@ impl MaterialKey {
 /// A part's textures and how they apply.
 #[doc(hidden)]
 pub struct PartMaterial {
+	/// A local map prevented the client from building this SurfaceAppearance's texture pack.
+	#[doc(hidden)]
+	pub local_appearance: bool,
 	#[doc(hidden)]
 	pub streaming: bool,
 	#[doc(hidden)]
