@@ -497,9 +497,9 @@ impl Renderer {
 		let mut places: Option<Vec<u32>> = None;
 		if !same_len {
 			let places = places.insert(vec![u32::MAX; prev_len]);
-			// Notes where a part went, and says whether it is a blocker that went to another place already: one the scene now has twice is
-			// one more, so the list of them is made anew.
-			let mut goes_twice = |old_i: usize, new_pos: usize| std::mem::replace(&mut places[old_i], new_pos as u32) != u32::MAX && lightgrid::is_local_filler(&scene.parts[new_pos]);
+			// Notes where a part went, and says whether it went to another place already: what holds light back and is in the scene twice now is
+			// one more that does.
+			let mut goes_twice = |old_i: usize, new_pos: usize| std::mem::replace(&mut places[old_i], new_pos as u32) != u32::MAX;
 			let mut new_prepared: Vec<Option<Arc<prepared::PreparedPart>>> = vec![None; scene.parts.len()];
 			let mut new_reusable = vec![false; scene.parts.len()];
 			let mut new_had_failures = vec![false; scene.parts.len()];
@@ -527,7 +527,10 @@ impl Renderer {
 						&& (failures_hold || !cache.had_failures[old_i])
 						&& (!check_flags || flag == cache.prev_flags[old_i])
 					{
-						local_filler_touched |= goes_twice(old_i, new_pos);
+						if goes_twice(old_i, new_pos) {
+							filler_touched |= lightgrid::is_filler(new_part);
+							local_filler_touched |= lightgrid::is_local_filler(new_part);
+						}
 						new_prepared[new_pos] = Some(parts[old_i].clone());
 						new_reusable[new_pos] = true;
 						new_had_failures[new_pos] = cache.had_failures[old_i];
@@ -568,7 +571,10 @@ impl Renderer {
 						&& (!check_flags || flag == cache.prev_flags[old_i])
 					{
 						old_used[old_i] = true;
-						local_filler_touched |= goes_twice(old_i, new_pos);
+						if goes_twice(old_i, new_pos) {
+							filler_touched |= lightgrid::is_filler(new_part);
+							local_filler_touched |= lightgrid::is_local_filler(new_part);
+						}
 						new_prepared[new_pos] = Some(parts[old_i].clone());
 						new_reusable[new_pos] = true;
 						new_had_failures[new_pos] = cache.had_failures[old_i];
@@ -1192,6 +1198,7 @@ impl Renderer {
 		let wanted = lit.then(|| lightgrid::MadeFor::new(scene, light_box, grid_sun));
 		let lit_box = wanted.and_then(|wanted| wanted.lit);
 		cache.grid_lies.changed(scene, same_len.then(|| dirty_parts.iter().map(|(pos, _, _)| *pos)), filler_touched);
+		cache.grid_fillers.changed(scene, same_len.then(|| dirty_parts.iter().map(|(pos, _, _)| *pos)));
 		// (built from an earlier frame's parts: brought up to this one's below, as the grid before it would be)
 		let next = cache.grid_next.take_if(|next| next.is_ready()).filter(|next| lit && light_box.is_some_and(|light_box| cache.grid_lies.fits(scene, light_box, grid_sun, next.place())));
 		let next = next.and_then(super::in_light::NextGrid::take);
@@ -1211,7 +1218,7 @@ impl Renderer {
 				grid_place = None;
 				None
 			} else if super::resident_grid_enabled() {
-				cache.grid = super::resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, grid_sun, light_box, cache.grid.take(), Some(&mut |casters| cache.grid_lies.choose(scene, casters, lit_box)));
+				cache.grid = super::resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, grid_sun, light_box, cache.grid.take(), Some(&mut |casters| cache.grid_lies.choose(scene, casters, lit_box)), Some(&mut cache.grid_fillers));
 				if let Some(grid) = &cache.grid {
 					cache.grid_lies.built(&grid.state);
 				}

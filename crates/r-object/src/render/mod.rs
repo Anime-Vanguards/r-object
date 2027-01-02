@@ -2541,7 +2541,7 @@ fn resident_grid_enabled() -> bool {
 
 #[doc(hidden)]
 pub fn resident_grid(gpu: &Gpu, lease: &reuse::Lease, scene: &Scene, sun: Option<Vec3>, light_box: Option<light_box::LightBox>, previous: Option<Box<LiveGrid>>) -> Option<Box<LiveGrid>> {
-	resident_grid_with_prewarm(gpu, lease, None, scene, sun, light_box, previous, None)
+	resident_grid_with_prewarm(gpu, lease, None, scene, sun, light_box, previous, None, None)
 }
 
 /// Starts to build a live view's next grid, of the parts as they are, and its texture.
@@ -2567,6 +2567,7 @@ fn resident_grid_with_prewarm(
 	light_box: Option<light_box::LightBox>,
 	previous: Option<Box<LiveGrid>>,
 	choose: Option<lightgrid::Choose>,
+	fillers: Option<&mut lightgrid::LiveFillers>,
 ) -> Option<Box<LiveGrid>> {
 	if let Some(prev) = previous.as_ref()
 		&& !prev.state.kept()
@@ -2589,11 +2590,11 @@ fn resident_grid_with_prewarm(
 			}
 			prewarmed
 		} else {
-			lightgrid::build_live(scene, None, sun, light_box, choose, &mut patches)?
+			lightgrid::build_live(scene, None, sun, light_box, choose, &mut patches, fillers)?
 		}
 	} else {
 		let prev_with_detail = previous_state.filter(lightgrid::GridState::kept);
-		lightgrid::build_live(scene, prev_with_detail, sun, light_box, choose, &mut patches)?
+		lightgrid::build_live(scene, prev_with_detail, sun, light_box, choose, &mut patches, fillers)?
 	};
 	static CHECK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 	if *CHECK.get_or_init(|| std::env::var("R_OBJECT_CHECK_GRID").as_deref() == Ok("1")) && state.kept() {
@@ -6594,7 +6595,7 @@ impl Renderer {
 			grid_for = Some(lightgrid::MadeFor::new(scene, light_box, sun));
 			grid_place = lightgrid::place_in(scene, light_box, sun);
 			if clip.is_some_and(|clip| clip.live_gpu) && resident_grid_enabled() {
-				live_grid = resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, sun, light_box, None, None);
+				live_grid = resident_grid_with_prewarm(&self.gpu, lease, Some(&self.prewarm), scene, sun, light_box, None, None, None);
 				live_grid.as_ref().map(|grid| grid.drawn.clone())
 			} else {
 				self.light_grid(scene, lease, sun, light_box, clip.is_some())
