@@ -2031,28 +2031,19 @@ impl GuiWorlds {
 #[doc(hidden)]
 pub struct InFront {
 	eye: Vec3,
-	/// The camera's axes as a view places billboards by them (render::guis::plan_with_skips), of a CFrame that is no rotation too
-	right: Vec3,
-	up: Vec3,
-	back: Vec3,
+	/// Its right, up and back, which a view places billboards by
+	axes: [Vec3; 3],
 }
 
 impl InFront {
-	/// That of a camera at `cframe` (a CFrame's 12 components); `None` for one that is not a camera.
 	#[doc(hidden)]
-	pub fn of(cframe: [f32; 12]) -> Option<Self> {
-		let c = cframe;
-		let eye = Vec3::new(c[0], c[1], c[2]);
-		let axes = [Vec3::new(c[3], c[6], c[9]), Vec3::new(c[4], c[7], c[10]), Vec3::new(c[5], c[8], c[11])];
-		(eye.is_finite() && axes.iter().all(|axis| axis.is_finite() && axis.length() > 0.5)).then(|| {
-			let [right, up, back] = axes.map(Vec3::normalize);
-			Self { eye, right, up, back }
-		})
+	pub fn of(camera: &crate::render::camera::Camera) -> Self {
+		Self { eye: camera.eye, axes: camera.axes() }
 	}
 
 	/// Whether `point` is before the camera, to a stud (one that is no number: it may be).
 	fn holds(&self, point: Vec3) -> bool {
-		let depth = (self.eye - point).dot(self.back);
+		let depth = (self.eye - point).dot(self.axes[2]);
 		depth > -1.0 || depth.is_nan()
 	}
 
@@ -2061,7 +2052,7 @@ impl InFront {
 	pub(crate) fn shows(&self, gui: &Gui) -> bool {
 		match &gui.kind {
 			GuiKind::Surface(surface) => [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].iter().any(|&(u, v)| self.holds(surface.point(u, v))),
-			GuiKind::Billboard(billboard) => self.holds(billboard.position(self.right, self.up, self.back)),
+			GuiKind::Billboard(billboard) => self.holds(billboard.position(self.axes)),
 			_ => true,
 		}
 	}

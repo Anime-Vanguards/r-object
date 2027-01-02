@@ -1200,9 +1200,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 	}
 	let supersample = request.supersample.clamp(1, 4);
 	let (width, height) = (request.width.max(1), request.height.max(1));
-	let right = Vec3::from(camera.world.x_axis).normalize_or(Vec3::X);
-	let up = Vec3::from(camera.world.y_axis).normalize_or(Vec3::Y);
-	let back = Vec3::from(camera.world.z_axis).normalize_or(Vec3::Z);
+	let [right, up, back] = camera.axes();
 	// MaxDistance is measured from the camera's position, even when the projection uses a distant eye.
 	let stand = camera.stand();
 	let tan = (camera.fov.to_radians() * 0.5).tan().max(1e-9);
@@ -1313,7 +1311,7 @@ pub fn plan_with_skips(scene: &Scene, camera: &Camera, request: &ViewRequest) ->
 				// StudsOffset and ExtentsOffset in the camera's axes, z towards it (gui-billboard-basics:
 				// studsoffset, extents; probes: StudsOffset z 5 sizes it as 5 studs nearer), ExtentsOffset in
 				// the adornee's reach along each (BillboardGui::offset)
-				let position = billboard.position(right, up, back);
+				let position = billboard.position([right, up, back]);
 				let relative = position - camera.eye;
 				// sized by its view depth, not its distance (probes: 10 studs to the side reads as head-on)
 				let depth = -relative.dot(back);

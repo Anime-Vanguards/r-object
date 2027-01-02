@@ -1679,6 +1679,8 @@
 			("a face in a wide window", 1, [board(), wall().with_property("ClipsDescendants", true)], (LEVEL, 30), [130.0, 100.0]),
 			// (behind the camera, whose right is no right angle to the way it looks: 15 studs to its left and 20 from it, that puts the board 2 before it)
 			("a billboard of a skewed camera", 0, [board().with_property("StudsOffset", Vector3::new(-15.0, 0.0, -20.0)), wall()], ([0.8, 0.0, 0.0, 0.0, 1.0, 0.0, 0.6, 0.0, 1.0], 70), [-13.5, -27.0]),
+			// (2.4 studs before one whose right is too long to have a length in 32 bits: a view takes the world's for it)
+			("a billboard of a camera with an endless axis", 0, [board().with_property("StudsOffset", Vector3::new(-15.0, 0.0, 0.0)), wall()], ([1e20, 0.0, 0.6, 0.0, 1.0, 0.0, 0.0, 0.0, 0.8], 70), [-15.0, 3.0]),
 		];
 		for (name, about, signs, camera, [left, before]) in cases {
 			let there = json!({"CFrame": [-left, 5, 30.0 - before, 1, 0, 0, 0, 1, 0, 0, 0, 1]});
