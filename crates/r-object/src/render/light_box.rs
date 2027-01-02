@@ -105,33 +105,59 @@ pub fn uniform(light_box: Option<LightBox>, sun_apart: bool, eye: Vec3) -> ([f32
 	}
 }
 
-/// Each view's box, going on from those of the clip's last frame (`kept`); none when [`enabled`] says so. Views asked
-/// again get the same boxes: one just placed is within half a chunk of its point.
+/// The boxes of a clip's last frame, which the next frame's go on from, and what they were found for: a live scene's state
+/// ([`crate::scene::LiveSceneEdits`]) and each view's camera, aspect and focus.
+#[derive(Default)]
 #[doc(hidden)]
-pub fn of_views(scene: &Scene, views: &[ViewRequest], bounds: Option<(Vec3, Vec3)>, kept: Option<&Mutex<Vec<LightBox>>>) -> Vec<Option<LightBox>> {
+pub struct KeptBoxes {
+	boxes: Vec<LightBox>,
+	asked: Option<(u64, u64, Vec<[u32; 18]>)>,
+}
+
+/// Each view's box, going on from those of the clip's last frame (`kept`); none when [`enabled`] says so. Views asked
+/// again get the same boxes: one just placed is within half a chunk of its point. A live frame, which asks twice, looks for them once.
+#[doc(hidden)]
+pub fn of_views(scene: &Scene, views: &[ViewRequest], bounds: Option<(Vec3, Vec3)>, kept: Option<&Mutex<KeptBoxes>>) -> Vec<Option<LightBox>> {
 	if !enabled() {
 		return vec![None; views.len()];
 	}
 	let mut last = kept.map(Mutex::lock);
+	let placed = |view: &ViewRequest| {
+		let (width, height) = (view.width.max(1), view.height.max(1));
+		let camera = view.camera.place(bounds, width, height);
+		(camera, width as f32 / height as f32, super::view_focus(&view.camera, &camera, bounds))
+	};
+	let asked = last.as_ref().and(scene.live_edits.0.as_ref()).map(|edits| {
+		let key = |view: &ViewRequest| {
+			let (camera, aspect, focus) = placed(view);
+			let world = camera.world.to_cols_array();
+			let rest = [camera.fov, camera.near, aspect, focus.x, focus.y, focus.z];
+			std::array::from_fn(|at| world.get(at).unwrap_or_else(|| &rest[at - world.len()]).to_bits())
+		};
+		(edits.walk_id, edits.generation, views.iter().map(key).collect())
+	});
+	if let Some(last) = last.as_ref().filter(|last| asked.is_some() && last.asked == asked) {
+		return last.boxes.iter().copied().map(Some).collect();
+	}
 	let boxes: Vec<LightBox> = views
 		.iter()
 		.enumerate()
 		.map(|(index, view)| {
-			let (width, height) = (view.width.max(1), view.height.max(1));
-			let before = last.as_ref().and_then(|last| last.get(index).copied());
-			let camera = view.camera.place(bounds, width, height);
-			LightBox::of(scene, &camera, width as f32 / height as f32, super::view_focus(&view.camera, &camera, bounds), before)
+			let before = last.as_ref().and_then(|last| last.boxes.get(index).copied());
+			let (camera, aspect, focus) = placed(view);
+			LightBox::of(scene, &camera, aspect, focus, before)
 		})
 		.collect();
 	if let Some(last) = &mut last {
-		last.clone_from(&boxes);
+		last.boxes.clone_from(&boxes);
+		last.asked = asked;
 	}
 	boxes.into_iter().map(Some).collect()
 }
 
 /// The first view's box ([`of_views`]), which a preparation's own grid is cut to.
 #[doc(hidden)]
-pub fn first(scene: &Scene, views: &[ViewRequest], bounds: Option<(Vec3, Vec3)>, kept: Option<&Mutex<Vec<LightBox>>>) -> Option<LightBox> {
+pub fn first(scene: &Scene, views: &[ViewRequest], bounds: Option<(Vec3, Vec3)>, kept: Option<&Mutex<KeptBoxes>>) -> Option<LightBox> {
 	of_views(scene, views, bounds, kept).first().copied().flatten()
 }
 

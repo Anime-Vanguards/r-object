@@ -101,7 +101,7 @@
 			(scene, [view.clone(), view])
 		};
 		let kept = Mutex::default();
-		let middles = |z: f32, kept: Option<&Mutex<Vec<LightBox>>>| {
+		let middles = |z: f32, kept: Option<&Mutex<KeptBoxes>>| {
 			let (scene, views) = frame(z);
 			of_views(&scene, &views, None, kept).into_iter().map(|light_box| light_box.unwrap().middle.z).collect::<Vec<_>>()
 		};
@@ -110,6 +110,21 @@
 			assert_eq!(middles(z, Some(&kept)), [expected; 2], "again at z {z}");
 		}
 		assert_eq!(middles(-40.0, None), [-128.0; 2]);
+		// (a live scene's frame asks twice and looks once: again only for its next state, or another camera)
+		let kept = Mutex::default();
+		let live = |z: f32, generation: u64, at: f32| {
+			let (mut scene, _) = frame(z);
+			scene.live_edits.0 = Some(crate::scene::LiveSceneEdits { walk_id: 1, generation, ..Default::default() });
+			of_views(&scene, &frame(at).1, None, Some(&kept))[0].unwrap().middle.z
+		};
+		assert_eq!([live(0.0, 1, 0.0), live(0.0, 1, 0.0)], [0.0; 2]);
+		assert_eq!(live(-300.0, 1, 0.0), 0.0, "the same state is not looked at again");
+		assert_eq!(live(-300.0, 2, 0.0), live(-300.0, 2, 0.0));
+		assert_ne!(live(-300.0, 2, 0.0), 0.0, "its next state is");
+		// (past the block, where its box is another one)
+		let past = live(-300.0, 2, -600.0);
+		assert_ne!(past, live(-300.0, 2, 0.0), "so is another camera's");
+		assert_eq!([past, live(-300.0, 3, -600.0)], [-640.0; 2]);
 	}
 
 	/// Two roofed floors 2,304 studs apart, each seen from under its roof: both dark, as a Roblox client draws them, drawn in
