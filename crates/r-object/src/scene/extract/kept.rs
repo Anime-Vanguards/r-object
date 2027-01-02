@@ -1153,12 +1153,15 @@ impl KeptWalk {
 			let new_seed = document.loaded_seed(referent).unwrap_or_else(|| super::super::part_seed(glam::Vec3::from(cframe.translation), existing.size));
 			if !affine_bits_eq(existing.cframe, cframe) || existing.seed != new_seed {
 				let cframe_changed = !affine_bits_eq(existing.cframe, cframe);
-				let lightgrid_dirty = cframe_changed && crate::render::lightgrid::is_filler(existing);
-				let local_filler_dirty = cframe_changed && crate::render::lightgrid::is_local_filler(existing);
+				let old_filler = crate::render::lightgrid::is_filler(existing);
+				let old_local_filler = crate::render::lightgrid::is_local_filler(existing);
 				let seed_changed = existing.seed != new_seed;
 				let part = Arc::make_mut(&mut self.scene.parts[part_idx]);
 				part.cframe = cframe;
 				part.seed = new_seed;
+				// (one whose CFrame is no number holds no light back, until it has one again)
+				let lightgrid_dirty = cframe_changed && (old_filler || crate::render::lightgrid::is_filler(part));
+				let local_filler_dirty = cframe_changed && (old_local_filler || crate::render::lightgrid::is_local_filler(part));
 				let uid = next_part_uid();
 				self.part_uids[part_idx] = uid;
 				self.record_part_edit(

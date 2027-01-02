@@ -575,8 +575,46 @@
 		lasted
 	}
 
+	/// A part whose CFrame is no number (a script's look-at along nothing) holds no light back, and does again once it has one: recorded by the
+	/// walk of a live scene as it goes and comes, with another blocker that moves after each.
+	#[test]
+	fn a_blocker_whose_place_was_no_number_holds_light_back_again() {
+		use super::super::CameraSpec;
+		use crate::scene::build::{ModelBuilder, PartSpec, cframe};
+		use crate::scene::extract::kept::KeptWalk;
+		use crate::scene::playback::Changes;
+		use rbx_dom_weak::{types::Variant, ustr};
+
+		let state = FixtureState::new("blockers-no-number");
+		let renderer = state.renderer();
+		let mut model = ModelBuilder::new("Town");
+		let at = |x: f32, y: f32| Affine3A::from_translation(Vec3::new(x, y, 0.0));
+		let [_, lost, other] = [("Floor", at(0.0, 0.0), 60.0), ("Lost", at(f32::NAN, 8.0), 12.0), ("Other", at(16.0, 8.0), 12.0)].map(|(name, cframe, wide)| model.part(&PartSpec { name: name.into(), cframe, size: Vec3::new(wide, 2.0, wide), ..Default::default() }));
+		let mut document = model.into_document();
+		let mut walk = KeptWalk::new(&document, false);
+		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 60.0, 60.0], target: [0.0, 0.0, 0.0], fov: 60.0 }, bloom: false, ..Default::default() }];
+		let kept = ClipKept::live();
+		let moves = [None, Some((lost, at(-16.0, 8.0))), Some((other, at(16.0, 12.0))), Some((lost, at(-16.0, f32::NAN))), Some((other, at(20.0, 12.0))), Some((lost, at(-16.0, 12.0))), Some((other, at(20.0, 8.0)))];
+		for (frame, moved) in moves.into_iter().enumerate() {
+			// (the first frame is the walk's as it is made, which the view follows its edits from)
+			if let Some((part, to)) = moved {
+				document.dom.get_by_ref_mut(part).unwrap().properties.insert(ustr("CFrame"), Variant::CFrame(cframe(to)));
+				walk.update_seen(&document, &Changes { props: vec![(part, ustr("CFrame"))], ..Default::default() }, None);
+			}
+			let scene = walk.scene_mut();
+			(scene.live, scene.play, scene.environment.global_shadows) = (true, true, true);
+			renderer.render_kept(scene, &views, &kept).unwrap();
+			blockers_as_anew(&kept, scene, &format!("frame {frame}"));
+			let cache = kept.live_cache.lock();
+			let cache = cache.as_ref().expect("a live cache");
+			let light_box = light_box::first(scene, &views, cache.geometry.framing.camera, Some(&kept.light_boxes));
+			cache.grid.as_ref().expect("a live grid").state.check(scene, cache.last_grid_sun, light_box);
+		}
+	}
+
 	/// A scene without recorded edits whose parts are other ones in a way the draws don't show: a blocker it has twice and then once, and a
-	/// MeshPart that comes to collide as its box, which holds no light back, and ceases to. Each time with a blocker that moves after.
+	/// MeshPart that comes to collide as its box, which holds no light back, and ceases to. Or in their class alone: a shape that is terrain,
+	/// which holds light back by its cells and has none here, and then a part. Each time with a blocker that moves after.
 	#[test]
 	fn a_live_views_blockers_go_by_what_the_draws_dont_show() {
 		use super::super::CameraSpec;
@@ -595,18 +633,25 @@
 		let boxed = |part: &Part, box_fidelity: bool| Arc::new(Part { collision: Some(Arc::new(PartCollision { data: None, shape: None, can_collide: true, can_query: true, can_touch: true, box_fidelity, told_solid: false })), ..part.clone() });
 		let mut mesh = (*made("Mesh", 12.0)).clone();
 		mesh.class = "MeshPart".into();
-		mesh.geometry = crate::scene::Geometry::MeshPart { mesh: file_uri(&file), initial_size: Vec3::splat(2.0), fidelity: 0 };
-		let mut scene = Scene { live: true, parts: vec![made("A", -12.0), made("B", 0.0), boxed(&mesh, false)], ..Default::default() };
+		mesh.geometry = Geometry::MeshPart { mesh: file_uri(&file), initial_size: Vec3::splat(2.0), fidelity: 0 };
+		let mut shape = (*made("Shape", 24.0)).clone();
+		let corners = crate::scene::collision::Triangles { positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], normals: vec![[0.0, 0.0, 1.0]; 3], indices: vec![0, 1, 2], hulls: 1, ..Default::default() };
+		shape.geometry = Geometry::Collision { mesh: Arc::new(corners), key: 9, initial_size: Vec3::ONE };
+		let mut scene = Scene { live: true, parts: vec![made("A", -12.0), made("B", 0.0), boxed(&mesh, false), Arc::new(shape)], ..Default::default() };
 		let kept = ClipKept::live();
-		for frame in 0..10usize {
+		for frame in 0..14usize {
 			match frame {
 				1 => scene.parts.insert(1, scene.parts[0].clone()),
 				2 => moved(&mut scene.parts[2]),
 				3 => drop(scene.parts.remove(0)),
-				4 | 9 => moved(&mut scene.parts[1]),
+				4 | 9 | 11 | 13 => moved(&mut scene.parts[1]),
 				5 | 7 => {
 					let now = boxed(&scene.parts[2], frame == 5);
 					scene.parts[2] = now;
+				}
+				10 | 12 => {
+					let class = if frame == 10 { "Terrain" } else { "Part" };
+					scene.parts[3] = Arc::new(Part { class: class.into(), ..(*scene.parts[3]).clone() });
 				}
 				_ => {}
 			}
