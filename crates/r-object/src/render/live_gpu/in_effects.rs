@@ -758,6 +758,8 @@ pub struct LiveGpuCache {
 	pub grid: Option<Box<super::super::LiveGrid>>,
 	/// Where that grid lies
 	pub grid_lies: super::super::lightgrid::LivePlace,
+	/// What fills it
+	pub grid_fillers: super::super::lightgrid::LiveFillers,
 	/// The one being built to take its place
 	pub grid_next: Option<crate::render::in_light::NextGrid>,
 	pub last_grid_sun: Option<Vec3>,
@@ -855,6 +857,7 @@ impl LiveGpuCache {
 			maps_ready,
 			grid: None,
 			grid_lies: super::super::lightgrid::LivePlace::default(),
+			grid_fillers: Default::default(),
 			grid_next: None,
 			last_grid_sun,
 			last_global_shadows: scene.environment.global_shadows,

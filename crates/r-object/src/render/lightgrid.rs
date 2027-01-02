@@ -1020,7 +1020,7 @@ impl GridState {
 		// (a live view's may lie elsewhere than one placed anew: [`LivePlace`])
 		let fits = |light_box| Casters::of(scene, light_box, sun).fit(&self.place());
 		assert!(light_box.map_or_else(|| Some(self.place()) == place_in(scene, None, sun), fits), "it lies elsewhere");
-		let fresh = build_grid(scene, None, true, sun, light_box, Some(&mut |_| Some(self.place())), None).expect("live grid without fillers");
+		let fresh = build_grid(scene, None, true, sun, light_box, Some(&mut |_| Some(self.place())), None, None).expect("live grid without fillers");
 		assert_eq!(self.place(), fresh.place());
 		assert!(self.values == fresh.values, "sky bytes differ");
 		assert!(self.sun == fresh.sun, "sun bytes differ");
@@ -1082,7 +1082,7 @@ pub fn build_from(scene: &Scene, previous: Option<GridState>, keep: bool, sun: O
 
 /// [`build_from`], the grid cut to a view's box: none where no filler reaches into it.
 pub fn build_in(scene: &Scene, previous: Option<GridState>, keep: bool, sun: Option<Vec3>, light_box: Option<LightBox>) -> Option<GridState> {
-	build_grid(scene, previous, keep, sun, light_box, None, None)
+	build_grid(scene, previous, keep, sun, light_box, None, None, None)
 }
 
 /// Where a grid of these casters is to lie ([`LivePlace::choose`]).
@@ -1092,30 +1092,94 @@ pub type Choose<'a> = &'a mut dyn FnMut(Casters) -> Option<Place>;
 /// The grid of a scene's parts at a place of its own, to be updated.
 #[doc(hidden)]
 pub fn build_at(scene: &Scene, place: Place, sun: Option<Vec3>, light_box: LightBox) -> Option<GridState> {
-	build_grid(scene, None, true, sun, Some(light_box), Some(&mut |_| Some(place)), None)
+	build_grid(scene, None, true, sun, Some(light_box), Some(&mut |_| Some(place)), None, None)
 }
 
 #[doc(hidden)]
-pub fn build_live(scene: &Scene, previous: Option<GridState>, sun: Option<Vec3>, light_box: Option<LightBox>, choose: Option<Choose>, patches: &mut Patches) -> Option<GridState> {
-	build_grid(scene, previous, true, sun, light_box, choose, Some(patches))
+pub fn build_live(scene: &Scene, previous: Option<GridState>, sun: Option<Vec3>, light_box: Option<LightBox>, choose: Option<Choose>, patches: &mut Patches, fillers: Option<&mut LiveFillers>) -> Option<GridState> {
+	build_grid(scene, previous, true, sun, light_box, choose, Some(patches), fillers)
 }
 
-fn build_grid(scene: &Scene, previous: Option<GridState>, keep: bool, sun: Option<Vec3>, light_box: Option<LightBox>, choose: Option<Choose>, patches: Option<&mut Patches>) -> Option<GridState> {
-	let need_keys = keep || previous.as_ref().is_some_and(|p| p.detail.is_some());
-	let mut keys = Vec::new();
-	let mut ranges = Vec::new();
-	let capacity = if patches.is_some() { previous.as_ref().map_or(0, GridState::fillers) } else { scene.parts.len() };
-	let mut fillers = Vec::with_capacity(capacity);
-	for part in &scene.parts {
-		if let Some(fill) = fill(part) {
-			if need_keys {
-				let start = keys.len();
-				encode(part, fill, &mut keys);
-				ranges.push(start..keys.len());
+/// The parts that fill a live scene's grid, kept from frame to frame: of a map's thousands a frame moves a few.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct LiveFillers {
+	/// Whether the rest is the scene's
+	made: bool,
+	/// Each one's place in [`Scene::parts`], ascending
+	parts: Vec<u32>,
+	fillers: Vec<Filler>,
+	/// What each one's voxels read of its part ([`encode`]), one after the other
+	keys: Vec<u8>,
+	ranges: Vec<std::ops::Range<usize>>,
+}
+
+impl LiveFillers {
+	fn of(scene: &Scene, need_keys: bool) -> Self {
+		let mut all = Self { made: true, ..Default::default() };
+		for (place, part) in scene.parts.iter().enumerate() {
+			if let Some(fill) = fill(part) {
+				if need_keys {
+					let start = all.keys.len();
+					encode(part, fill, &mut all.keys);
+					all.ranges.push(start..all.keys.len());
+				}
+				all.parts.push(place as u32);
+				all.fillers.push(Filler::new(part, fill));
 			}
-			fillers.push(Filler::new(part, fill));
+		}
+		all
+	}
+
+	/// The scene's parts at `changed` are others now, each in its place (None: any part may be). Where one comes to fill the grid or
+	/// ceases to, or its key takes another length, they are all found again when next asked for.
+	#[doc(hidden)]
+	pub fn changed(&mut self, scene: &Scene, changed: Option<impl Iterator<Item = usize>>) {
+		let Some(changed) = changed.filter(|_| self.made) else {
+			self.made = false;
+			return;
+		};
+		let mut key = Vec::new();
+		for place in changed {
+			let part = &scene.parts[place];
+			match (self.parts.binary_search(&(place as u32)), fill(part)) {
+				(Ok(index), Some(fill)) => {
+					key.clear();
+					encode(part, fill, &mut key);
+					let kept = &mut self.keys[self.ranges[index].clone()];
+					if kept.len() != key.len() {
+						self.made = false;
+						return;
+					}
+					if kept != key {
+						kept.copy_from_slice(&key);
+						self.fillers[index] = Filler::new(part, fill);
+					}
+				}
+				(Err(_), None) => {}
+				_ => {
+					self.made = false;
+					return;
+				}
+			}
 		}
 	}
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_grid(scene: &Scene, previous: Option<GridState>, keep: bool, sun: Option<Vec3>, light_box: Option<LightBox>, choose: Option<Choose>, patches: Option<&mut Patches>, live: Option<&mut LiveFillers>) -> Option<GridState> {
+	let need_keys = keep || previous.as_ref().is_some_and(|p| p.detail.is_some());
+	let mut own = None;
+	let all = match live {
+		Some(live) => {
+			if !live.made {
+				*live = LiveFillers::of(scene, true);
+			}
+			&*live
+		}
+		None => own.insert(LiveFillers::of(scene, need_keys)),
+	};
+	let LiveFillers { fillers, keys, ranges, .. } = all;
 	let boxes = fillers.iter().filter(|filler| !matches!(filler.fill, Fill::Hulls) || !filler.hulls.is_empty()).map(|filler| (filler.center, filler.extent));
 	let casters = light_box.map(|light_box| Casters::around(boxes.clone(), light_box, sun));
 	let Place { origin: min, dims, sky_layers, sun_apart } = match (casters, choose) {
@@ -1130,14 +1194,14 @@ fn build_grid(scene: &Scene, previous: Option<GridState>, keep: bool, sun: Optio
 		&& kept_layers == sky_layers
 	{
 		if origin == min && (patches.is_some() || detail.ranges.len() == ranges.len()) {
-			if let Some(state) = update(&fillers, (&keys, &ranges), (min, dims, sky_layers), (values, kept_sun), detail, keep, sun, patches) {
+			if let Some(state) = update(fillers, (keys, ranges), (min, dims, sky_layers), (values, kept_sun), detail, keep, sun, patches) {
 				return Some(GridState { sun_apart, ..state });
 			}
 		} else if patches.is_none() {
 			same_size = Some(Propagated { values, sun: kept_sun, detail, floors: chunk_floors(origin, kept_dims, sky_layers) });
 		}
 	}
-	Some(GridState { sun_apart, ..full(&fillers, (keys, ranges), (min, dims, sky_layers), keep, sun, same_size) })
+	Some(GridState { sun_apart, ..full(fillers, (keys.clone(), ranges.clone()), (min, dims, sky_layers), keep, sun, same_size) })
 }
 
 /// How far a grid of `dims` voxels reaches, in studs.

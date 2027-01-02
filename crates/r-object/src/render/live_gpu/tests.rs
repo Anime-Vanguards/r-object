@@ -1420,6 +1420,61 @@
 		assert!(most <= (movers + 1) * 4, "the cache holds the scene's draws, not every frame's ({most} records)");
 	}
 
+	/// The light grid of a live view, whose list of what fills it goes on from frame to frame, is one built anew, whatever becomes of the
+	/// parts: one that fills nothing goes from before the others, a part is there twice, two change places, a MeshPart ceases to collide and
+	/// does again, one's CFrame is no number for a while, a shape changes its class, each with another part that moves in the frame after.
+	#[test]
+	fn a_live_views_grid_follows_its_parts() {
+		use super::super::CameraSpec;
+		use super::super::docs_meshes_tests::{WHITE, mesh_file, square};
+		use crate::render::fixture_state::file_uri;
+		use crate::scene::collision::PartCollision;
+
+		let state = FixtureState::new("grid-follows");
+		let file = state.path().join("square.mesh");
+		std::fs::write(&file, mesh_file(&[vec![square(WHITE)]], false)).unwrap();
+		let renderer = state.renderer();
+		let mut scene = crate::scene::extract::extract(&crate::scene::build::ModelBuilder::new("Grid").into_document());
+		(scene.live, scene.play, scene.environment.global_shadows) = (true, true, true);
+		let made = |name: &str, x: f32, casts: bool| Part { path: name.into(), cast_shadow: casts, ..block(Vec3::new(x - 7.0, 8.0, -7.0), Vec3::new(x + 7.0, 10.0, 7.0)) };
+		// (solid: it fills its box, drawn or not)
+		let solid = |part: &Part, told_solid: bool| Arc::new(Part { collision: Some(Arc::new(PartCollision { data: None, shape: None, can_collide: true, can_query: true, can_touch: true, box_fidelity: !told_solid, told_solid })), ..part.clone() });
+		let mut mesh = made("Mesh", 32.0, true);
+		mesh.class = "MeshPart".into();
+		mesh.geometry = Geometry::MeshPart { mesh: file_uri(&file), initial_size: Vec3::splat(4.0), fidelity: 0 };
+		scene.parts = vec![Arc::new(made("Glow", -50.0, false)), Arc::new(made("A", -32.0, true)), Arc::new(made("B", -10.0, true)), Arc::new(made("C", 11.0, true)), solid(&mesh, true)];
+		let views = [ViewRequest { width: 32, height: 32, camera: CameraSpec::LookAt { eye: [0.0, 40.0, 60.0], target: [0.0, 0.0, 0.0], fov: 60.0 }, bloom: false, ..Default::default() }];
+		let kept = ClipKept::live();
+		let mut grids = std::collections::HashSet::new();
+		for frame in 0..18usize {
+			let at = |scene: &Scene, name: &str| scene.parts.iter().position(|part| part.path == name).unwrap();
+			let (a, b, c) = (at(&scene, "A"), at(&scene, "B"), at(&scene, "C"));
+			match frame {
+				1 => drop(scene.parts.remove(0)),
+				3 => scene.parts.insert(a, scene.parts[a].clone()),
+				5 => scene.parts.swap(a, c),
+				7 | 9 => {
+					let mesh = at(&scene, "Mesh");
+					let now = solid(&scene.parts[mesh], frame == 9);
+					scene.parts[mesh] = now;
+				}
+				11 => Arc::make_mut(&mut scene.parts[c]).cframe.translation.y = f32::NAN,
+				13 => Arc::make_mut(&mut scene.parts[c]).cframe.translation.y = 20.0,
+				15 => Arc::make_mut(&mut scene.parts[b]).class = "NegateOperation".into(),
+				0 => {}
+				_ => Arc::make_mut(&mut scene.parts[b]).cframe.translation.y += 4.0,
+			}
+			renderer.render_kept(&scene, &views, &kept).unwrap();
+			let cache = kept.live_cache.lock();
+			let cache = cache.as_ref().expect("a live cache");
+			let light_box = light_box::first(&scene, &views, cache.geometry.framing.camera, Some(&kept.light_boxes));
+			let grid = &cache.grid.as_ref().expect("a live grid").state;
+			grid.check(&scene, cache.last_grid_sun, light_box);
+			grids.insert(grid.values.clone());
+		}
+		assert!(grids.len() > 12, "{} grids of 18 frames", grids.len());
+	}
+
 	/// A live view keeps where its grid's casters stand and what reads it, and looks only at what changed: after every move, removal and
 	/// change of what shows it knows what a look at the whole scene finds, and its grid reaches as far as one placed anew once the next
 	/// one is built, though it moves less often.
