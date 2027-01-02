@@ -374,6 +374,8 @@ pub const DESKTOP_CARD: Card = Card {
 	// contrasts varying light spacing, overlap, visibility and shadow coverage at fixed lamp count.
 	cluster_cell_ms: 0.000_026_209_605_499_639_23,
 	cluster_extra_ms: 0.000_029_809_374_752_594_053,
+	// Four disjoint wall footprints, 1.57575 us for 107,092 samples with no map refresh.
+	shadow_hit_ms: 0.001_575_75 * 1e6 / 107_092.0,
 	shadow_excess_ms: 0.005_986_370_141_147_598,
 	clear_ms: 0.029,
 	neon_ms: 0.0091,
@@ -447,6 +449,8 @@ pub struct Card {
 	/// An eight-stud cell with over eight lights and each entry beyond eight.
 	pub cluster_cell_ms: f64,
 	pub cluster_extra_ms: f64,
+	/// A million opaque local shadow samples, including the first at each pixel.
+	pub shadow_hit_ms: f64,
 	/// A million shadowed light hits beyond the first per opaque pixel.
 	pub shadow_excess_ms: f64,
 	/// A million fragments of see-through parts and pictures, however transparent; of Neon and Glass; of leaves ([`super::attribute::CardWork::cut`]).
@@ -529,6 +533,7 @@ impl Card {
 			+ card.vertices * self.vertex_ms
 			+ (work.light_pixels + card.lit - card.pane_lit) * self.light_ms
 			+ card.pane_lit * self.pane_light_ms
+			+ card.shadow_hits * self.shadow_hit_ms
 			+ card.shadow_excess_hits * self.shadow_excess_ms
 			+ card.clear * self.clear_ms
 			+ card.neon * self.neon_ms
@@ -922,6 +927,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 	let hud_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over 19 grids of 1 to 2,000 of a kind and 59 stacks of six or twelve copies of a game's screens: 4.9 % and 4.5 % off at the median";
 	let remake_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over grids of 200 to 1,000 of a kind, one frame beside them moved every frame";
 	let whole_source = "fitted to Stats.RenderCPUFrameTime in client 0.751 on that PC over 21 such grids and 59 stacks of six or twelve copies of a game's screens: 2.8 % and 5.4 % off at the median";
+	let gpu_sampling = "Studio 0.751.0.7511587 at full clock, two paired shadow toggle sessions at 1280 by 720 with disjoint receivers";
 	let gpu_overlap = "Studio 0.751.0.7511587 at full clock, 12 paired light overlap and shadow contrasts across 22 sessions";
 	let gpu_source = "Stats.RenderGPUFrameTime in client 0.751 on one fast desktop card at full clock, quality 21, with so many of its kind put in and out of a view of nothing; other cards are faster or slower";
 	let gpu_views = "the same counter over 80 views of five maps, each kind of thing hidden in turn";
@@ -1023,6 +1029,7 @@ pub fn table_for(preset: &Preset) -> Vec<Price> {
 		Price { key: "gpuLamp", value: Some(DESKTOP_CARD.lamp_ms), unit: "GPU ms per local light whose reach is in the view", basis: Basis::Fitted, source: gpu_views },
 		Price { key: "gpuClusterCell", value: Some(DESKTOP_CARD.cluster_cell_ms), unit: "GPU ms per eight-stud cell with more than eight lights", basis: Basis::Fitted, source: gpu_overlap },
 		Price { key: "gpuClusterExtra", value: Some(DESKTOP_CARD.cluster_extra_ms), unit: "GPU ms per light beyond eight in a cell", basis: Basis::Fitted, source: gpu_overlap },
+		Price { key: "gpuShadowHit", value: Some(DESKTOP_CARD.shadow_hit_ms), unit: "GPU ms per million opaque local shadow samples", basis: Basis::Fitted, source: gpu_sampling },
 		Price { key: "gpuShadowExcess", value: Some(DESKTOP_CARD.shadow_excess_ms), unit: "GPU ms per million shadowed light hits beyond one per opaque pixel", basis: Basis::Fitted, source: gpu_overlap },
 		Price { key: "gpuClear", value: Some(DESKTOP_CARD.clear_ms), unit: "GPU ms per million fragments of see-through parts and of pictures on parts", basis: Basis::Measured, source: gpu_surfaces },
 		Price { key: "gpuNeon", value: Some(DESKTOP_CARD.neon_ms), unit: "GPU ms per million fragments of see-through Neon", basis: Basis::Measured, source: gpu_source },
@@ -1334,6 +1341,8 @@ mod tests {
 		assert!((us(setup) - 15.36).abs() < 1e-10);
 		let full = CardWork { cluster_overflow_cells: 27.0, cluster_overflow_excess: 648.0, ..setup };
 		assert!((us(full) - us(setup) - 19.664).abs() < 0.4);
+		let sampled = CardWork { shadow_hits: 107_092.0, ..setup };
+		assert!((us(sampled) - us(setup) - 1.57575).abs() < 1e-10);
 		let shadow = CardWork { shadow_excess_hits: 325_312.0, ..setup };
 		assert!((us(shadow) - us(setup) - 2.048).abs() < 0.11);
 	}

@@ -318,7 +318,7 @@ impl Work {
 		if profile.card.is_none() || quality.per_pixel_lights {
 			return self.priced(units, profile);
 		}
-		let card = CardWork { lit: 0.0, pane_lit: 0.0, cluster_overflow_cells: 0.0, cluster_overflow_excess: 0.0, shadow_excess_hits: 0.0, ..self.card };
+		let card = CardWork { lit: 0.0, pane_lit: 0.0, cluster_overflow_cells: 0.0, cluster_overflow_excess: 0.0, shadow_hits: 0.0, shadow_excess_hits: 0.0, ..self.card };
 		let billable = Work { light_pixels: 0.0, card, ..self };
 		Work { light_pixels: self.light_pixels, card: self.card, ..billable.priced(units, profile) }
 	}
@@ -536,6 +536,9 @@ pub struct CardWork {
 	/// Entries beyond eight across those cells.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub cluster_overflow_excess: f64,
+	/// All opaque hits from local lights with shadows enabled.
+	#[serde(skip_serializing_if = "is_zero")]
+	pub shadow_hits: f64,
 	/// Shadow-casting light evaluations beyond the first per opaque pixel.
 	#[serde(skip_serializing_if = "is_zero")]
 	pub shadow_excess_hits: f64,
@@ -652,6 +655,7 @@ impl CardWork {
 			lamps: of(self.lamps, other.lamps),
 			cluster_overflow_cells: of(self.cluster_overflow_cells, other.cluster_overflow_cells),
 			cluster_overflow_excess: of(self.cluster_overflow_excess, other.cluster_overflow_excess),
+			shadow_hits: of(self.shadow_hits, other.shadow_hits),
 			shadow_excess_hits: of(self.shadow_excess_hits, other.shadow_excess_hits),
 			field: of(self.field, other.field),
 			near_field: of(self.near_field, other.near_field),
@@ -1379,7 +1383,12 @@ pub fn view(scene: &Scene, analysis: &Analysis, owners: &Owners, ids: &InstanceI
 		sorted.sort();
 		for (&light, &count) in sorted {
 			let owner = owners.light(light);
-			work.entry(owner).or_default().light_pixels += count as f64 * scale;
+			let entry = work.entry(owner).or_default();
+			let hits = count as f64 * scale;
+			entry.light_pixels += hits;
+			if profile.card.is_some() && scene.environment.global_shadows && scene.lights[light].shadows {
+				entry.card.shadow_hits += hits;
+			}
 			*units.entry(owner).or_default() += pixels.light_units.get(&light).copied().unwrap_or(0.0);
 		}
 		*units.entry(owners.sky.unwrap_or_else(Ref::none)).or_default() += pixels.sky_units;
@@ -1693,6 +1702,26 @@ mod tests {
 	}
 
 	#[test]
+	fn opaque_shadow_samples_belong_to_the_light() {
+		let mut pixels = ViewPixels { width: 960, height: 540, ..Default::default() };
+		pixels.light_pixels.insert(0, 100);
+		pixels.light_units.insert(0, 0.0);
+		let sample = |global: bool, shadows: bool| {
+			let light = InstanceBuilder::new("PointLight").with_property("Shadows", shadows);
+			let part = InstanceBuilder::new("Part").with_child(light);
+			let lighting = InstanceBuilder::new("Lighting").with_property("GlobalShadows", global);
+			attributed_counts(InstanceBuilder::new("Workspace").with_child(part), lighting, Some(&pixels))
+		};
+		let off = sample(true, false).total.gpu_ms.unwrap();
+		assert_eq!(sample(false, true).total.gpu_ms.unwrap(), off);
+		let on = sample(true, true);
+		assert_eq!(on.total.card.shadow_hits, 400.0);
+		assert!(on.by_instance.iter().any(|(id, work)| *id != Ref::none() && work.card.shadow_hits == 400.0));
+		let extra = on.total.gpu_ms.unwrap() - off;
+		assert!((extra - 400.0 * 0.001_575_75 / 107_092.0).abs() < 1e-12);
+	}
+
+	#[test]
 	fn only_shadow_hits_scale_with_the_pixel_sample() {
 		let mut pixels = ViewPixels { width: 960, height: 540, ..Default::default() };
 		pixels.part_pixels.insert(0, 100);
@@ -1704,7 +1733,7 @@ mod tests {
 		let shared = work.by_instance[&Ref::none()].card;
 		assert_eq!((shared.cluster_overflow_cells, shared.cluster_overflow_excess, shared.shadow_excess_hits), (3.0, 7.0, 80.0));
 		let profile = prices::Profile::for_preset(&Preset::named("desktop").unwrap());
-		let card = CardWork { cluster_overflow_cells: 3.0, cluster_overflow_excess: 7.0, shadow_excess_hits: 80.0, ..Default::default() };
+		let card = CardWork { cluster_overflow_cells: 3.0, cluster_overflow_excess: 7.0, shadow_hits: 120.0, shadow_excess_hits: 80.0, ..Default::default() };
 		let raw = Work { card, ..Default::default() };
 		let low = raw.priced_in_view(0.0, &profile, &Quality::of_scale(15, None, false));
 		assert_eq!((low.gpu_ms, low.card), (Some(0.0), card));
