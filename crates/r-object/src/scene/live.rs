@@ -30,7 +30,7 @@ use rbx_dom_weak::types::Ref;
 use serde::Deserialize;
 
 use super::load::Document;
-use super::playback::{Action, Changes, FileOverlay, LiveState, Motion, Playback, Scans, ViewerKey, changes_nothing};
+use super::playback::{Action, Changes, FileOverlay, FileReads, LiveState, Motion, Playback, Scans, ViewerKey, changes_nothing};
 use super::typed_delta::in_player_gui;
 use super::{Part, Scene};
 use crate::render::camera::CameraSpec;
@@ -673,12 +673,20 @@ impl Live {
 		let mut changes = Changes::default();
 		let (grown, reason) = match (self.kept.as_mut(), self.anew) {
 			(Some((state, kept_doc, _)), false) => {
-				if let KeptDoc::Single(overlay) = kept_doc
-					&& state.needs_file_for_grow(&self.playback, &grafted, &file_refs)
-				{
-					overlay.switch_to_file(&mut self.document);
+				// (the instances that read as the file has them only while the take is taken in)
+				let mut lent = Vec::new();
+				if let KeptDoc::Single(overlay) = kept_doc {
+					match state.file_reads(&self.document, overlay, &self.playback, &grafted, &file_refs) {
+						FileReads::Targets(targets) if overlay.in_applied() => lent = targets,
+						_ => overlay.switch_to_file(&mut self.document),
+					}
+					overlay.swap_targets(&mut self.document, &lent);
 				}
-				match state.grow(&self.playback, &self.document, &grafted, &file_refs, &touched_motion) {
+				let grown = state.grow(&self.playback, &self.document, &grafted, &file_refs, &touched_motion);
+				if let KeptDoc::Single(overlay) = kept_doc {
+					overlay.swap_targets(&mut self.document, &lent);
+				}
+				match grown {
 					Ok(grown) => {
 						let reason = grown.anew;
 						(reason.is_none().then_some(grown), reason)

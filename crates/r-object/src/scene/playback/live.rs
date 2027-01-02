@@ -219,9 +219,9 @@ pub struct FileOverlay {
 	/// True while `document` holds the applied frame state (and `props`/`seeds` hold file values).
 	/// False while `document` holds the file state (and `props`/`seeds`/`applied_*` hold applied values).
 	in_applied: bool,
-	/// When `in_applied == true`: original file value (`None` = unset in file) for each modified `(Ref, prop)`.
-	/// When `in_applied == false`: saved applied value (`None` = unset in applied) for each modified `(Ref, prop)`.
-	props: HashMap<(Ref, rbx_dom_weak::Ustr), Option<Variant>, foldhash::fast::RandomState>,
+	/// When `in_applied == true`: original file value (`None` = unset in file) of each modified property, by instance.
+	/// When `in_applied == false`: saved applied value (`None` = unset in applied) of each modified property.
+	props: HashMap<Ref, Vec<(rbx_dom_weak::Ustr, Option<Variant>)>, foldhash::fast::RandomState>,
 	/// Original file parent for every instance playback has ever reparented.
 	file_parent: HashMap<Ref, Ref, foldhash::fast::RandomState>,
 	/// Original file children order for every non-null parent that has ever lost or gained a reparented child.
@@ -236,7 +236,11 @@ pub struct FileOverlay {
 
 impl FileOverlay {
 	fn from_undo(undo: super::Undo, applied_doc: &Document) -> Self {
-		let super::in_scene::Originals { props, file_parent, mut file_orders } = undo.into_originals();
+		let super::in_scene::Originals { props: originals, file_parent, mut file_orders } = undo.into_originals();
+		let mut props: HashMap<Ref, Vec<(rbx_dom_weak::Ustr, Option<Variant>)>, foldhash::fast::RandomState> = HashMap::default();
+		for ((referent, name), value) in originals {
+			props.entry(referent).or_default().push((name, value));
+		}
 		// Any non-null target parent that received a moved-in child without losing any of its own
 		// file children is not in `undo.parent_orders`; derive its pristine file children by omitting
 		// children whose file parent is elsewhere.
@@ -274,16 +278,28 @@ impl FileOverlay {
 
 	/// Swaps the properties and seeds held here with `doc`'s own.
 	fn swap_values(&mut self, doc: &mut Document) {
-		for (&(referent, name), other) in &mut self.props {
-			if let Some(instance) = doc.dom.get_by_ref_mut(referent) {
-				let cur = match other.take() {
-					Some(value) => instance.properties.insert(name, value),
-					None => instance.properties.remove(&name),
-				};
-				*other = cur;
-			}
+		for (&referent, values) in &mut self.props {
+			swap_held(doc, referent, values);
 		}
 		doc.swap_seeds(&mut self.seeds);
+	}
+
+	/// Swaps the properties held here of `targets` alone (each there once) with `doc`'s own: these instances read as the file has
+	/// them until it is called again. Only while `doc` holds the applied state.
+	#[doc(hidden)]
+	pub fn swap_targets(&mut self, doc: &mut Document, targets: &[Ref]) {
+		debug_assert!(self.in_applied || targets.is_empty());
+		for &referent in targets {
+			if let Some(values) = self.props.get_mut(&referent) {
+				swap_held(doc, referent, values);
+			}
+		}
+	}
+
+	/// Whether `doc` holds the applied state.
+	#[doc(hidden)]
+	pub fn in_applied(&self) -> bool {
+		self.in_applied
 	}
 
 	/// Restores `doc` to the exact file state, saving the current applied values inside this overlay.
@@ -405,14 +421,24 @@ impl FileOverlay {
 
 	#[inline]
 	fn record_prop(&mut self, referent: Ref, name: rbx_dom_weak::Ustr, current: Option<Variant>) {
-		debug_assert!(self.in_applied);
-		self.props.entry((referent, name)).or_insert(current);
+		debug_assert!(self.in_applied && !self.holds(referent, name));
+		self.props.entry(referent).or_default().push((name, current));
+	}
+
+	#[inline]
+	fn holds(&self, referent: Ref, name: rbx_dom_weak::Ustr) -> bool {
+		self.held(referent, name).is_some()
+	}
+
+	#[inline]
+	fn held(&self, referent: Ref, name: rbx_dom_weak::Ustr) -> Option<&Option<Variant>> {
+		self.props.get(&referent)?.iter().find(|(held, _)| *held == name).map(|(_, value)| value)
 	}
 
 	#[inline]
 	fn file_prop<'a>(&'a self, applied_doc: &'a Document, referent: Ref, name: rbx_dom_weak::Ustr) -> Option<&'a Variant> {
 		debug_assert!(self.in_applied);
-		match self.props.get(&(referent, name)) {
+		match self.held(referent, name) {
 			Some(saved) => saved.as_ref(),
 			None => applied_doc.dom.get_by_ref(referent).and_then(|instance| instance.properties.get(&name)),
 		}
@@ -452,6 +478,27 @@ impl FileOverlay {
 	}
 }
 
+/// Swaps the values held of an instance with its own.
+fn swap_held(doc: &mut Document, referent: Ref, values: &mut [(rbx_dom_weak::Ustr, Option<Variant>)]) {
+	if let Some(instance) = doc.dom.get_by_ref_mut(referent) {
+		for (name, other) in values {
+			*other = match other.take() {
+				Some(value) => instance.properties.insert(*name, value),
+				None => instance.properties.remove(name),
+			};
+		}
+	}
+}
+
+/// What [`LiveState::grow`] reads of the file that the applied document can hold otherwise.
+#[doc(hidden)]
+pub enum FileReads {
+	/// The properties of these instances alone, each there once
+	Targets(Vec<Ref>),
+	/// Any instance's, or where the instances are
+	All,
+}
+
 enum FileView<'a> {
 	Dual(&'a Document),
 	Single(&'a mut FileOverlay),
@@ -472,7 +519,7 @@ impl FileView<'_> {
 		}
 		if let Some(instance) = applied.dom.get_by_ref_mut(referent) {
 			if let FileView::Single(overlay) = self
-				&& !overlay.props.contains_key(&(referent, name))
+				&& !overlay.holds(referent, name)
 			{
 				overlay.record_prop(referent, name, instance.properties.get(&name).cloned());
 			}
@@ -850,15 +897,42 @@ impl LiveState {
 		Ok(state)
 	}
 
-	/// Whether [`LiveState::grow`] will read file-state properties or parents from `file` for this take.
-	/// Pure-motion / camera-only / idle takes do not touch `file`, so single-document mode skips
-	/// switching to file state entirely on those frames.
+	/// What [`LiveState::grow`] reads of the file for this take. Pure-motion / camera-only / idle takes read none of it, and sets and
+	/// switches on instances whose paths were found before read those alone, with what is under them where they reach there:
+	/// single-document mode only else needs to bring back the whole file state, whose cost grows with all a playback ever changed.
 	#[doc(hidden)]
-	pub fn needs_file_for_grow(&self, playback: &Playback, grafted: &[Ref], file_refs: &[(Ref, &'static str)]) -> bool {
-		!grafted.is_empty()
-			|| !file_refs.is_empty()
-			|| playback.actions.len() > self.actions
-			|| playback.motion.len() > self.keys.len()
+	pub fn file_reads(&self, document: &Document, overlay: &FileOverlay, playback: &Playback, grafted: &[Ref], file_refs: &[(Ref, &'static str)]) -> FileReads {
+		if !grafted.is_empty() || !file_refs.is_empty() || playback.motion.len() > self.keys.len() {
+			return FileReads::All;
+		}
+		let mut own: HashSet<Ref, foldhash::fast::RandomState> = HashSet::default();
+		let mut stack = Vec::new();
+		for action in &playback.actions[self.actions.min(playback.actions.len())..] {
+			let Some(targets) = self.paths.found.get(&action.target).filter(|_| action.parent.is_none()) else {
+				return FileReads::All;
+			};
+			let effect = action.enabled.is_some() || action.time_scale.is_some() || action.emit.is_some() || action.texture_offset.is_some() || action.clear;
+			let reaches_under = effect || action.class.is_some();
+			stack.extend_from_slice(targets);
+			while let Some(referent) = stack.pop() {
+				let Some(instance) = document.dom.get_by_ref(referent) else { continue };
+				let reads_others = |(name, value): (&String, &serde_json::Value)| {
+					// (an old name's refused value is told by the instance's path, and a reference is an instance found by one)
+					instance.class == "TrussPart" && matches!(name.as_str(), "Style" | "style")
+						|| super::super::load::replaced(instance.class.as_str(), name).is_some()
+						|| value.as_str().is_some_and(|path| !self.paths.found.contains_key(path)) && props::is_reference(instance, name)
+				};
+				// (where a playback took a child or put one, the file has others under it)
+				if action.set.iter().any(reads_others) || reaches_under && overlay.file_orders.contains_key(&referent) {
+					return FileReads::All;
+				}
+				own.insert(referent);
+				if reaches_under {
+					stack.extend_from_slice(instance.children());
+				}
+			}
+		}
+		FileReads::Targets(own.into_iter().collect())
 	}
 
 	/// The resolution at the latest frame.
@@ -2671,7 +2745,7 @@ impl LiveState {
 						applied.keep_seed(referent);
 						if let Some(instance) = applied.dom.get_by_ref_mut(referent) {
 							if let FileView::Single(overlay) = file_view
-								&& !overlay.props.contains_key(&(referent, prop_ustr))
+								&& !overlay.holds(referent, prop_ustr)
 							{
 								overlay.record_prop(referent, prop_ustr, instance.properties.get(&prop_ustr).cloned());
 							}
@@ -2688,7 +2762,7 @@ impl LiveState {
 						Some(slot) if *slot == val => false,
 						Some(slot) => {
 							if let FileView::Single(overlay) = file_view
-								&& !overlay.props.contains_key(&(referent, prop_ustr))
+								&& !overlay.holds(referent, prop_ustr)
 							{
 								overlay.record_prop(referent, prop_ustr, Some(slot.clone()));
 							}
@@ -2697,7 +2771,7 @@ impl LiveState {
 						}
 						None => {
 							if let FileView::Single(overlay) = file_view
-								&& !overlay.props.contains_key(&(referent, prop_ustr))
+								&& !overlay.holds(referent, prop_ustr)
 							{
 								overlay.record_prop(referent, prop_ustr, None);
 							}
@@ -2761,9 +2835,9 @@ impl LiveState {
 				// With one document a completed reference is already in place before settle.
 				// Only overlaid properties have a previous applied value to compare against.
 				if let FileView::Single(overlay) = &file_view {
-					let key = (referent, rbx_dom_weak::ustr(property));
-					if !overlay.props.contains_key(&key) {
-						changes.props.push(key);
+					let name = rbx_dom_weak::ustr(property);
+					if !overlay.holds(referent, name) {
+						changes.props.push((referent, name));
 					}
 				}
 			}

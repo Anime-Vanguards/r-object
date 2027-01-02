@@ -579,6 +579,43 @@
 		}
 	}
 
+	/// A set takes the file's value of its target where it needs one, whatever the document drawn holds of it then: a part a motion
+	/// has moved, set back to where the file has it or by so much from there, and one a set has coloured, alone and beside others'.
+	#[test]
+	fn a_live_set_goes_by_its_targets_file_value() {
+		use serde_json::json;
+		let other = || InstanceBuilder::new("Part").with_name("Other").with_property("Anchored", true).with_property("CFrame", CFrame::new(Vector3::new(-6.0, 1.0, 0.0), Matrix3::identity()));
+		for single in [true, false] {
+			let mut live = Live::new().with_mode(super::Mode::Check).with_single_doc(single);
+			live.push(LiveFrame { scene: Some(&model(vec![mover(), other()])), parents: &[String::new(), String::new()], playback: br#"{"frames":[0.0]}"#, ..Default::default() }).unwrap();
+			live.frame().unwrap();
+			let moved = |frame: u32, name: &str, x: f64| json!({"target": name, "keys": [{"at": at(frame), "cframe": [x, 5, 0]}]});
+			let set = |frame: u32, name: &str, set: serde_json::Value| json!({"at": at(frame), "target": name, "set": set});
+			let takes = [
+				(json!([set(1, "Mover", json!({"Transparency": 0.25})), set(1, "Other", json!({"Transparency": 0.5}))]), json!([moved(1, "Mover", 3.0), moved(1, "Other", 4.0)])),
+				(json!([set(2, "Mover", json!({"Transparency": 0.75}))]), json!([moved(2, "Mover", 7.0), moved(2, "Other", 8.0)])),
+				// (each part's path is known by now, its CFrame has no channel yet)
+				(json!([set(3, "Mover", json!({"CFrame": {"initial": true}})), set(3, "Mover", json!({"Transparency": {"initial": true}}))]), json!([])),
+				(json!([set(4, "Other", json!({"Position": {"add": [1, 0, 0]}, "Transparency": {"initial": true}})), set(4, "Mover", json!({"Transparency": 0.5}))]), json!([])),
+				(json!([set(5, "Other", json!({"Transparency": 0.1})), {"at": at(5), "target": "Mover", "class": "ParticleEmitter", "enabled": true}]), json!([moved(5, "Mover", 2.0)])),
+				(json!([{"at": at(6), "target": "Mover.Sparks", "set": {"Rate": 90}}, {"at": at(6), "target": "Mover", "class": "ParticleEmitter", "emit": 4}]), json!([moved(6, "Mover", 1.0)])),
+				// (what is under it is elsewhere than in the file, and back)
+				(json!([{"at": at(7), "target": "Mover.Sparks", "parent": "Other"}]), json!([])),
+				(json!([{"at": at(8), "target": "Mover", "class": "ParticleEmitter", "enabled": true}, {"at": at(8), "target": "Other", "class": "ParticleEmitter", "set": {"Rate": {"initial": true}}}]), json!([moved(8, "Other", 3.0)])),
+				(json!([{"at": at(9), "target": "Mover.Sparks", "parent": "Mover"}]), json!([])),
+				(json!([{"at": at(10), "target": "Mover", "class": "ParticleEmitter", "enabled": false}]), json!([moved(10, "Mover", 4.0)])),
+			];
+			for (index, (actions, motion)) in takes.into_iter().enumerate() {
+				let frame = index as u32 + 1;
+				let playback = serde_json::to_vec(&json!({"frames": [at(frame)], "actions": actions, "motion": motion})).unwrap();
+				live.push(LiveFrame { playback: &playback, ..Default::default() }).unwrap();
+				live.frame().unwrap();
+			}
+			assert_eq!((live.differed(), live.documents_differed()), (0, 0), "single {single}");
+			assert_eq!(live.remade(), 0, "single {single}: each take goes on from the one before");
+		}
+	}
+
 	#[test]
 	fn a_live_scene_is_the_written_recording_at_each_frame() {
 		const FRAMES: u32 = 40;
